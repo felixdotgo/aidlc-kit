@@ -73,16 +73,17 @@ Start with `node .agents/aidlc/scripts/state.mjs task show <task-id>`: look for 
 
 | Symptom / message | Cause | Fix |
 | --- | --- | --- |
-| `agent transport failure: …` (for example `Model unavailable: …`) | Missing, invalid, or unavailable `AIDLC_OPENCODE_MODEL` | Check `opencode models`, set `AIDLC_OPENCODE_MODEL`, restart the daemon, re-activate the task (below) |
+| `agent transport failure: …` (for example `Model unavailable: …`) | Missing, invalid, or unavailable model for the agent (its `loop.models` entry or `AIDLC_OPENCODE_MODEL`) | Check `opencode models` (or the codex/claude model list), set the model in `.agents/config.json` or `AIDLC_OPENCODE_MODEL`, restart the daemon, re-activate the task (below) |
 | `turn limit reached` | The per-run `maxTurns` budget ran out before a gate | Raise `loop.limits.maxTurns` if needed, then re-activate |
-| `opencode provider requires AIDLC_OPENCODE_MODEL` | Unset or not `provider/model[#variant]` | `loop.sh check` names the value and where to set it (`.agents/loop.env` or `"model"` in `opencode.json`); `loop start`/`loop up` stop on this before the daemon starts. Restart a running daemon after changing it |
+| `opencode provider requires AIDLC_OPENCODE_MODEL …` | Unset or not `provider/model[#variant]` for an opencode agent | `loop.sh check` names the value and where to set it (`.agents/config.json` `loop.models`, `.agents/loop.env`, or `"model"` in `opencode.json`); `loop start`/`loop up` stop on this before the daemon starts. Restart a running daemon after changing it |
+| `loop.models.workers.<id> is not a configured worker …` | A `loop.models.workers` key has no matching `loop.agents.workers` entry (typo) | Fix the key in `.agents/config.json` or add the worker to `loop.agents.workers` |
 | `Loop requires a configured lead and worker providers` | `loop.agents.lead` or `loop.agents.workers` missing | Complete `loop.agents` ([Enable the loop](./loop-runbook.md#enable-the-loop-from-off)) |
 | `Requested mode does not match configured authority` | `--mode` differs from `loop.mode` | Drop `--mode` |
 | `loop: Isolated local worker dispatcher is not integrated; loop execution is unavailable` | Stale installed `.agents/` copy (predates `createIsolatedLocalSupervisor`) | Re-sync with the human-only [`upgrade`](./command-reference.md#upgrade); source checkout: [Dogfooding](./development.md#dogfooding-this-repository) |
 
 **The task pauses right after a gate approval and the daemon polls `actionable: []`.** The lead turn after approval failed, so the loop re-paused the task (`status: paused`, `nextAction: blocked`). Recovery from any pause:
 
-1. Fix the environment (for example `opencode models`, then `AIDLC_OPENCODE_MODEL`).
+1. Fix the environment (for example `opencode models`, then `loop.models` in `.agents/config.json` or `AIDLC_OPENCODE_MODEL`).
 2. Restart the daemon (`loop.sh down`, `loop.sh up`); a running daemon keeps the environment it started with.
 3. Re-activate: dashboard **resume**, or `node .agents/aidlc/scripts/state.mjs task status <task-id> --status active`.
 
@@ -116,7 +117,7 @@ Local holder files share one format:
 | Symptom / message | Cause | Fix |
 | --- | --- | --- |
 | `Loop daemon already running (pid N): lease daemon is held by pid N on <host> …` | Another `loop start` owns this project root (`daemon` lease in `.agents/data/loop/daemon.lock`) | Stop it (`loop.sh down`, or Ctrl-C in its terminal). If that process is gone, the lease is reclaimed within 60 s |
-| `loop: error: opencode needs a model …` / `environment is incomplete` | No valid `AIDLC_OPENCODE_MODEL`, a malformed env file, or a missing explicit env file | `.agents/aidlc/scripts/loop.sh check`, then set the named value in `.agents/loop.env` (or `"model"` in `opencode.json`) |
+| `loop: error: opencode … needs a model …` / `environment is incomplete` | No valid model for an opencode agent, a malformed env file, or a missing explicit env file | `.agents/aidlc/scripts/loop.sh check`, then set the named value — `loop.models` in `.agents/config.json`, `.agents/loop.env`, or `"model"` in `opencode.json` |
 | `The loop daemon exited during start-up` | The daemon exited before taking its lease | Read the printed tail of `.agents/data/loop/daemon.log`; `loop.sh logs` follows it |
 | `loop.sh: the aidlc-kit CLI was not found` / `npx --no-install` fails | No package in `node_modules`, the CLI recorded in `.agents/data/loop/cli.json` by `init`/`upgrade` is gone (cleaned npx cache), and none on `PATH` | Rerun `init`/`upgrade` from the package or `.tgz` you want, or run the printed `npm install --save-dev @felixdotgo/aidlc-kit@<version>` |
 | `Task <id> already has a live supervisor` / `… live loop runner (pid N): …` | Another loop process owns the task lease | `loop leases --task-id <id>` shows pid, host, and command; stop it or wait |

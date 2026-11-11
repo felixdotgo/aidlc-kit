@@ -46,7 +46,7 @@ A daemon drives tasks end-to-end on a Linux host with Docker, stopping at every 
     }
     ...
     ```
-2. Put credentials in the git-ignored `.agents/loop.env`; keys your tools already store are detected.
+2. Put credentials in the git-ignored `.agents/loop.env`; keys your tools already store are detected. Optional: give the lead or any worker its own model with a `models` block in `.agents/config.json` (`{ "lead": { "model": "…" }, "workers": { "worker-a": { "model": "…" } } }`).
 3. `./.agents/aidlc/scripts/loop.sh up` checks the environment, starts the daemon, and serves the dashboard (`--open` launches the browser); `loop.sh down` stops both.
 
 Setup: [Loop setup runbook](./docs/loop-runbook.md). Daily use: [Local loop walkthrough](./docs/loop-local-run.md).

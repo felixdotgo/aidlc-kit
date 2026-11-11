@@ -100,6 +100,9 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
     const specific = hasImages && typeof docker.images[agent] === "string" && docker.images[agent] ? docker.images[agent] : undefined;
     return specific ?? docker.image;
   };
+  for (const job of jobs) {
+    if (job.model !== undefined && typeof job.model !== "string") throw new Error("Invalid local job model");
+  }
   const uid = process.getuid?.(), gid = process.getgid?.();
   if (!uid || !gid) throw new Error("Docker workers require a non-root host user");
   const resolvedImages = {};
@@ -108,9 +111,16 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
     if (typeof agentImage !== "string" || !agentImage) throw new Error(`Worker Docker image is required for provider ${agent}`);
     resolvedImages[agent] = agentImage;
   }
+  // Credential keys follow the worker's own resolved model prefix (different
+  // opencode workers may need different keys); the provider key stays a fallback.
+  const jobCredentials = (job) => docker.credentials[job.workerId] ?? docker.credentials[job.agent];
+  // A job's model reaches the agent via its provider-specific variable; the
+  // container itself only ever receives credential keys.
+  const jobEnv = (job) => (typeof job.model === "string" && job.model.trim())
+    ? { ...process.env, [job.agent === "opencode" ? "AIDLC_OPENCODE_MODEL" : job.agent === "codex" ? "AIDLC_CODEX_MODEL" : "ANTHROPIC_MODEL"]: job.model.trim() }
+    : process.env;
   for (const job of jobs) {
-    const keys = docker.credentials[job.agent];
-    workerDockerInvocation({ workspace: root, image: resolvedImages[job.agent], command: job.agent, args: [], credentialEnv: keys, hostEnv: process.env, uid, gid });
+    workerDockerInvocation({ workspace: root, image: resolvedImages[job.agent], command: job.agent, args: [], credentialEnv: jobCredentials(job), hostEnv: process.env, uid, gid });
   }
   const dockerEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
   const dockerCheck = (...args) => execFileSync("docker", args, { env: dockerEnv, stdio: "ignore", timeout: 30000 });
@@ -123,7 +133,8 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
     for (const [agent, agentImage] of Object.entries(resolvedImages)) {
       const id=execFileSync("docker",["image","inspect","--format","{{.Id}}",agentImage],{env:dockerEnv,encoding:"utf8",stdio:["ignore","pipe","ignore"],timeout:30000}).trim();
       if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error("Docker worker image lacks immutable image ID");
-      const invocation = workerDockerInvocation({ workspace: preflightWorkspace, image: agentImage, command: agent, args: ["--version"], credentialEnv: docker.credentials[agent], hostEnv: process.env, uid, gid });
+      const representative = jobs.find((job) => job.agent === agent);
+      const invocation = workerDockerInvocation({ workspace: preflightWorkspace, image: agentImage, command: agent, args: ["--version"], credentialEnv: jobCredentials(representative), hostEnv: process.env, uid, gid });
       execFileSync(invocation.command, invocation.args, { env: invocation.env, stdio: "ignore", timeout: 30000 });
     }
   } catch { throw new Error("Docker engine, image, or provider CLI preflight failed"); }
@@ -186,14 +197,14 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
           if (renewalError || controller.signal.aborted) throw renewalError ?? leaseLost();
           const containerName = `aidlc-worker-${randomUUID()}`;
           const spawnProcess = (command, args, options) => {
-            const invocation = workerDockerInvocation({ workspace: snapshot, image: resolvedImages[job.agent], command, args, credentialEnv: docker.credentials[job.agent], hostEnv: process.env, uid, gid, containerName, sessionHome:home, labels });
+            const invocation = workerDockerInvocation({ workspace: snapshot, image: resolvedImages[job.agent], command, args, credentialEnv: jobCredentials(job), hostEnv: process.env, uid, gid, containerName, sessionHome:home, labels });
             const child = spawn(invocation.command, invocation.args, { ...options, cwd: snapshot, env: invocation.env, shell: false });
             if (workerLog) { workerLog.tee(child); child.once("close", (code) => workerLog.turnEnd(code)); }
             return child;
           };
           workerLog?.turnStart(containerName, turn + 1);
           await workerEvent({ type: "worker_turn_start", iteration: turn, agent: job.agent, summary: summarize(`turn ${turn + 1} on ${job.ownedPaths.join(", ")}`) });
-          try { result = await runAgentTurn({ agent: job.agent, root: "/workspace", sessionId, spawnProcess, onEvent: workerEvent, prompt: `${job.prompt}\n\nOnly modify assigned paths: ${job.ownedPaths.join(", ")}. Do not modify AI-DLC lifecycle state or approve gates. End with a Conventional Commits message on its own line as AI-DLC-COMMIT: type(scope): subject (for example AI-DLC-COMMIT: docs(ui): add web UI improvement proposal), followed by AI-DLC-ITEM-COMPLETE on its own line.`, timeoutMs, signal: controller.signal, onSessionId: async (id) => { await heartbeat(root, taskId, assignment.id, leaseMs, id); } }); }
+          try { result = await runAgentTurn({ agent: job.agent, root: "/workspace", sessionId, spawnProcess, onEvent: workerEvent, env: jobEnv(job), prompt: `${job.prompt}\n\nOnly modify assigned paths: ${job.ownedPaths.join(", ")}. Do not modify AI-DLC lifecycle state or approve gates. End with a Conventional Commits message on its own line as AI-DLC-COMMIT: type(scope): subject (for example AI-DLC-COMMIT: docs(ui): add web UI improvement proposal), followed by AI-DLC-ITEM-COMPLETE on its own line.`, timeoutMs, signal: controller.signal, onSessionId: async (id) => { await heartbeat(root, taskId, assignment.id, leaseMs, id); } }); }
           finally {
             try { dockerCheck("rm", "-f", containerName); }
             catch {

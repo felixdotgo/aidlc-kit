@@ -99,6 +99,27 @@ The `loop` object selects the loop mode, agents, and limits, set through `init`,
 - A task is loop-owned when created through loop intake (dashboard **New task**, `aidlc-kit loop intake`, `loop-entry.mjs intake`) or, locally, when it has a loop run record; fleet ownership is `.agents/data/tasks/<id>/runtime/intake.json` with `authority: "fleet"`. Interactive-lead tasks are never picked up.
 - `loop.agents` maps one lead and named workers to `codex`, `claude`, or `opencode`, independently of `mcp.providers`.
 
+### Models
+
+`loop.models` gives the lead or any named worker its own model. Every entry is an object with an explicit `model` field (never a bare string):
+
+```json
+"loop": {
+  "mode": "local",
+  "agents": { "lead": "opencode", "workers": { "worker-1": "opencode", "coder": "codex" } },
+  "models": {
+    "lead": { "model": "opencode-go/gpt-6-luna" },
+    "workers": { "worker-1": { "model": "opencode-go/beam-free" }, "coder": { "model": "gpt-5.2-codex" } }
+  }
+}
+```
+
+- A `loop.models` entry always beats the shared fallback; an agent without one keeps the provider's own default (for `opencode`: `AIDLC_OPENCODE_MODEL`, then `"model"` in `opencode.json`).
+- `opencode` models use `provider/model[#variant]`; `codex` and `claude` use the model name their CLI accepts (passed as `--model`). Model names are not secrets, so they belong in this committed file; credentials stay in `.agents/loop.env`.
+- Worker keys in `loop.models.workers` must match configured workers in `loop.agents.workers`; a typo fails `loop start`/`loop env` and names the offending key.
+- Fleet mode does not read `loop.models` yet: fleet agents keep the shared `AIDLC_OPENCODE_MODEL`.
+- Editing models requires a daemon restart (`loop.sh down`, then `up`).
+
 ### Polling and limits
 
 | Field | Range | Default | Meaning |
@@ -118,7 +139,7 @@ In `fleet` mode these become `AIDLC_FLEET_MAX_TURNS`, `AIDLC_FLEET_TURN_TIMEOUT_
 
 Provider credentials go in the git-ignored `.agents/loop.env` (or the shell), never in this file; env-file and auto-detection rules are in [Command reference](./command-reference.md#loop).
 
-- Any `opencode` provider needs `AIDLC_OPENCODE_MODEL` as `provider/model[#variant]` (for example `opencode-go/gpt-6-luna`) in `.agents/loop.env`, the shell, or `"model"` in `opencode.json` (detected locally). Without a valid value the provider turn fails closed and `loop start`/`loop up` stop before the daemon starts.
+- Any `opencode` provider needs a model as `provider/model[#variant]` (for example `opencode-go/gpt-6-luna`): its `loop.models` entry ([Models](#models)), else `AIDLC_OPENCODE_MODEL` in `.agents/loop.env` or the shell, else `"model"` in `opencode.json` (detected locally). Without a valid value the provider turn fails closed and `loop start`/`loop up` stop before the daemon starts.
 - **Isolated lead.** Rejects OpenCode with `OpenCode workers require file-based credentials and are not available in isolated containers yet`; no host fallback.
 - **Docker workers.** Local worker batches and fleet worker containers accept OpenCode, authenticating from the key matching the model prefix (`openai/` → `OPENAI_API_KEY`, `anthropic/` → `ANTHROPIC_API_KEY`, otherwise `OPENCODE_API_KEY`) and redirecting OpenCode's XDG data/config roots into the worker's ephemeral HOME.
 

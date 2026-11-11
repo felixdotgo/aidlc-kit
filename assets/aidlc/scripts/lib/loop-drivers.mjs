@@ -92,7 +92,11 @@ export async function preflightAgentAdapter(name, { env = process.env, root } = 
 }
 registerAgentAdapter("codex", {
   command: "codex",
-  arguments: ({ root, sessionId }) => ["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", "-C", root, ...(sessionId ? ["resume", sessionId] : []), "-"],
+  arguments: ({ root, sessionId, env }) => {
+    const model = (env ?? process.env).AIDLC_CODEX_MODEL;
+    if (model !== undefined && (typeof model !== "string" || !/^[^\s\x00-\x1f\x7f]{1,128}$/.test(model))) throw new Error("codex model must be a non-empty model name (at most 128 characters, no spaces)");
+    return ["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", ...(typeof model === "string" && model ? ["--model", model] : []), "-C", root, ...(sessionId ? ["resume", sessionId] : []), "-"];
+  },
   input: (prompt) => prompt,
   parse: async (event, context) => {
     if (event.type === "thread.started") await context.captureId(event.thread_id);
@@ -113,7 +117,11 @@ registerAgentAdapter("codex", {
 });
 registerAgentAdapter("claude", {
   command: "claude",
-  arguments: ({ sessionId }) => ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--permission-mode", "acceptEdits", ...(sessionId ? ["--resume", sessionId] : [])],
+  arguments: ({ sessionId, env }) => {
+    const model = (env ?? process.env).ANTHROPIC_MODEL;
+    if (model !== undefined && (typeof model !== "string" || !/^[^\s\x00-\x1f\x7f]{1,128}$/.test(model))) throw new Error("claude model must be a non-empty model name (at most 128 characters, no spaces)");
+    return ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--permission-mode", "acceptEdits", ...(typeof model === "string" && model ? ["--model", model] : []), ...(sessionId ? ["--resume", sessionId] : [])];
+  },
   input: (prompt) => `${JSON.stringify({ type: "user", message: { role: "user", content: prompt } })}\n`,
   parse: async (event, context) => {
     if (event.session_id !== undefined) await context.captureId(event.session_id);
@@ -144,7 +152,7 @@ registerAgentAdapter("opencode", {
   completesOnExit: true,
   arguments: ({ sessionId, prompt, env }) => {
     const model = (env ?? process.env).AIDLC_OPENCODE_MODEL;
-    if (typeof model !== "string" || !OPENCODE_MODEL.test(model)) throw new Error("opencode provider requires AIDLC_OPENCODE_MODEL");
+    if (typeof model !== "string" || !OPENCODE_MODEL.test(model)) throw new Error("opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or loop.models.<agent> in .agents/config.json)");
     return ["run", "--format", "json", "--standalone", "--auto", ...(sessionId ? ["--session", sessionId] : []), "--model", model, prompt];
   },
   parse: async (event, context) => {

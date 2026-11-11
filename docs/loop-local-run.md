@@ -29,7 +29,7 @@ Integration is per worker, never all-or-nothing:
 
 - Linux host with Docker (`docker info` must pass for the build phase) and a POSIX shell; Node.js ≥ 24.
 - Lead provider CLI (`opencode`, `codex`, or `claude`) on the host `PATH`, matching `loop.agents.lead`.
-- If any provider is `opencode`: `AIDLC_OPENCODE_MODEL` naming a model listed by `opencode models`.
+- If any provider is `opencode`: a model naming one listed by `opencode models` — its `loop.models` entry in `.agents/config.json`, else `AIDLC_OPENCODE_MODEL`.
 - Worker credentials per provider/model: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENCODE_API_KEY`. The worker image is built automatically ([Worker Docker image](#worker-docker-image)).
 
 ## Set the environment
@@ -38,11 +38,23 @@ Put loop variables in `.agents/loop.env` (installed as a commented template, git
 
 ```sh
 # .agents/loop.env
-# Required for opencode unless "model" is set in opencode.json; use a model from `opencode models`:
+# Shared fallback for opencode agents without a loop.models entry; use a model from `opencode models`:
 AIDLC_OPENCODE_MODEL=<provider/model>
 # Worker key for the build phase; read from ~/.local/share/opencode/auth.json when unset:
 # OPENCODE_API_KEY=...
 ```
+
+Per-agent models live in `.agents/config.json` and beat the shared value:
+
+```json
+"loop": {
+  "mode": "local",
+  "agents": { "lead": "opencode", "workers": { "worker-1": "opencode" } },
+  "models": { "lead": { "model": "opencode-go/gpt-6-luna" }, "workers": { "worker-1": { "model": "opencode-go/beam-free" } } }
+}
+```
+
+`codex`/`claude` entries take the model name their CLI accepts (for example `"gpt-5.2-codex"`, `"claude-sonnet-4-5"`); an agent without an entry keeps the provider default. Rules: [Models](./configuration.md#models).
 
 ```sh
 ./.agents/aidlc/scripts/loop.sh check   # what the daemon will see; secrets are never printed
@@ -211,7 +223,7 @@ The build phase runs workers in Docker containers whose image contains the provi
 - Images named `aidlc-worker-*-test:local` contain only a fake CLI for tests. The real image is `node:24-bookworm-slim` (Debian/glibc, because `opencode` is a dynamically linked ELF) with the CLI from `npm install -g`.
 - Each worker container is started with labels `aidlc.task`, `aidlc.item`, `aidlc.worker`, and `aidlc.assignment` (`docker ps --filter label=aidlc.task=<task-id>` lists a task's workers), and its stdout/stderr are teed unredacted into the task's `runtime/workers/` log while the live log keeps only summaries.
 - The container runs non-root and `--read-only`, so the CLI must be on the system `PATH` (npm global → `/usr/local/bin`). `opencode` uses `@opencode/cli` (OpenCode 2), **not** `opencode-ai` (OpenCode 1).
-- Worker credentials come from the environment, per model: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENCODE_API_KEY`. Preflight runs `docker run … --entrypoint <cli> --version`; a missing or invalid binary fails before any worker starts.
+- Worker credentials come from the environment, per worker and model: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENCODE_API_KEY` (an opencode worker's key follows its own resolved model prefix). Preflight runs `docker run … --entrypoint <cli> --version`; a missing or invalid binary fails before any worker starts.
 
 ## Quick lead-only run
 

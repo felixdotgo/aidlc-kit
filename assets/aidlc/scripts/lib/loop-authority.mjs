@@ -22,7 +22,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { requireLocalAuthority } from "./authority.mjs";
-import { isLoopProvider, OPENCODE_MODEL } from "./loop-drivers.mjs";
+import { isLoopProvider } from "./loop-drivers.mjs";
+import { agentModel } from "./loop-env.mjs";
 import { deriveTaskIdentity, prepareLoopIntake } from "./loop-intake.mjs";
 import { deriveLoopIdentity } from "./loop-identity-model.mjs";
 import { readLoopRecord, validateLimits } from "./loop-runtime.mjs";
@@ -59,17 +60,17 @@ const uniqueTaskId = (root, slug, takenIds) => {
   return taskId;
 };
 
-/** The model an opencode lead would use (AIDLC_OPENCODE_MODEL), or undefined — the
- * only input `deriveLoopIdentity` accepts, so other leads always use the fallback. */
-const resolveModel = (agent, env) => {
+/** The model an opencode lead would use (loop.models.lead, else AIDLC_OPENCODE_MODEL),
+ * or undefined — the only input `deriveLoopIdentity` accepts, so other leads always
+ * use the fallback. */
+const resolveModel = (agent, env, models) => {
   if (agent !== "opencode") return undefined;
-  const value = (env ?? process.env).AIDLC_OPENCODE_MODEL ?? process.env.AIDLC_OPENCODE_MODEL;
-  return typeof value === "string" && OPENCODE_MODEL.test(value.trim()) ? value.trim() : undefined;
+  return agentModel({ agentId: "lead", provider: agent, models, env: env ?? process.env });
 };
 
 /** Identity for an intake: the model-derived one when requested and available, else the slugify derivation. */
-const intakeIdentity = async (requirement, { agent, env, deriveModel = false }) => {
-  const modeled = deriveModel ? await deriveLoopIdentity(requirement, { model: resolveModel(agent, env) }) : null;
+const intakeIdentity = async (requirement, { agent, env, deriveModel = false, models }) => {
+  const modeled = deriveModel ? await deriveLoopIdentity(requirement, { model: resolveModel(agent, env, models) }) : null;
   return modeled ?? deriveTaskIdentity(requirement);
 };
 
@@ -103,7 +104,7 @@ export function isLocalLoopOwned(root, taskId) {
   return readLoopRecord(root, taskId) !== null;
 }
 
-export function createLocalAuthority({ root, agent, workers = {}, workerImages = {}, limits, pollMs, supervisor = createIsolatedLocalSupervisor, env = process.env } = {}) {
+export function createLocalAuthority({ root, agent, workers = {}, workerImages = {}, limits, pollMs, models, supervisor = createIsolatedLocalSupervisor, env = process.env } = {}) {
   requireLocalAuthority();
   const stateScript = join(root, ".agents/aidlc/scripts/state.mjs");
   const owned = (id) => { try { return isLocalLoopOwned(root, id); } catch { return true; } };
@@ -114,13 +115,13 @@ export function createLocalAuthority({ root, agent, workers = {}, workerImages =
       return Object.values(loadState(root).tasks).filter((task) => nextAction(task, root).classification === "run_phase" && owned(task.id)).sort(byUpdatedAt);
     },
     async runTask({ taskId, signal, cancelSignal, onEvent }) {
-      const run = supervisor({ root, taskId, agent, workers, workerImages, limits, pollMs, signal, cancelSignal, untilStop: true, onEvent });
+      const run = supervisor({ root, taskId, agent, workers, workerImages, limits, pollMs, models, signal, cancelSignal, untilStop: true, onEvent });
       return readLoopRecord(root, taskId) ? run.resume() : run.start();
     },
     /** Interactive work keeps priority: intake refuses while a non-loop task is actionable. */
     async intake({ requirement, taskId: requested, title: requestedTitle, deriveModel = false }) {
       validRequirement(requirement);
-      const identity = await intakeIdentity(requirement, { agent, env, deriveModel });
+      const identity = await intakeIdentity(requirement, { agent, env, deriveModel, models });
       const state = loadState(root);
       const taskId = requested || uniqueTaskId(root, identity.slug, [...Object.keys(state.tasks), ...Object.keys(state.archive ?? {})]);
       if (!ID.test(taskId)) throw new Error("Valid task ID required");
@@ -269,7 +270,7 @@ export async function createLoopAuthority({ root, config, env = process.env, ...
   // Fail fast on a bad roster or `loop.limits` instead of failing every task run.
   if (!isLoopProvider(agent) || !workers || typeof workers !== "object" || Array.isArray(workers) || !Object.keys(workers).length || Object.entries(workers).some(([id, provider]) => !ID.test(id) || !isLoopProvider(provider))) throw new Error("Loop requires a configured lead and worker providers");
   if (config?.loop?.limits !== undefined) validateLimits(config.loop.limits);
-  const options = { root, agent, workers, workerImages: config?.loop?.workerImage ?? {}, limits: config?.loop?.limits, pollMs: config?.loop?.pollMs, env, ...overrides };
+  const options = { root, agent, workers, workerImages: config?.loop?.workerImage ?? {}, limits: config?.loop?.limits, pollMs: config?.loop?.pollMs, models: config?.loop?.models, env, ...overrides };
   if (mode === "local") return createLocalAuthority(options);
   if (mode === "fleet") return createFleetAuthority({ ...options, env });
   throw new Error("Loop mode is off; configure an enabled loop mode first");

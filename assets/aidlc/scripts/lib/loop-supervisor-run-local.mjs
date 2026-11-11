@@ -12,6 +12,7 @@ import { runLocalWorkerBatch } from "./loop-local-workers.mjs";
 import { ASSIGNMENT_STATE_LABELS, effectiveAssignmentState, reconcileLocalAssignments } from "./assignment-store.mjs";
 import { ensureWorkerImage, defaultWorkerImageTag } from "./loop-worker-image.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
+import { agentModel } from "./loop-env.mjs";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -123,7 +124,7 @@ const markItemDone = (root, taskId, itemId) => {
  * each integrated item as done. No worker ever marks canonical progress itself.
  * Overlapping or excess ready items are deferred to a later batch, not failed.
  * The trailing hooks exist for tests; production uses the defaults. */
-export async function dispatchLocalBuild({ root, taskId, task, workers, images = {}, credentials, worktreesRoot, onEvent = () => {}, cancelSignal, runBatch = runLocalWorkerBatch, ensureImage = ensureWorkerImage, prompt = itemPrompt, markDone = markItemDone }) {
+export async function dispatchLocalBuild({ root, taskId, task, workers, images = {}, credentials, models, worktreesRoot, onEvent = () => {}, cancelSignal, runBatch = runLocalWorkerBatch, ensureImage = ensureWorkerImage, prompt = itemPrompt, markDone = markItemDone }) {
   // Reconcile completed items first so their owned paths are released for the
   // next batch: an integrated item's assignment stays `reported` (still active)
   // until reconciled, and overlapping owned paths would otherwise block the next
@@ -132,7 +133,7 @@ export async function dispatchLocalBuild({ root, taskId, task, workers, images =
   const { jobs: planned, deferred } = planLocalBuildBatch({ taskId, task, workers, assignments });
   if (!planned.length) return;
   for (const { id, reason } of deferred) await onEvent({ type: "build_deferred", taskId, itemId: id, reason });
-  const jobs = planned.map((job) => ({ ...job, prompt: prompt(root, taskId, job.itemId) }));
+  const jobs = planned.map((job) => ({ ...job, model: agentModel({ agentId: job.workerId, provider: job.agent, models }), prompt: prompt(root, taskId, job.itemId) }));
   // Auto-build any missing per-provider image before dispatch so the user never
   // has to build the worker image by hand.
   const resolvedImages = {};
@@ -151,7 +152,7 @@ export async function dispatchLocalBuild({ root, taskId, task, workers, images =
  * receive environment credentials; the host lead and the trusted terminal own
  * gates and lifecycle state.
  */
-export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, workers = {}, limits, docker, worktreesRoot, workerImages = {}, pollMs, signal, cancelSignal, untilStop = false, onEvent = () => {}, runner = runLoop, driver = runAgentTurn, preflight = true } = {}) {
+export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, workers = {}, limits, models, docker, worktreesRoot, workerImages = {}, pollMs, signal, cancelSignal, untilStop = false, onEvent = () => {}, runner = runLoop, driver = runAgentTurn, preflight = true } = {}) {
   requireLocalAuthority();
   const root = validateRoot(rootInput);
   if (!isLoopProvider(agent)) throw new Error(`local lead agent must be ${LOOP_PROVIDER_LIST}`);
@@ -160,7 +161,12 @@ export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, 
   const adapter = createLocalSupervisorAdapter({ root, taskId, onWarning: onEvent });
   const getRecord = () => readLoopRecord(root, taskId);
   const images = Object.fromEntries([...new Set(Object.values(workers))].map((provider) => [provider, docker?.images?.[provider] ?? docker?.image ?? workerImages?.[provider] ?? process.env.AIDLC_WORKER_DOCKER_IMAGE ?? defaultWorkerImageTag(provider)]));
-  const credentials = docker?.credentials ?? Object.fromEntries([...new Set(Object.values(workers))].map((provider) => [provider, workerCredentialKeys(provider)]));
+  // Credential keys per worker: an opencode worker's key follows its own resolved
+  // model prefix, so different workers of the same provider may need different keys.
+  const credentials = docker?.credentials ?? Object.fromEntries(Object.entries(workers).map(([id, provider]) => [id, workerCredentialKeys(provider, { ...process.env, AIDLC_OPENCODE_MODEL: agentModel({ agentId: id, provider, models }) ?? process.env.AIDLC_OPENCODE_MODEL ?? "" })]));
+  // The lead's own model reaches the driver via this env; process.env is never mutated.
+  const leadModel = agentModel({ agentId: "lead", provider: agent, models });
+  const leadEnv = leadModel ? { ...process.env, [agent === "opencode" ? "AIDLC_OPENCODE_MODEL" : agent === "codex" ? "AIDLC_CODEX_MODEL" : "ANTHROPIC_MODEL"]: leadModel } : process.env;
   const worktrees = resolve(worktreesRoot ?? process.env.AIDLC_LOCAL_WORKTREES_ROOT ?? join(tmpdir(), "aidlc-local-worktrees"));
   const execute = async (mode) => {
     requireLocalAuthority();
@@ -179,8 +185,8 @@ export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, 
           if (snapshot.task.status !== "active" || snapshot.nextAction.classification !== "run_phase") return { status: "blocked", taskId, reason: "Canonical state changed before runner acquired lease" };
           expected = { taskId, phase: snapshot.task.phase, taskHash: digest(snapshot.task), evidenceHash: digest(snapshot.task.evidence), evidenceCount: snapshot.task.evidence.length };
         }
-        const dispatchBuild = async ({ root, taskId, task }) => dispatchLocalBuild({ root, taskId, task, workers, images, credentials, worktreesRoot: worktrees, onEvent, cancelSignal });
-        const result = await runner({ root, taskId, agent, mode: nextMode, limits, driver, dispatchBuild, preflight, precondition: expected, onEvent, signal, cancelSignal });
+        const dispatchBuild = async ({ root, taskId, task }) => dispatchLocalBuild({ root, taskId, task, workers, images, credentials, models, worktreesRoot: worktrees, onEvent, cancelSignal });
+        const result = await runner({ root, taskId, agent, mode: nextMode, limits, driver, dispatchBuild, preflight, precondition: expected, onEvent, signal, cancelSignal, env: leadEnv });
         nextMode = "resume";
         return result;
       }

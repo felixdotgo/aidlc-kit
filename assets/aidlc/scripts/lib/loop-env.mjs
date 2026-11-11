@@ -26,6 +26,9 @@ const MAX_FILE_BYTES = 1024 * 1024;
 /** The only values a report may show; every other variable (any env-file key) is "set"/"missing". */
 const DISPLAY_KEYS = new Set(["AIDLC_OPENCODE_MODEL", "AIDLC_LOOP_EVENT_LOG", "AIDLC_WORKER_DOCKER_IMAGE", "AIDLC_LOCAL_WORKTREES_ROOT", "AIDLC_ENV_FILE"]);
 
+/** Codex/Claude model names: a non-empty name without spaces or control characters. */
+const MODEL_NAME = /^[^\s\x00-\x1f\x7f]{1,128}$/;
+
 export const isSecretKey = (key) => !DISPLAY_KEYS.has(key);
 
 /** Minimal dotenv: `KEY=VALUE`, optional `export `, `#` comments, single/double quotes. No expansion. */
@@ -113,6 +116,18 @@ export function loopProviders(config) {
   const lead = config?.loop?.agents?.lead;
   const workers = Object.values(config?.loop?.agents?.workers ?? {}).filter(isLoopProvider);
   return { lead: isLoopProvider(lead) ? lead : undefined, workers: [...new Set(workers)], all: [...new Set([...(isLoopProvider(lead) ? [lead] : []), ...workers])] };
+}
+
+/** The model one agent resolves to: its `loop.models` entry when present, else the
+ *  shared AIDLC_OPENCODE_MODEL (opencode only). Codex/Claude return undefined when
+ *  unset, keeping the provider's own default. `agentId` is `"lead"` or a worker id. */
+export function agentModel({ agentId, provider, models, env = process.env }) {
+  const entry = agentId === "lead" ? models?.lead : models?.workers?.[agentId];
+  const fromConfig = entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.model === "string" && entry.model.trim() ? entry.model.trim() : undefined;
+  if (fromConfig) return fromConfig;
+  if (provider !== "opencode") return undefined;
+  const shared = env.AIDLC_OPENCODE_MODEL;
+  return typeof shared === "string" && OPENCODE_MODEL.test(shared.trim()) ? shared.trim() : undefined;
 }
 
 const xdg = (env, name, home, fallback) => (env[name] && isAbsolute(env[name]) ? env[name] : join(home, fallback));
@@ -220,18 +235,67 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
   set("AIDLC_LOOP_EVENT_LOG", join(root, ".agents", "data", "loop", "ui-events.jsonl"), "derived");
 
   const keys = new Set(["AIDLC_LOOP_EVENT_LOG"]);
+  const models = config?.loop?.models ?? {};
+  // Config model entries must map to configured agents (fail fast on typos).
+  if (models && typeof models === "object") {
+    if (models.workers !== undefined && (typeof models.workers !== "object" || Array.isArray(models.workers))) problems.push({ level: "error", key: "", message: "loop.models.workers must be an object mapping worker IDs to { model } (.agents/config.json)" });
+    else {
+      const workerEntries = Object.entries(models.workers ?? {});
+      for (const [id] of workerEntries) if (!(config?.loop?.agents?.workers && typeof config.loop.agents.workers === "object" && Object.hasOwn(config.loop.agents.workers, id))) problems.push({ level: "error", key: "", message: `loop.models.workers.${id} is not a configured worker in loop.agents.workers (.agents/config.json)` });
+    }
+  }
   if (providers.all.includes("opencode")) {
     keys.add("AIDLC_OPENCODE_MODEL");
     if (!merged.AIDLC_OPENCODE_MODEL) { const found = opencodeModel(context); if (found) set("AIDLC_OPENCODE_MODEL", found.value, found.source); }
     const model = merged.AIDLC_OPENCODE_MODEL;
     if (model === "" && sources.AIDLC_OPENCODE_MODEL === "shell") problems.push({ level: "error", key: "AIDLC_OPENCODE_MODEL", message: "AIDLC_OPENCODE_MODEL is exported empty in the shell, which overrides the env file and opencode.json: unset it or set provider/model" });
-    else if (!model) problems.push({ level: "error", key: "AIDLC_OPENCODE_MODEL", message: `opencode needs a model: add AIDLC_OPENCODE_MODEL=<provider/model> to ${relative(root, envFile.path)} or set "model" in opencode.json (list models with: opencode models)` });
-    else if (!OPENCODE_MODEL.test(model)) problems.push({ level: "error", key: "AIDLC_OPENCODE_MODEL", message: `AIDLC_OPENCODE_MODEL must look like provider/model[#variant] (from ${sources.AIDLC_OPENCODE_MODEL})` });
+    else if (model && !OPENCODE_MODEL.test(model)) problems.push({ level: "error", key: "AIDLC_OPENCODE_MODEL", message: `AIDLC_OPENCODE_MODEL must look like provider/model[#variant] (from ${sources.AIDLC_OPENCODE_MODEL})` });
+  }
+
+  // Per-agent model resolution: a loop.models entry (specific) beats the shared
+  // value; only opencode falls back to AIDLC_OPENCODE_MODEL — codex/claude keep
+  // their provider's own default when unset.
+  const modelMap = {};
+  const modelEntries = [];
+  const resolveAgent = (agentId, provider) => {
+    const entry = agentId === "lead" ? models?.lead : models?.workers?.[agentId];
+    const label = agentId === "lead" ? "loop.models.lead" : `loop.models.workers.${agentId}`;
+    if (entry !== undefined) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry) || typeof entry.model !== "string" || !entry.model.trim()) {
+        problems.push({ level: "error", key: "", message: `${label} must be an object with a model string (.agents/config.json)` });
+        return undefined;
+      }
+      const model = entry.model.trim();
+      if (provider === "opencode" ? !OPENCODE_MODEL.test(model) : !MODEL_NAME.test(model)) {
+        problems.push({ level: "error", key: "", message: provider === "opencode" ? `${label}.model must look like provider/model[#variant]` : `${label}.model must be a non-empty model name (at most 128 characters, no spaces)` });
+        return undefined;
+      }
+      return { model, source: "config" };
+    }
+    if (provider !== "opencode") return undefined; // provider default
+    const model = merged.AIDLC_OPENCODE_MODEL;
+    if (!model) {
+      problems.push({ level: "error", key: "AIDLC_OPENCODE_MODEL", message: `opencode ${agentId === "lead" ? "lead" : `worker ${agentId}`} needs a model: add ${label}.model to .agents/config.json, AIDLC_OPENCODE_MODEL=<provider/model> to ${relative(root, envFile.path)}, or set "model" in opencode.json (list models with: opencode models)` });
+      return undefined;
+    }
+    return { model, source: sources.AIDLC_OPENCODE_MODEL ?? "shell" };
+  };
+  if (providers.lead) {
+    const resolved = resolveAgent("lead", providers.lead);
+    if (resolved) { modelMap.lead = resolved.model; modelEntries.push({ key: "model.lead", set: true, source: resolved.source, secret: false, value: resolved.model }); }
+  }
+  for (const [workerId, provider] of Object.entries(config?.loop?.agents?.workers ?? {})) {
+    if (!isLoopProvider(provider)) continue;
+    const resolved = resolveAgent(workerId, provider);
+    if (resolved) { modelMap[workerId] = resolved.model; modelEntries.push({ key: `model.${workerId}`, set: true, source: resolved.source, secret: false, value: resolved.model }); }
   }
 
   const workerKeys = new Set();
+  const workerAgents = Object.entries(config?.loop?.agents?.workers ?? {}).filter(([, provider]) => isLoopProvider(provider));
   for (const provider of providers.workers) {
-    const needed = workerCredentialKeys(provider, merged);
+    // Different opencode workers may resolve different models (and credential key
+    // prefixes): union the credential keys their models require.
+    const needed = [...new Set(workerAgents.filter(([, agentProvider]) => agentProvider === provider).flatMap(([workerId]) => workerCredentialKeys(provider, modelMap[workerId] ? { ...merged, AIDLC_OPENCODE_MODEL: modelMap[workerId] } : merged)))];
     needed.forEach((key) => workerKeys.add(key));
     if (needed.every((key) => merged[key])) { needed.forEach((key) => keys.add(key)); continue; }
     for (const credential of providerCredentials(provider, merged, context)) set(credential.key, credential.value, credential.source);
@@ -252,12 +316,13 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
     const present = Boolean(merged[key]);
     return { key, set: present, source: present ? sources[key] ?? "shell" : null, secret, ...(present && !secret ? { value: merged[key] } : {}) };
   });
+  for (const entry of modelEntries) entries.push(entry);
   // Worker keys detected from another tool's config reach Docker workers only, never the
   // host lead (a claude/codex lead would otherwise switch from its own login to API-key
   // billing). Env-file keys are explicit, like shell exports, and reach the lead too.
   const leadExclude = [...workerKeys].filter((key) => key in applied && String(sources[key]).startsWith("derived:"));
   if (leadExclude.length) applied.AIDLC_LEAD_ENV_EXCLUDE = leadExclude.join(",");
-  return { root, mode, providers: providers.all, envFile: { path: envFile.path, explicit: envFile.explicit, loaded: fileKeys.length > 0 || existsSync(envFile.path) }, entries, problems, applied, ok: !problems.some((problem) => problem.level === "error") };
+  return { root, mode, providers: providers.all, envFile: { path: envFile.path, explicit: envFile.explicit, loaded: fileKeys.length > 0 || existsSync(envFile.path) }, entries, models: modelMap, problems, applied, ok: !problems.some((problem) => problem.level === "error") };
 }
 
 /** A report safe to print: the `applied` values are dropped. */

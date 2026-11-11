@@ -29,9 +29,19 @@ export const LOOP_ENV_TEMPLATE = `# AI-DLC loop environment, read by \`loop.sh u
 # Keep real keys here only; .agents/.gitignore excludes this file from git.
 # See what the loop will use with:  .agents/aidlc/scripts/loop.sh check
 #
+# --- Per-agent models (recommended) ---
+# Give the lead or any worker its own model in .agents/config.json ("loop" block).
+# Each entry is an object with a "model" field and beats AIDLC_OPENCODE_MODEL below:
+#   "models": {
+#     "lead":    { "model": "opencode-go/<lead-model>" },
+#     "workers": { "worker-1": { "model": "opencode-go/<worker-model>" } }
+#   }
+# opencode: provider/model[#variant] (list them with: opencode models).
+# codex/claude: the model name the CLI accepts (for example "gpt-5.2-codex", "claude-sonnet-4-5").
+#
 # --- OpenCode (lead or workers set to "opencode") ---
-# Model as provider/model[#variant] (list them with: opencode models).
-# When unset, "model" from opencode.json is used.
+# Shared fallback model as provider/model[#variant]; any agent without a
+# "loop.models" entry uses this. When unset, "model" from opencode.json is used.
 # AIDLC_OPENCODE_MODEL=opencode-go/<model>
 # Worker key; when unset it is read from ~/.local/share/opencode/auth.json.
 # The key follows the model prefix: openai/ -> OPENAI_API_KEY, anthropic/ -> ANTHROPIC_API_KEY, otherwise OPENCODE_API_KEY.

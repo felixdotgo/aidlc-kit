@@ -207,12 +207,34 @@ test("OpenCode streams text and tool activity to onEvent", { skip: process.platf
 test("OpenCode fails closed without a valid AIDLC_OPENCODE_MODEL", { skip: process.platform === "win32" }, async () => {
   await fixture("opencode", `console.log(JSON.stringify({type:'text',sessionID:'session-open',part:{type:'text',text:'should not run'}}));`, async (root) => {
     const { runAgentTurn } = await load();
-    const exact = (error: unknown) => error instanceof Error && error.message === "opencode provider requires AIDLC_OPENCODE_MODEL";
+    const exact = (error: unknown) => error instanceof Error && error.message === "opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or loop.models.<agent> in .agents/config.json)";
     for (const model of [undefined, "", "invalid", "provider/", "provider/model#", "provider/model extra"]) {
       const env: Record<string, string | undefined> = { ...process.env, AIDLC_OPENCODE_MODEL: model };
       if (model === undefined) delete env.AIDLC_OPENCODE_MODEL;
       await assert.rejects(runAgentTurn({ agent: "opencode", root, prompt: "x", timeoutMs: 2000, env }), exact);
     }
+  });
+});
+
+test("Codex and Claude pass a configured model as --model and reject invalid names", { skip: process.platform === "win32" }, async () => {
+  const fake = (agent: string, extra: string) => `const fs=require('node:fs'); fs.appendFileSync(process.env.FAKE_ARGS_PATH,JSON.stringify(process.argv.slice(2))+'\\n'); ${extra}`;
+  await fixture("codex", fake("codex", `console.log(JSON.stringify({type:'thread.started',thread_id:'thread-1'})); console.log(JSON.stringify({type:'turn.completed'}));`), async (root) => {
+    const argsPath = join(root, "args.jsonl"); process.env.FAKE_ARGS_PATH = argsPath;
+    const { runAgentTurn } = await load();
+    await runAgentTurn({ agent: "codex", root, prompt: "x", timeoutMs: 2000, env: { ...process.env, AIDLC_CODEX_MODEL: "gpt-5.2-codex" } });
+    const calls = readFileSync(argsPath, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+    assert.equal(calls[0]![calls[0]!.indexOf("--model") + 1], "gpt-5.2-codex");
+    await assert.rejects(runAgentTurn({ agent: "codex", root, prompt: "x", timeoutMs: 2000, env: { ...process.env, AIDLC_CODEX_MODEL: "bad model" } }), /codex model must be a non-empty model name/);
+    delete process.env.FAKE_ARGS_PATH;
+  });
+  await fixture("claude", fake("claude", `console.log(JSON.stringify({type:'result',session_id:'session-1',result:'done'}));`), async (root) => {
+    const argsPath = join(root, "args.jsonl"); process.env.FAKE_ARGS_PATH = argsPath;
+    const { runAgentTurn } = await load();
+    await runAgentTurn({ agent: "claude", root, prompt: "x", timeoutMs: 2000, env: { ...process.env, ANTHROPIC_MODEL: "claude-sonnet-4-5" } });
+    const calls = readFileSync(argsPath, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+    assert.equal(calls[0]![calls[0]!.indexOf("--model") + 1], "claude-sonnet-4-5");
+    await assert.rejects(runAgentTurn({ agent: "claude", root, prompt: "x", timeoutMs: 2000, env: { ...process.env, ANTHROPIC_MODEL: "bad model" } }), /claude model must be a non-empty model name/);
+    delete process.env.FAKE_ARGS_PATH;
   });
 });
 

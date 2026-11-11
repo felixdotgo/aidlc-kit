@@ -24,6 +24,21 @@ test("loop provider validation uses the shared enumeration and deterministic mes
   assert.throws(() => validateLoopConfig({ mode: "local", agents: { lead: "codex", workers: { worker: "gemini" } } }), (error: unknown) => error instanceof Error && error.message === "config.loop.agents.workers must map worker IDs to codex, claude, or opencode");
 });
 
+test("loop models accept explicit per-agent objects and enforce configured agents", () => {
+  const agents = { lead: "opencode" as const, workers: { "worker-1": "opencode" as const, coder: "codex" as const, doc: "claude" as const } };
+  const models = { lead: { model: "opencode-go/gpt-6" }, workers: { "worker-1": { model: "opencode-go/deepseek#fast" }, coder: { model: "gpt-5.2-codex" }, doc: { model: "claude-sonnet-4-5" } } };
+  assert.deepEqual(validateLoopConfig({ mode: "local", agents, models }), { mode: "local", agents, models });
+  assert.deepEqual(validateLoopConfig({ mode: "local", agents, models: { lead: { model: " opencode-go/gpt-6 " } } }).models, { lead: { model: "opencode-go/gpt-6" } });
+  assert.throws(() => validateLoopConfig({ mode: "local", agents, models: { lead: "opencode-go/gpt-6" } }), /config\.loop\.models\.lead must be an object with a model string/);
+  assert.throws(() => validateLoopConfig({ mode: "local", agents, models: { lead: { model: "opencode-go/gpt-6", variant: "x" } } }), /config\.loop\.models\.lead must be an object with a model string/);
+  assert.throws(() => validateLoopConfig({ mode: "local", agents, models: { lead: { model: "no-slash" } } }), /config\.loop\.models\.lead\.model must look like provider\/model/);
+  assert.throws(() => validateLoopConfig({ mode: "local", agents, models: { workers: { ghost: { model: "opencode-go/x" } } } }), /config\.loop\.models\.workers\.ghost is not a configured worker/);
+  assert.throws(() => validateLoopConfig({ mode: "local", agents, models: { workers: { "worker-1": { model: "not opencode format" } } } }), /config\.loop\.models\.workers\.worker-1\.model must look like provider\/model/);
+  assert.throws(() => validateLoopConfig({ mode: "local", agents, models: { workers: { coder: { model: "" } } } }), /config\.loop\.models\.workers\.coder must be an object with a model string/);
+  assert.throws(() => validateLoopConfig({ mode: "off", models: { lead: { model: "opencode-go/x" } } }), /config\.loop\.models requires config\.loop\.agents/);
+  assert.throws(() => validateLoopConfig({ mode: "local", agents, models: { turbo: true } }), /config\.loop\.models supports only lead and workers/);
+});
+
 test("loop config accepts the documented pollMs and per-run limits within runtime bounds", () => {
   const agents = { lead: "codex" as const, workers: { worker: "codex" as const } };
   assert.deepEqual(validateLoopConfig({ mode: "local", agents, pollMs: 5000, limits: { maxTurns: 30, turnTimeoutMs: 900000, maxStallTurns: 3 } }), { mode: "local", agents, pollMs: 5000, limits: { maxTurns: 30, turnTimeoutMs: 900000, maxStallTurns: 3 } });

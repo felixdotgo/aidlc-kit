@@ -67,6 +67,34 @@ test("loadLoopEnv: shell beats file beats derived, and secrets never reach the r
   } finally { box.cleanup(); }
 });
 
+test("loadLoopEnv resolves per-agent models from loop.models and reports them", async () => {
+  const { loadLoopEnv, agentModel } = await loopEnv();
+  const box = sandbox();
+  try {
+    writeFileSync(join(box.root, ".agents/loop.env"), "AIDLC_OPENCODE_MODEL=opencode-go/shared-model\nOPENCODE_API_KEY=x\n");
+    writeFileSync(join(box.root, ".agents/.gitignore"), "loop.env\n");
+    const cfg = { loop: { mode: "local", agents: { lead: "opencode", workers: { "worker-1": "opencode", "worker-2": "codex", "worker-3": "claude" } }, models: { lead: { model: "opencode-go/lead-model" }, workers: { "worker-1": { model: "opencode-go/worker-model" }, "worker-2": { model: "gpt-5.2-codex" }, "worker-3": { model: "claude-sonnet-4-5" } } } } };
+    const report = loadLoopEnv({ root: box.root, home: box.home, config: cfg, env: { PATH: "" }, commandExists: noDocker });
+    assert.equal(report.ok, true, JSON.stringify(report.problems));
+    const entry = (key: string) => report.entries.find((item: any) => item.key === key);
+    assert.equal(entry("model.lead").value, "opencode-go/lead-model");
+    assert.equal(entry("model.lead").source, "config");
+    assert.equal(entry("model.worker-1").value, "opencode-go/worker-model");
+    assert.equal(entry("model.worker-2").value, "gpt-5.2-codex");
+    assert.equal(entry("model.worker-3").value, "claude-sonnet-4-5");
+    // Workers without a config entry fall back to the shared opencode model.
+    const fallback = loadLoopEnv({ root: box.root, home: box.home, config: { loop: { mode: "local", agents: { lead: "opencode", workers: { w: "opencode" } } } }, env: { PATH: "" }, commandExists: noDocker });
+    assert.equal(fallback.entries.find((item: any) => item.key === "model.w").value, "opencode-go/shared-model");
+    // codex/claude keep their provider default when unset; opencode falls back.
+    assert.equal(agentModel({ agentId: "worker-3", provider: "claude", models: undefined, env: { AIDLC_OPENCODE_MODEL: "opencode-go/x" } }), undefined);
+    assert.equal(agentModel({ agentId: "lead", provider: "opencode", models: undefined, env: { AIDLC_OPENCODE_MODEL: "opencode-go/x" } }), "opencode-go/x");
+    // Unknown worker model keys fail fast.
+    const unknown = loadLoopEnv({ root: box.root, home: box.home, config: { loop: { mode: "local", agents: { lead: "codex", workers: { w: "codex" } }, models: { workers: { ghost: { model: "gpt-5" } } } } }, env: { PATH: "", OPENAI_API_KEY: "x" }, commandExists: noDocker });
+    assert.equal(unknown.ok, false);
+    assert.match(unknown.problems.find((problem: any) => problem.level === "error").message, /loop\.models\.workers\.ghost is not a configured worker/);
+  } finally { box.cleanup(); }
+});
+
 test("loadLoopEnv derives the OpenCode model and key from OpenCode's own config", async () => {
   const { loadLoopEnv } = await loopEnv();
   const box = sandbox();
@@ -113,7 +141,7 @@ test("loadLoopEnv fails closed on a missing opencode model, mode off, or an expl
   try {
     const noModel = loadLoopEnv({ root: box.root, home: box.home, config: config("opencode", { w: "codex" }), env: { PATH: "" }, commandExists: noDocker });
     assert.equal(noModel.ok, false);
-    assert.match(noModel.problems.find((problem: any) => problem.level === "error").message, /opencode needs a model/);
+    assert.match(noModel.problems.find((problem: any) => problem.level === "error").message, /opencode lead needs a model/);
     const bad = loadLoopEnv({ root: box.root, home: box.home, config: config("opencode", { w: "codex" }), env: { PATH: "", AIDLC_OPENCODE_MODEL: "no-slash" }, commandExists: noDocker });
     assert.match(bad.problems.find((problem: any) => problem.level === "error").message, /provider\/model/);
     const off = loadLoopEnv({ root: box.root, home: box.home, config: { loop: { mode: "off" } }, env: { PATH: "" }, commandExists: noDocker });
