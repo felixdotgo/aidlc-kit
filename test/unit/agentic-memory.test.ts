@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { compileContext } from "../../src/context.js";
+import { compileContextIn as compileContext } from "./context-fixture.js";
 import type { AgenticMemoryEntry, TaskState, WorkflowState } from "../../src/model.js";
 import { defaultConfig } from "../../src/profiles.js";
 import { loadMemoryRegistry, migrateState, promoteAgenticMemory, retireAgenticMemory, saveState } from "../../src/state.js";

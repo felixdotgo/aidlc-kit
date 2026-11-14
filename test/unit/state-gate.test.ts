@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { approveAndAdvance, checkGate, gateView } from "../../src/gate.js";
+import { approveAndAdvance, checkGate, gateView } from "../../src/state.js";
 import type { TaskState, WorkflowState } from "../../src/model.js";
 import { acquireStateLock, closeTask, handoffTask, legacyG2WaitSource, nextAction, recordNoLessons, reopenTask, renderWorkplan, stampLegacyG2Waits, stateLockPath, supersedeTask, transitionTask, validateState } from "../../src/state.js";
 
@@ -52,7 +52,7 @@ test("rendered workplans are deterministic and gate checks require artifacts/evi
       writeFileSync(join(root, path!), "artifact\n");
     }
     const state: WorkflowState = { schemaVersion: 1, tasks: { [current.id]: current } };
-    assert.throws(() => gateView(current, checkGate(root, state, current.id, "G2_codereview")), /blocked_on_user/);
+    assert.throws(() => gateView(current, checkGate(root, state, current.id, "G2_codereview")), /Latest post-G1 verification evidence must pass/);
     assert.match(renderWorkplan(current), /D1 — Shape/);
     assert.ok(checkGate(root, state, current.id, "G2_codereview").some((item) => item.code === "VERIFY_EVIDENCE"));
     current.evidence.push({ kind: "test", source: "test", result: "pass", recordedAt: new Date().toISOString() });

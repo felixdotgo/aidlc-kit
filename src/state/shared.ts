@@ -7,7 +7,7 @@
 import * as canonicalModule from "../../assets/aidlc/scripts/lib/store.mjs";
 // allowJs infers types from the JS source; this facade owns the typing, so treat the module as untyped.
 const canonical: any = canonicalModule;
-import type { NEXT_ACTION, PHASE, SUMMARY_SOURCE, TASK_STATUS } from "../model.js";
+import type { NEXT_ACTION, OUTPUT_FORMAT, PHASE, SUMMARY_SOURCE, TASK_STATUS } from "../model.js";
 import type { AgenticMemoryEntry, AgenticMemoryRegistry, ArchivedTaskSummary, Diagnostic, Evidence, Gate, HandoffKind, LessonIndex, LessonIndexEntry, LessonRecord, Phase, TaskState, WorkflowState } from "../model.js";
 
 type ValueOf<T> = T[keyof T];
@@ -29,6 +29,20 @@ export interface NextAction {
   reason: string;
 }
 type Item = TaskState["tasks"][number];
+export type GateViewFormat = ValueOf<typeof OUTPUT_FORMAT>;
+export interface GateView {
+  schemaVersion: number;
+  gate: Gate;
+  icon: string;
+  title: string;
+  action: string;
+  task: { id: string; title: string; status: TaskState["status"]; risk: TaskState["risk"]; areas: string[] };
+  artifacts: Array<{ name: string; path: string }>;
+  decisions: Record<string, number>;
+  execution: Record<string, number>;
+  evidence: Array<{ kind: string; result: string; source: string }>;
+  diagnostics: Array<{ level: string; code: string; message: string }>;
+}
 
 /* Storage helpers */
 export const digest = (content: string): string => canonical.digest(content);
@@ -104,3 +118,10 @@ export const retireAgenticMemory = (root: string, id: string, reason: string, re
 export const listTaskSummaries = (state: WorkflowState, options: { includeArchive?: boolean; statuses?: string[]; query?: string; limit?: number; cursor?: number } = {}): { items: TaskSummary[]; nextCursor: string | null; total: number } => canonical.listTaskSummaries(state, options);
 export const renderWorkplan = (task: TaskState): string => canonical.renderWorkplan(task);
 export const renderViews = (root: string, state?: WorkflowState, selected?: TaskState[]): void => canonical.renderViews(root, state, selected);
+
+/* Gate checks and views */
+export const checkGate = (root: string, state: WorkflowState, taskId: string, gate: Gate): Diagnostic[] => canonical.checkGate(root, state, taskId, gate);
+export const approveAndAdvance = (root: string, state: WorkflowState, taskId: string, gate: Gate, source: string, recordedAt?: string): { task: TaskState; nextAction: NextAction; idempotent: boolean } => canonical.approveAndAdvance(root, state, taskId, gate, source, recordedAt);
+export const formatDiagnostics = (diagnostics: Diagnostic[]): string => canonical.formatDiagnostics(diagnostics);
+export const gateView = (task: TaskState, diagnostics: Diagnostic[]): GateView => canonical.gateView(task, diagnostics);
+export const formatGateView = (task: TaskState, diagnostics: Diagnostic[], format?: GateViewFormat): string => canonical.formatGateView(task, diagnostics, format);

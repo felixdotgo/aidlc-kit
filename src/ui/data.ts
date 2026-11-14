@@ -4,10 +4,9 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkGate, gateView } from "../gate.js";
 import { ARTIFACTS, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, LOOP_MODE, STATE_SCHEMA_VERSION, TASK_STATUS } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
-import { assertTaskArtifactPath, loadState, loadTask } from "../state.js";
+import { assertTaskArtifactPath, checkGate, gateView, loadState, loadTask } from "../state.js";
 import { runNode } from "./daemon.js";
 import { loopArgs, uiMode, type UiOptions } from "./options.js";
 

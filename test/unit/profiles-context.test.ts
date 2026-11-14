@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { compileContext } from "../../src/context.js";
+import { compileContextIn as compileContext } from "./context-fixture.js";
 import { LOOP_PROVIDERS } from "../../src/model.js";
 import type { TaskState } from "../../src/model.js";
 import { defaultConfig, includedRuleFiles, loadProjectConfig, resolveEffectiveConfig, resolveProfiles, validateLoopConfig, validateProfile } from "../../src/profiles.js";

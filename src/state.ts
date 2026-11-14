@@ -15,6 +15,9 @@ export {
   selectAgenticMemory, stampLegacyG2Waits, supersedeTask, taskRecordContent, terminal, transitionDiagnostics,
   transitionTask, validateMemoryRegistry, validateState, workplanScope, writeAtomic
 } from "./state/shared.js";
+/* Gate checks and views */
+export { approveAndAdvance, checkGate, formatDiagnostics, formatGateView, gateView } from "./state/shared.js";
+export type { GateView, GateViewFormat } from "./state/shared.js";
 export type { NextAction, NextActionActions, RepairBounds, StateLockOptions, TaskSummary } from "./state/shared.js";
 export { assertTaskArtifactPath } from "./state/guards.js";
 export { prepareV4Migration } from "./state/migrate.js";

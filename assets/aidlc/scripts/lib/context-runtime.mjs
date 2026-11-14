@@ -12,18 +12,18 @@ const separator = process.platform === "win32" ? "\\" : "/";
 
 export { failEntry, option, parseArguments, rootOption, validateArguments } from "./cli.mjs";
 
-const safeRelative = (path, label) => {
+export const safeRelative = (path, label) => {
   const cleaned = normalize(path);
   if (isAbsolute(cleaned) || cleaned === ".." || cleaned.startsWith(`..${separator}`)) throw new Error(`${label} must stay inside the project`);
   return cleaned;
 };
 
-const object = (value, label) => {
+export const object = (value, label) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object`);
   return value;
 };
 
-const strings = (value, label) => {
+export const strings = (value, label) => {
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) throw new Error(`${label} must be a string array`);
   return value;
 };
@@ -33,15 +33,15 @@ const parseJson = (content, label) => {
   catch (error) { throw new Error(`${label} is corrupted or unreadable: ${error instanceof Error ? error.message : String(error)}`); }
 };
 
-const command = (value, label) => {
+export const command = (value, label) => {
   const item = object(value, label);
   if (typeof item.command !== "string" || !item.command || isAbsolute(item.command)) throw new Error(`${label}.command must be a non-absolute executable name`);
   return { command: item.command, args: strings(item.args ?? [], `${label}.args`) };
 };
 
-const commands = (value, label) => value === undefined ? {} : Object.fromEntries(Object.entries(object(value, label)).map(([key, item]) => [key, command(item, `${label}.${key}`)]));
+export const commands = (value, label) => value === undefined ? {} : Object.fromEntries(Object.entries(object(value, label)).map(([key, item]) => [key, command(item, `${label}.${key}`)]));
 
-const validateProfile = (value, label) => {
+export const validateProfile = (value, label) => {
   const item = object(value, label);
   const idPattern = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
   if (item.schemaVersion !== 1 || typeof item.id !== "string" || !idPattern.test(item.id) || typeof item.topology !== "string" || !idPattern.test(item.topology)) throw new Error(`${label} has an unsupported schema, id, or topology`);
@@ -57,7 +57,7 @@ const validateProfile = (value, label) => {
 };
 
 const profile = (id, markers = []) => ({ schemaVersion: 1, id: `topology/${id}`, topology: id, discovery: { roots: ["."], workspaceMarkers: markers }, specs: { roots: [] }, commands: {}, rules: { include: [] } });
-const builtInProfiles = {
+export const builtInProfiles = {
   "topology/generic": profile("generic"),
   "topology/single": profile("single"),
   "topology/workspace": profile("workspace", ["package.json", "pnpm-workspace.yaml", "lerna.json"]),
@@ -66,7 +66,7 @@ const builtInProfiles = {
 
 const profileAlias = (id) => builtInProfiles[id] ? id : builtInProfiles[`topology/${id}`] ? `topology/${id}` : id;
 
-const loadConfig = (root) => {
+export const loadConfig = (root) => {
   const path = join(resolve(root), ".agents/config.json");
   const item = existsSync(path) ? object(parseJson(readFileSync(path, "utf8"), "Project config"), ".agents/config.json") : {};
   if (item.schemaVersion !== undefined && ![1, 2, 3].includes(item.schemaVersion)) throw new Error("Unsupported project config schema");
@@ -97,7 +97,7 @@ const loadProfile = (root, id) => {
   return value;
 };
 
-const resolveProfiles = (root, ids) => {
+export const resolveProfiles = (root, ids) => {
   const resolved = [];
   const visiting = new Set();
   const visit = (id) => {
@@ -115,12 +115,12 @@ const resolveProfiles = (root, ids) => {
 };
 
 const stable = (values) => [...new Set(values)];
-const resolveEffectiveConfig = (root, config) => {
+export const resolveEffectiveConfig = (root, config) => {
   const profiles = resolveProfiles(root, config.extends);
   return { profiles, discovery: { roots: stable(profiles.flatMap((item) => item.discovery?.roots ?? ["."])), workspaceMarkers: stable(profiles.flatMap((item) => item.discovery?.workspaceMarkers ?? [])) }, specs: { roots: stable([...profiles.flatMap((item) => item.specs?.roots ?? []), ...config.specs.roots]) }, commands: Object.assign({}, ...profiles.map((item) => item.commands ?? {}), config.commands), rules: { include: stable([...profiles.flatMap((item) => item.rules?.include ?? []), ...config.rules.include]) }, risk: config.risk, context: config.context, mcp: config.mcp };
 };
 
-const includedRuleFiles = (root, patterns) => {
+export const includedRuleFiles = (root, patterns) => {
   const project = resolve(root);
   const realProject = realpathSync(project);
   const inside = (path) => !lstatSync(path).isSymbolicLink() && realpathSync(path).startsWith(`${realProject}${separator}`);
@@ -141,7 +141,7 @@ const includedRuleFiles = (root, patterns) => {
   return [...files].sort();
 };
 
-const requiredEvidence = (task) => task.evidence.filter((item, index, entries) => {
+export const requiredEvidence = (task) => task.evidence.filter((item, index, entries) => {
   const key = `${item.kind}:${item.area ?? ""}:${item.gate ?? ""}`;
   return !entries.slice(index + 1).some((candidate) => `${candidate.kind}:${candidate.area ?? ""}:${candidate.gate ?? ""}` === key);
 }).map(({ detail, ...item }) => item);

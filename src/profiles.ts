@@ -3,38 +3,21 @@
  * every nested section (loop, tracker, MCP, risk, context), and resolves the
  * effective configuration by merging built-in and local profiles.
  */
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { CONTEXT_MAX_CHARS, LOOP_LIMIT_BOUNDS, LOOP_MODE, LOOP_MODES, LOOP_POLL_MS, LOOP_PROVIDERS, MCP_POLL_MS, OPENCODE_MODEL_PATTERN, PHASES, PROVIDER, RISK_LEVEL, RISK_LEVELS, STATE_MUTATION_MODE, TRACKER_PROVIDER, TRACKER_WORKFLOWS, WORK_ITEM_PROVIDER } from "./model.js";
-import { isRealPathInside, normalizeProjectRelative } from "./project-path.js";
-import type { AgentId, CommandSpec, LoopConfig, LoopAgent, LoopLimits, LoopProviderEntry, McpConfig, Profile, ProjectConfig, RiskLevel, StateMutationMode, TrackerConfig } from "./model.js";
+import * as runtime from "./context-runtime.js";
+import type { AgentId, LoopConfig, LoopAgent, LoopLimits, LoopProviderEntry, McpConfig, Profile, ProjectConfig, RiskLevel, StateMutationMode, TrackerConfig } from "./model.js";
 
 const LOOP_CONFIG_KEYS = Object.freeze(["mode", "lead", "workers", "workerImage", "pollMs", "limits"]);
 
 const loopProviderNames = `${LOOP_PROVIDERS.slice(0, -1).join(", ")}, or ${LOOP_PROVIDERS[LOOP_PROVIDERS.length - 1]}`;
 const isLoopProvider = (value: unknown): value is LoopAgent => typeof value === "string" && (LOOP_PROVIDERS as readonly string[]).includes(value);
 
-const profile = (id: Profile["topology"], markers: string[] = []): Profile => ({
-  schemaVersion: 1,
-  id: `topology/${id}`,
-  topology: id,
-  discovery: { roots: ["."], workspaceMarkers: markers },
-  specs: { roots: [] },
-  commands: {},
-  rules: { include: [] }
-});
+/** Built-in topology profiles (canonical, shared with the installed scripts). */
+export const builtInProfiles: Readonly<Record<string, Profile>> = runtime.builtInProfiles;
 
-export const builtInProfiles: Readonly<Record<string, Profile>> = Object.freeze({
-  "topology/generic": profile("generic"),
-  "topology/single": profile("single"),
-  "topology/workspace": profile("workspace", ["package.json", "pnpm-workspace.yaml", "lerna.json"]),
-  "topology/git-submodules": profile("git-submodules", [".gitmodules"])
-});
-
-const object = (value: unknown, label: string): Record<string, unknown> => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object`);
-  return value as Record<string, unknown>;
-};
+const object = runtime.object;
 
 /** Validates and normalizes a loop-execution configuration block. */
 export const validateLoopConfig = (value: unknown): LoopConfig => {
@@ -99,23 +82,9 @@ const validateWorkerImageMap = (value: unknown): Partial<Record<LoopAgent, strin
   return map as Partial<Record<LoopAgent, string>>;
 };
 
-const strings = (value: unknown, label: string): string[] => {
-  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) throw new Error(`${label} must be a string array`);
-  return value as string[];
-};
-
-const command = (value: unknown, label: string): CommandSpec => {
-  const item = object(value, label);
-  if (typeof item.command !== "string" || !item.command || isAbsolute(item.command)) throw new Error(`${label}.command must be a non-absolute executable name`);
-  return { command: item.command, args: strings(item.args ?? [], `${label}.args`) };
-};
-
-const commands = (value: unknown, label: string): Record<string, CommandSpec> => {
-  if (value === undefined) return {};
-  return Object.fromEntries(Object.entries(object(value, label)).map(([key, item]) => [key, command(item, `${label}.${key}`)]));
-};
-
-const safeRelative = (path: string, label: string): string => normalizeProjectRelative(path, `${label} must stay inside the project`);
+const strings = runtime.strings;
+const commands = runtime.commands;
+const safeRelative = runtime.safeRelative;
 
 const tracker = (value: unknown): TrackerConfig | undefined => {
   if (value === undefined) return undefined;
@@ -145,26 +114,7 @@ const mcp = (value: unknown): McpConfig => {
 };
 
 /** Validates a single profile file (built-in or local). */
-export const validateProfile = (value: unknown, label = "profile"): Profile => {
-  const item = object(value, label);
-  if (item.schemaVersion !== 1 || typeof item.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(item.id) || typeof item.topology !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(item.topology)) throw new Error(`${label} has an unsupported schema, id, or topology`);
-  const discovery = item.discovery === undefined ? undefined : object(item.discovery, `${label}.discovery`);
-  const specs = item.specs === undefined ? undefined : object(item.specs, `${label}.specs`);
-  const rules = item.rules === undefined ? undefined : object(item.rules, `${label}.rules`);
-  return {
-    schemaVersion: 1,
-    id: item.id,
-    extends: item.extends === undefined ? [] : strings(item.extends, `${label}.extends`),
-    topology: item.topology as Profile["topology"],
-    discovery: discovery ? {
-      roots: strings(discovery.roots ?? [], `${label}.discovery.roots`).map((path) => safeRelative(path, `${label}.discovery.roots`)),
-      workspaceMarkers: strings(discovery.workspaceMarkers ?? [], `${label}.discovery.workspaceMarkers`).map((path) => safeRelative(path, `${label}.discovery.workspaceMarkers`))
-    } : undefined,
-    specs: specs ? { roots: strings(specs.roots ?? [], `${label}.specs.roots`).map((path) => safeRelative(path, `${label}.specs.roots`)) } : undefined,
-    commands: commands(item.commands, `${label}.commands`),
-    rules: rules ? { include: strings(rules.include ?? [], `${label}.rules.include`).map((path) => safeRelative(path, `${label}.rules.include`)) } : undefined
-  };
-};
+export const validateProfile = (value: unknown, label = "profile"): Profile => runtime.validateProfile(value, label);
 
 export const defaultConfig = (): ProjectConfig => ({
   $schema: "./aidlc/schemas/config.schema.json",
@@ -223,67 +173,14 @@ export const loadProjectConfig = (root: string): ProjectConfig => {
   return validateProjectConfig(JSON.parse(readFileSync(path, "utf8")));
 };
 
-const readLocalProfile = (root: string, id: string): Profile | undefined => {
-  const path = join(resolve(root), ".agents/project/profiles", safeRelative(id, "profile id"), "profile.json");
-  if (!existsSync(path)) return undefined;
-  if (!isRealPathInside(realpathSync(resolve(root)), path)) throw new Error(`Profile escapes the project: ${id}`);
-  return validateProfile(JSON.parse(readFileSync(path, "utf8")), id);
-};
-
 /** Resolves a list of profile ids into an ordered, cycle-free list of profiles. */
-export const resolveProfiles = (root: string, ids: string[]): Profile[] => {
-  const resolved: Profile[] = [];
-  const visiting = new Set<string>();
-  const visit = (id: string): void => {
-    const resolvedId = builtInProfiles[id] ? id : builtInProfiles[`topology/${id}`] ? `topology/${id}` : id;
-    if (resolved.some((entry) => entry.id === resolvedId)) return;
-    if (visiting.has(resolvedId)) throw new Error(`Profile cycle detected at ${resolvedId}`);
-    visiting.add(resolvedId);
-    const current = builtInProfiles[resolvedId] ?? readLocalProfile(root, resolvedId);
-    if (!current) throw new Error(`Unknown profile: ${id}`);
-    for (const parent of current.extends ?? []) visit(parent);
-    visiting.delete(resolvedId);
-    resolved.push(current);
-  };
-  ids.forEach(visit);
-  return resolved;
-};
+export const resolveProfiles = (root: string, ids: string[]): Profile[] => runtime.resolveProfiles(root, ids);
 
-const stable = (values: string[]): string[] => [...new Set(values)];
 /** Merges built-in and local profiles with the project config into the effective configuration. */
-export const resolveEffectiveConfig = (root: string, config: ProjectConfig) => {
-  const profiles = resolveProfiles(root, config.extends);
-  return {
-    profiles,
-    discovery: { roots: stable(profiles.flatMap((item) => item.discovery?.roots ?? ["."])), workspaceMarkers: stable(profiles.flatMap((item) => item.discovery?.workspaceMarkers ?? [])) },
-    specs: { roots: stable([...profiles.flatMap((item) => item.specs?.roots ?? []), ...config.specs.roots]) },
-    commands: Object.assign({}, ...profiles.map((item) => item.commands ?? {}), config.commands),
-    rules: { include: stable([...profiles.flatMap((item) => item.rules?.include ?? []), ...config.rules.include]) },
-    risk: config.risk,
-    context: config.context,
-    mcp: config.mcp,
-    loop: config.loop ?? { mode: LOOP_MODE.OFF }
-  };
-};
+export const resolveEffectiveConfig = (root: string, config: ProjectConfig) => ({
+  ...runtime.resolveEffectiveConfig(root, config),
+  loop: config.loop ?? { mode: LOOP_MODE.OFF }
+});
 
 /** Expands rule include patterns into concrete markdown file paths inside the project. */
-export const includedRuleFiles = (root: string, patterns: string[]): string[] => {
-  const project = resolve(root);
-  const realProject = realpathSync(project);
-  const inside = (path: string): boolean => isRealPathInside(realProject, path);
-  const files = new Set<string>();
-  for (const pattern of patterns) {
-    const safe = safeRelative(pattern, "rule include");
-    if (safe.endsWith("/*.md")) {
-      const directory = join(project, safe.slice(0, -5));
-      if (existsSync(directory) && inside(directory)) for (const entry of readdirSync(directory)) {
-        const path = join(directory, entry);
-        if (entry.endsWith(".md") && existsSync(path) && inside(path)) files.add(path);
-      }
-    } else {
-      const target = join(project, safe);
-      if (existsSync(target) && inside(target)) files.add(target);
-    }
-  }
-  return [...files].filter((path) => dirname(path).startsWith(project) || path.startsWith(project)).sort();
-};
+export const includedRuleFiles = (root: string, patterns: string[]): string[] => runtime.includedRuleFiles(root, patterns);
