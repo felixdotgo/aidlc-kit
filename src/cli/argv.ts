@@ -24,42 +24,115 @@ export const usage = `Usage:
   npx @felixdotgo/aidlc-kit version
   Global options: --help, --version, -v`;
 
-export const value = (args: string[], name: string): string | undefined => {
-  const index = args.indexOf(name);
-  if (index < 0) return undefined;
-  const next = args[index + 1];
-  if (next === undefined || next.startsWith("--")) throw new Error(`${name} requires a value`);
-  return next;
-};
+const OPTION_PREFIX = "--";
+const LOOP_OPTION_INVALID_MESSAGE = "Invalid or duplicate loop option";
 
-export const flags = (args: string[]): Set<string> => new Set(args.filter((item) => item.startsWith("--")));
-const valueFlags = new Set(["--agent", "--storage", "--deployment", "--bind", "--workspace", "--poll-ms", "--token-env", "--providers", "--loop-mode", "--loop-lead", "--loop-workers", "--port", "--host", "--reviewer-token-file"]);
+/** The options one command understands: which take a value and which are plain switches. */
+export interface ArgSpec { readonly values: readonly string[]; readonly switches: readonly string[] }
 
-const positional = (args: string[]): string[] => {
-  const result: string[] = [];
+/** Result of {@link parseArgs}: first value per option, switches seen, and bare tokens in order. */
+export interface ParsedArgs { values: Map<string, string>; switches: Set<string>; positionals: string[] }
+
+/** How strict a parse is. Every command keeps the rules it had before the parsers were merged. */
+export interface ArgPolicy {
+  /** Bare tokens (not starting with `--`) are positionals; otherwise they are unknown options. */
+  readonly positionals: boolean;
+  /** An empty string is an acceptable option value. */
+  readonly emptyValue: boolean;
+  /** A repeated value option is tolerated (the first one wins, the repeat consumes its token unchecked). */
+  readonly duplicateValues: boolean;
+  /** A repeated switch is tolerated. */
+  readonly duplicateSwitches: boolean;
+  /** Unknown options are skipped instead of rejected. */
+  readonly ignoreUnknown: boolean;
+  /** Error text for an option the spec does not declare. */
+  readonly unknownMessage: (token: string) => string;
+  /** Error text for a missing, `--`-prefixed, empty or duplicate option value. */
+  readonly invalidMessage: (name: string) => string;
+}
+
+export const ARG_POLICY = {
+  /** init/upgrade/uninstall/status/doctor/mcp/ui/profile: positionals allowed, repeats tolerated. */
+  legacy: Object.freeze<ArgPolicy>({
+    positionals: true, emptyValue: true, duplicateValues: true, duplicateSwitches: true, ignoreUnknown: false,
+    unknownMessage: (token) => `Unknown option: ${token}`,
+    invalidMessage: (name) => `${name} requires a value`,
+  }),
+  /** Same rules as `legacy`, but unknown options are skipped (helpers that run after validation). */
+  legacyTolerant: Object.freeze<ArgPolicy>({
+    positionals: true, emptyValue: true, duplicateValues: true, duplicateSwitches: true, ignoreUnknown: true,
+    unknownMessage: (token) => `Unknown option: ${token}`,
+    invalidMessage: (name) => `${name} requires a value`,
+  }),
+  /** loop up/down/stop/env/status launcher: no positionals, a repeated value is an error. */
+  launcher: Object.freeze<ArgPolicy>({
+    positionals: false, emptyValue: true, duplicateValues: false, duplicateSwitches: true, ignoreUnknown: false,
+    unknownMessage: (token) => `Unknown loop option: ${token}`,
+    invalidMessage: (name) => `${name} requires a value`,
+  }),
+  /** loop start/status/intake/worker-image/leases/migrate-data: nothing repeated, nothing empty. */
+  loopForward: Object.freeze<ArgPolicy>({
+    positionals: false, emptyValue: false, duplicateValues: false, duplicateSwitches: false, ignoreUnknown: false,
+    unknownMessage: () => LOOP_OPTION_INVALID_MESSAGE,
+    invalidMessage: () => LOOP_OPTION_INVALID_MESSAGE,
+  }),
+} as const;
+
+/** Declares a frozen option spec. */
+export const argSpec = (spec: { values?: readonly string[]; switches?: readonly string[] }): ArgSpec =>
+  Object.freeze({ values: Object.freeze([...(spec.values ?? [])]), switches: Object.freeze([...(spec.switches ?? [])]) });
+
+/** The union of several specs. */
+export const mergeSpecs = (...specs: readonly ArgSpec[]): ArgSpec =>
+  argSpec({ values: [...new Set(specs.flatMap((spec) => spec.values))], switches: [...new Set(specs.flatMap((spec) => spec.switches))] });
+
+/**
+ * The single argv parser of the CLI. Walks `args` once against `spec` under `policy`: switches and value
+ * options (`--name value`, the value must not start with `--`) are collected, bare tokens become positionals
+ * when the policy allows them, and anything else throws the policy's error text.
+ */
+export const parseArgs = (args: readonly string[], spec: ArgSpec, policy: ArgPolicy): ParsedArgs => {
+  const parsed: ParsedArgs = { values: new Map(), switches: new Set(), positionals: [] };
   for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg !== undefined && valueFlags.has(arg)) { index += 1; continue; }
-    if (arg !== undefined && !arg.startsWith("--")) result.push(arg);
+    const token = args[index] ?? "";
+    if (policy.positionals && !token.startsWith(OPTION_PREFIX)) { parsed.positionals.push(token); continue; }
+    if (spec.switches.includes(token)) {
+      if (parsed.switches.has(token) && !policy.duplicateSwitches) throw new Error(policy.invalidMessage(token));
+      parsed.switches.add(token);
+      continue;
+    }
+    if (spec.values.includes(token)) {
+      index += 1;
+      if (parsed.values.has(token) && policy.duplicateValues) continue;
+      const entry = args[index];
+      if (entry === undefined || entry.startsWith(OPTION_PREFIX) || (!policy.emptyValue && entry === "")) throw new Error(policy.invalidMessage(token));
+      if (parsed.values.has(token)) throw new Error(policy.invalidMessage(token));
+      parsed.values.set(token, entry);
+      continue;
+    }
+    if (!policy.ignoreUnknown) throw new Error(policy.unknownMessage(token));
   }
-  return result;
+  return parsed;
 };
 
-export const rootArg = (args: string[], fallback = "."): string => positional(args)[0] ?? fallback;
+export const flags = (args: string[]): Set<string> => new Set(args.filter((item) => item.startsWith(OPTION_PREFIX)));
 
-export const INIT_FLAGS = new Set(["--agent", "--all", "--loop-mode", "--loop-lead", "--loop-workers", "--yes", "--dry-run", "--force", "--verbose"]);
-export const UPGRADE_FLAGS = new Set(["--loop-mode", "--loop-lead", "--loop-workers", "--dry-run", "--verbose"]);
-export const UNINSTALL_FLAGS = new Set(["--yes", "--dry-run", "--verbose"]);
-export const STATUS_FLAGS = new Set(["--json"]);
-export const DOCTOR_FLAGS = new Set(["--strict", "--json"]);
-export const MCP_FLAGS = new Set(["--dry-run", "--yes", "--storage", "--deployment", "--bind", "--workspace", "--poll-ms", "--token-env", "--providers", "--enable"]);
-export const UI_FLAGS = new Set(["--port", "--host", "--open", "--reviewer-token-file"]);
+export const INIT_FLAGS = argSpec({
+  values: ["--agent", "--loop-mode", "--loop-lead", "--loop-workers"],
+  switches: ["--all", "--yes", "--dry-run", "--force", "--verbose"],
+});
+export const UPGRADE_FLAGS = argSpec({ values: ["--loop-mode", "--loop-lead", "--loop-workers"], switches: ["--dry-run", "--verbose"] });
+export const UNINSTALL_FLAGS = argSpec({ switches: ["--yes", "--dry-run", "--verbose"] });
 
-export const assertKnownOptions = (args: string[], allowed: Set<string>): void => {
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg === undefined || !arg.startsWith("--")) continue;
-    if (!allowed.has(arg)) throw new Error(`Unknown option: ${arg}`);
-    if (valueFlags.has(arg)) index += 1;
-  }
-};
+/** Every option init, upgrade and uninstall accept; used by helpers that run on already validated argv. */
+const INSTALLER_OPTIONS = mergeSpecs(INIT_FLAGS, UPGRADE_FLAGS, UNINSTALL_FLAGS);
+
+/** Rejects options the command's spec does not declare (and malformed values) with the command's error text. */
+export const assertKnownOptions = (args: string[], spec: ArgSpec): void => { parseArgs(args, spec, ARG_POLICY.legacy); };
+
+/** The first positional (the project path), else `fallback`. Parses with `spec`, by default the installer commands' options. */
+export const rootArg = (args: string[], fallback = ".", spec: ArgSpec = INSTALLER_OPTIONS): string =>
+  parseArgs(args, spec, ARG_POLICY.legacyTolerant).positionals[0] ?? fallback;
+
+/** Parses already validated installer argv (init, upgrade, uninstall) tolerantly. */
+export const parseInstallerArgs = (args: string[]): ParsedArgs => parseArgs(args, INSTALLER_OPTIONS, ARG_POLICY.legacyTolerant);

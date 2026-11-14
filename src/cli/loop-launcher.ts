@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ARG_POLICY, argSpec, parseArgs, type ArgSpec } from "./argv.js";
 import { DEFAULT_HOST, DEFAULT_UI_PORT, ENV, LOOP_MODE } from "../model.js";
 import { packageVersion } from "../workflow.js";
 import { daemonHealth, daemonStatus, ensureDaemon, pidAlive, stopDaemon } from "../ui/daemon.js";
@@ -25,24 +26,18 @@ const DAEMON_START_POLL_MS = 250;
 const DASHBOARD_STOP_WAIT_MS = 5000;
 const DASHBOARD_STOP_POLL_MS = 200;
 
-const SWITCHES = new Set(["--open", "--no-ui", "--now", "--json"]);
-const VALUES = new Set(["--root", "--loop-env", "--port", "--host", "--reviewer-token-file"]);
+const LOOP_UP_SPEC = argSpec({
+  values: ["--root", "--loop-env", "--port", "--host", "--reviewer-token-file"],
+  switches: ["--open", "--no-ui"],
+});
+const LOOP_STOP_SPEC = argSpec({ values: ["--root"], switches: ["--now"] });
+const LOOP_ENV_SPEC = argSpec({ values: ["--root", "--loop-env"], switches: ["--json"] });
 
 export interface LauncherArgs { root: string; values: Map<string, string>; switches: Set<string> }
 
-/** Parses `--flag value` / `--switch` options against the per-action allowlist. */
-export const parseLauncherArgs = (args: string[], allowed: string[]): LauncherArgs => {
-  const values = new Map<string, string>();
-  const switches = new Set<string>();
-  for (let index = 0; index < args.length; index += 1) {
-    const key = args[index] ?? "";
-    if (!allowed.includes(key)) throw new Error(`Unknown loop option: ${key}`);
-    if (SWITCHES.has(key)) { switches.add(key); continue; }
-    const entry = args[index + 1];
-    if (!VALUES.has(key) || entry === undefined || entry.startsWith("--") || values.has(key)) throw new Error(`${key} requires a value`);
-    values.set(key, entry);
-    index += 1;
-  }
+/** Parses `--flag value` / `--switch` options against the per-action spec. */
+export const parseLauncherArgs = (args: string[], spec: ArgSpec): LauncherArgs => {
+  const { values, switches } = parseArgs(args, spec, ARG_POLICY.launcher);
   return { root: resolve(values.get("--root") ?? "."), values, switches };
 };
 
@@ -200,7 +195,7 @@ const startDaemon = async (root: string, overlay: Record<string, string>): Promi
 };
 
 export const loopUp = async (args: string[]): Promise<void> => {
-  const parsed = parseLauncherArgs(args, ["--root", "--loop-env", "--port", "--host", "--open", "--no-ui", "--reviewer-token-file"]);
+  const parsed = parseLauncherArgs(args, LOOP_UP_SPEC);
   const { root } = parsed;
   requireLocalLoop(root);
   const port = validPort(parsed.values.get("--port"));
@@ -232,13 +227,13 @@ const reportStop = (result: Awaited<ReturnType<typeof stopDaemon>>, now: boolean
 };
 
 export const loopStop = async (args: string[]): Promise<void> => {
-  const parsed = parseLauncherArgs(args, ["--root", "--now"]);
+  const parsed = parseLauncherArgs(args, LOOP_STOP_SPEC);
   const now = parsed.switches.has("--now");
   reportStop(await stopDaemon(parsed.root, { now }), now);
 };
 
 export const loopDown = async (args: string[]): Promise<void> => {
-  const parsed = parseLauncherArgs(args, ["--root", "--now"]);
+  const parsed = parseLauncherArgs(args, LOOP_STOP_SPEC);
   const { root } = parsed;
   const ui = readUiRecord(root);
   // Signal only a dashboard that still answers at its recorded URL: after a crash or reboot
@@ -257,7 +252,7 @@ export const loopDown = async (args: string[]): Promise<void> => {
 };
 
 export const loopEnv = (args: string[]): void => {
-  const parsed = parseLauncherArgs(args, ["--root", "--loop-env", "--json"]);
+  const parsed = parseLauncherArgs(args, LOOP_ENV_SPEC);
   if (!existsSync(loopEntryPath(parsed.root))) throw new Error(`AI-DLC is not installed in ${parsed.root}`);
   const { status } = envReport(parsed.root, envOverlay(parsed), { json: parsed.switches.has("--json") });
   if (status !== 0) process.exitCode = status;
@@ -265,7 +260,7 @@ export const loopEnv = (args: string[]): void => {
 
 /** `loop status` without a task id: daemon, dashboard, and environment at a glance. */
 export const loopOverview = async (args: string[]): Promise<void> => {
-  const parsed = parseLauncherArgs(args, ["--root", "--loop-env", "--json"]);
+  const parsed = parseLauncherArgs(args, LOOP_ENV_SPEC);
   const { root } = parsed;
   if (!existsSync(loopEntryPath(root))) throw new Error(`AI-DLC is not installed in ${root}`);
   const daemon = daemonStatus(root);

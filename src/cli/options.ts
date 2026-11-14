@@ -6,19 +6,24 @@
 import type { AgentId, InitOptions } from "../model.js";
 import { ENV, MCP_POLL_MS } from "../model.js";
 import type { McpSetupOptions } from "../mcp-setup.js";
-import { flags, rootArg, value } from "./argv.js";
+import { parseInstallerArgs, type ParsedArgs } from "./argv.js";
 
+export const initOptions = (args: string[]): InitOptions => {
+  const parsed = parseInstallerArgs(args);
+  return {
+    root: parsed.positionals[0] ?? ".",
+    agents: (parsed.values.get("--agent") ?? "").split(",").filter(Boolean) as AgentId[],
+    all: parsed.switches.has("--all"),
+    dryRun: parsed.switches.has("--dry-run"),
+    yes: parsed.switches.has("--yes"),
+    force: parsed.switches.has("--force")
+  };
+};
 
-export const initOptions = (args: string[]): InitOptions => ({
-  root: rootArg(args),
-  agents: (value(args, "--agent") ?? "").split(",").filter(Boolean) as AgentId[],
-  all: flags(args).has("--all"),
-  dryRun: flags(args).has("--dry-run"),
-  yes: flags(args).has("--yes"),
-  force: flags(args).has("--force")
-});
-
-export const loopSelection = (args: string[]): { mode?: string; lead?: string; workers?: string } => ({ mode: value(args, "--loop-mode"), lead: value(args, "--loop-lead"), workers: value(args, "--loop-workers") });
+export const loopSelection = (args: string[]): { mode?: string; lead?: string; workers?: string } => {
+  const { values } = parseInstallerArgs(args);
+  return { mode: values.get("--loop-mode"), lead: values.get("--loop-lead"), workers: values.get("--loop-workers") };
+};
 
 export const parseWorkerMapping = (rawWorkers: string): Record<string, string> => {
   const workers: Record<string, string> = Object.create(null) as Record<string, string>;
@@ -33,15 +38,12 @@ export const parseWorkerMapping = (rawWorkers: string): Record<string, string> =
 /** Argv-provided MCP selections: connection choices stay optional until prompted; the rest always carry defaults. */
 export type McpArgSelections = { deployment?: McpSetupOptions["deployment"]; storage?: McpSetupOptions["storage"]; bind?: McpSetupOptions["bind"]; workspace?: string; pollMs: number; tokenEnv: string; providers: string[] };
 
-export const mcpArgSelections = (args: string[]): McpArgSelections => {
-  const selected = {
-    deployment: value(args, "--deployment") as McpSetupOptions["deployment"] | undefined,
-    storage: value(args, "--storage") as McpSetupOptions["storage"] | undefined,
-    bind: value(args, "--bind") as McpSetupOptions["bind"] | undefined,
-    workspace: value(args, "--workspace"),
-    pollMs: Number(value(args, "--poll-ms") ?? MCP_POLL_MS.DEFAULT),
-    tokenEnv: value(args, "--token-env") ?? ENV.AIDLC_MCP_TOKEN,
-    providers: (value(args, "--providers") ?? "").split(",").filter(Boolean)
-  };
-  return selected;
-};
+export const mcpArgSelections = ({ values }: ParsedArgs): McpArgSelections => ({
+  deployment: values.get("--deployment") as McpSetupOptions["deployment"] | undefined,
+  storage: values.get("--storage") as McpSetupOptions["storage"] | undefined,
+  bind: values.get("--bind") as McpSetupOptions["bind"] | undefined,
+  workspace: values.get("--workspace"),
+  pollMs: Number(values.get("--poll-ms") ?? MCP_POLL_MS.DEFAULT),
+  tokenEnv: values.get("--token-env") ?? ENV.AIDLC_MCP_TOKEN,
+  providers: (values.get("--providers") ?? "").split(",").filter(Boolean)
+});

@@ -10,7 +10,7 @@ import { CLI_ACTION, DEFAULT_HOST, DEFAULT_UI_PORT, DIAGNOSTIC_LEVEL, ENV, LOOP_
 import { doctor, doctorData, status, statusData } from "../installer.js";
 import { applyMcpSetup, planMcpSetup, type McpSetupOptions } from "../mcp-setup.js";
 import { loadProjectConfig, resolveProfiles } from "../profiles.js";
-import { assertKnownOptions, DOCTOR_FLAGS, flags, MCP_FLAGS, rootArg, STATUS_FLAGS, UI_FLAGS, value } from "./argv.js";
+import { ARG_POLICY, argSpec, parseArgs, type ParsedArgs } from "./argv.js";
 import { loopDown, loopEnv, loopOverview, loopStop, loopUp, serveDashboard } from "./loop-launcher.js";
 import { confirmPlan, mcpSetupSelections } from "./prompt.js";
 
@@ -22,21 +22,14 @@ const LOOP_COMMAND_ACTIONS: readonly string[] = [
   LOOP_ACTION.INTAKE, LOOP_ACTION.WORKER_IMAGE, LOOP_ACTION.LEASES, LOOP_ACTION.MIGRATE_DATA,
 ];
 
+const LOOP_LEASES_SPEC = argSpec({ values: ["--task-id", "--root"], switches: ["--json", "--clear-stale"] });
+const LOOP_MIGRATE_SPEC = argSpec({ values: ["--root"], switches: ["--json", "--dry-run"] });
+const LOOP_FORWARD_SPEC = argSpec({ values: ["--task-id", "--title", "--root", "--mode", "--provider", "--tag", "--loop-env"] });
+
 const loopDiagnosticArgs = (action: typeof LOOP_ACTION.LEASES | typeof LOOP_ACTION.MIGRATE_DATA, args: string[]): { root: string; argv: string[] } => {
-  const allowedSwitches = action === LOOP_ACTION.LEASES ? ["--json", "--clear-stale"] : ["--json", "--dry-run"];
-  const allowedValues = action === LOOP_ACTION.LEASES ? ["--task-id", "--root"] : ["--root"];
-  const parsed = new Map<string, string>();
-  const switches = new Set<string>();
-  for (let index = 0; index < args.length; index += 1) {
-    const key = args[index] ?? "";
-    if (allowedSwitches.includes(key)) { if (switches.has(key)) throw new Error("Invalid or duplicate loop option"); switches.add(key); continue; }
-    const entry = args[index + 1];
-    if (!allowedValues.includes(key) || !entry || entry.startsWith("--") || parsed.has(key)) throw new Error("Invalid or duplicate loop option");
-    parsed.set(key, entry);
-    index += 1;
-  }
-  const root = resolve(parsed.get("--root") ?? ".");
-  return { root, argv: action === LOOP_ACTION.LEASES ? [LOOP_ACTION.LEASES, parsed.get("--task-id") ?? "", root, ...switches] : [LOOP_ACTION.MIGRATE_DATA, root, ...switches] };
+  const { values, switches } = parseArgs(args, action === LOOP_ACTION.LEASES ? LOOP_LEASES_SPEC : LOOP_MIGRATE_SPEC, ARG_POLICY.loopForward);
+  const root = resolve(values.get("--root") ?? ".");
+  return { root, argv: action === LOOP_ACTION.LEASES ? [LOOP_ACTION.LEASES, values.get("--task-id") ?? "", root, ...switches] : [LOOP_ACTION.MIGRATE_DATA, root, ...switches] };
 };
 
 export const runLoopCommand = async (args: string[]): Promise<void> => {
@@ -55,13 +48,7 @@ export const runLoopCommand = async (args: string[]): Promise<void> => {
     if (code !== 0) process.exitCode = code ?? 1;
     return;
   }
-  const parsed = new Map<string, string>();
-  for (let index = 1; index < args.length; index += 2) {
-    const key = args[index];
-    const entry = args[index + 1];
-    if (key === undefined || !["--task-id", "--title", "--root", "--mode", "--provider", "--tag", "--loop-env"].includes(key) || !entry || entry.startsWith("--") || parsed.has(key)) throw new Error("Invalid or duplicate loop option");
-    parsed.set(key, entry);
-  }
+  const { values: parsed } = parseArgs(args.slice(1), LOOP_FORWARD_SPEC, ARG_POLICY.loopForward);
   const root = resolve(parsed.get("--root") ?? ".");
   const script = join(root, ".agents", "aidlc", "scripts", "loop-entry.mjs");
   const child = spawn(process.execPath, [script, action, parsed.get("--task-id") ?? "", root, parsed.get("--mode") ?? "", parsed.get("--provider") ?? "", parsed.get("--tag") ?? "", parsed.get("--title") ?? ""], { stdio: "inherit", env: { ...process.env, ...(parsed.has("--loop-env") ? { [ENV.AIDLC_ENV_FILE]: resolve(parsed.get("--loop-env") ?? "") } : {}) } });
@@ -86,48 +73,59 @@ export const runLoopCommand = async (args: string[]): Promise<void> => {
   }
 };
 
+const UI_SPEC = argSpec({ values: ["--port", "--host", "--reviewer-token-file"], switches: ["--open"] });
+
 export const runUi = async (args: string[]): Promise<void> => {
-  assertKnownOptions(args, UI_FLAGS);
-  const reviewerTokenFile = value(args, "--reviewer-token-file");
-  const port = Number(value(args, "--port") ?? DEFAULT_UI_PORT);
+  const parsed = parseArgs(args, UI_SPEC, ARG_POLICY.legacy);
+  const reviewerTokenFile = parsed.values.get("--reviewer-token-file");
+  const port = Number(parsed.values.get("--port") ?? DEFAULT_UI_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be an integer between 1 and 65535");
   await serveDashboard({
-    root: resolve(rootArg(args)), host: value(args, "--host") ?? DEFAULT_HOST, port, open: flags(args).has("--open"),
+    root: resolve(parsed.positionals[0] ?? "."), host: parsed.values.get("--host") ?? DEFAULT_HOST, port, open: parsed.switches.has("--open"),
     ...(reviewerTokenFile ? { reviewerTokenFile } : {}),
   });
 };
 
-const mcpSetupOptions = async (args: string[]): Promise<McpSetupOptions> => {
-  const selected = await mcpSetupSelections(args);
-  return { root: rootArg(args), template: join(fileURLToPath(new URL("../../services/aidlc-coordination", import.meta.url))), dryRun: flags(args).has("--dry-run"), deployment: selected.deployment!, storage: selected.storage!, bind: selected.bind!, workspace: selected.workspace!, pollMs: selected.pollMs!, tokenEnv: selected.tokenEnv!, providers: selected.providers!, enable: flags(args).has("--enable") };
+const MCP_SPEC = argSpec({
+  values: ["--storage", "--deployment", "--bind", "--workspace", "--poll-ms", "--token-env", "--providers"],
+  switches: ["--dry-run", "--yes", "--enable"],
+});
+
+const mcpSetupOptions = async (parsed: ParsedArgs): Promise<McpSetupOptions> => {
+  const selected = await mcpSetupSelections(parsed);
+  return { root: parsed.positionals[0] ?? ".", template: join(fileURLToPath(new URL("../../services/aidlc-coordination", import.meta.url))), dryRun: parsed.switches.has("--dry-run"), deployment: selected.deployment!, storage: selected.storage!, bind: selected.bind!, workspace: selected.workspace!, pollMs: selected.pollMs!, tokenEnv: selected.tokenEnv!, providers: selected.providers!, enable: parsed.switches.has("--enable") };
 };
 
 export const runMcpSetup = async (args: string[]): Promise<void> => {
-  assertKnownOptions(args.slice(1), MCP_FLAGS);
-  const options = await mcpSetupOptions(args.slice(1));
+  const parsed = parseArgs(args.slice(1), MCP_SPEC, ARG_POLICY.legacy);
+  const options = await mcpSetupOptions(parsed);
   const plan = planMcpSetup(options);
   console.log(`◆ MCP SETUP preview — ${options.dryRun ? "no files will be written" : "review before applying"}`);
   console.log(JSON.stringify(plan, null, 2));
   if (options.dryRun) return;
-  if (!await confirmPlan({ dryRun: options.dryRun, yes: flags(args.slice(1)).has("--yes") }, "Apply MCP setup", true)) return;
+  if (!await confirmPlan({ dryRun: options.dryRun, yes: parsed.switches.has("--yes") }, "Apply MCP setup", true)) return;
   applyMcpSetup(options);
   console.log(`MCP setup written to ${plan.target}. MCP remains ${options.enable ? "enabled" : "disabled"}; start Docker explicitly with docker compose --env-file .env -f ${join(plan.target, "compose.yaml")} up -d.`);
 };
 
 export const runMcp = async (args: string[]): Promise<void> => { if (args[0] !== CLI_ACTION.SETUP) throw new Error("Unknown command: mcp"); return runMcpSetup(args); };
 
+const STATUS_SPEC = argSpec({ switches: ["--json"] });
+const DOCTOR_SPEC = argSpec({ switches: ["--strict", "--json"] });
+const PROFILE_VALIDATE_SPEC = argSpec({});
+
 export const runStatus = (args: string[]): void => {
-  assertKnownOptions(args, STATUS_FLAGS);
-  const root = rootArg(args);
-  if (flags(args).has("--json")) console.log(JSON.stringify(statusData(root)));
+  const parsed = parseArgs(args, STATUS_SPEC, ARG_POLICY.legacy);
+  const root = parsed.positionals[0] ?? ".";
+  if (parsed.switches.has("--json")) console.log(JSON.stringify(statusData(root)));
   else console.log(status(root));
 };
 
 export const runDoctor = (args: string[]): void => {
-  assertKnownOptions(args, DOCTOR_FLAGS);
-  const root = rootArg(args);
-  const strict = flags(args).has("--strict");
-  if (flags(args).has("--json")) {
+  const parsed = parseArgs(args, DOCTOR_SPEC, ARG_POLICY.legacy);
+  const root = parsed.positionals[0] ?? ".";
+  const strict = parsed.switches.has("--strict");
+  if (parsed.switches.has("--json")) {
     const data = doctorData(root, strict);
     console.log(JSON.stringify(data));
     if (data.level === PROBLEM_LEVEL.ERROR) process.exitCode = 1;
@@ -139,8 +137,7 @@ export const runDoctor = (args: string[]): void => {
 };
 
 export const runProfileValidate = (args: string[]): void => {
-  assertKnownOptions(args.slice(1), new Set());
-  const root = rootArg(args.slice(1));
+  const root = parseArgs(args.slice(1), PROFILE_VALIDATE_SPEC, ARG_POLICY.legacy).positionals[0] ?? ".";
   const config = loadProjectConfig(root);
   const profiles = resolveProfiles(root, config.extends);
   console.log(`OK: ${profiles.map((item) => item.id).join(" → ")}`);

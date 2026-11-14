@@ -5,6 +5,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { argSpec } from "../../src/cli/argv.js";
 import { EXPOSED_WARNING, isLoopbackHost, parseLauncherArgs, readUiRecord, uiStatePath } from "../../src/cli/loop-launcher.js";
 import { applyPlan, planInit } from "../../src/installer.js";
 import { daemonStatus, ensureDaemon, intakeTask, stopDaemon } from "../../src/ui/daemon.js";
@@ -85,12 +86,12 @@ test("the dashboard prints a plain Open URL (no login link) and warns only when 
 });
 
 test("parseLauncherArgs enforces the per-action allowlist and value flags", () => {
-  const parsed = parseLauncherArgs(["--root", "/tmp/x", "--open", "--port", "5000"], ["--root", "--open", "--port"]);
+  const parsed = parseLauncherArgs(["--root", "/tmp/x", "--open", "--port", "5000"], argSpec({ values: ["--root", "--port"], switches: ["--open"] }));
   assert.equal(parsed.root, "/tmp/x");
   assert.equal(parsed.values.get("--port"), "5000");
   assert.ok(parsed.switches.has("--open"));
-  assert.throws(() => parseLauncherArgs(["--bogus"], ["--root"]), /Unknown loop option: --bogus/);
-  assert.throws(() => parseLauncherArgs(["--root"], ["--root"]), /--root requires a value/);
+  assert.throws(() => parseLauncherArgs(["--bogus"], argSpec({ values: ["--root"] })), /Unknown loop option: --bogus/);
+  assert.throws(() => parseLauncherArgs(["--root"], argSpec({ values: ["--root"] })), /--root requires a value/);
 });
 
 test("loop up explains how to enable the loop when loop mode is off", () => {

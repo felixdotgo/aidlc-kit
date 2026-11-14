@@ -8,6 +8,7 @@ import type { LoopConfig } from "../model.js";
 import { DATABASE_BACKEND, LOOP_MODE, LOOP_PROVIDERS, MCP_BIND, MCP_DEPLOYMENT, MCP_POLL_MS, WORK_ITEM_PROVIDERS } from "../model.js";
 import type { McpSetupOptions } from "../mcp-setup.js";
 import { validateLoopConfig } from "../profiles.js";
+import type { ParsedArgs } from "./argv.js";
 import { loopSelection, mcpArgSelections, parseWorkerMapping } from "./options.js";
 
 const KEEP_LOOP_CONFIG = "keep";
@@ -41,7 +42,7 @@ export const chooseLoop = async (args: string[], upgrade: boolean): Promise<Loop
   return validateLoopConfig({ mode, lead: { provider: lead }, workers });
 };
 
-export const mcpSetupSelections = async (args: string[]): Promise<Partial<Omit<McpSetupOptions, "root" | "template" | "dryRun" | "enable">>> => {
+export const mcpSetupSelections = async (args: ParsedArgs): Promise<Partial<Omit<McpSetupOptions, "root" | "template" | "dryRun" | "enable">>> => {
   const selected = mcpArgSelections(args);
   if ((!selected.deployment || !selected.storage || !selected.bind || !selected.workspace) && !interactive()) throw new Error("mcp setup outside a TTY requires --deployment, --storage, --bind and --workspace");
   if (interactive()) {
