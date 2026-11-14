@@ -1,12 +1,11 @@
-import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ensureTaskRuntimeDir, resolveTaskRuntimeRead } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
 import { normalizeTitle } from "./store.mjs";
+import { sha256 as digest } from "./util.mjs";
 import { ID_PATTERN, LOOP_MODE, REQUIREMENT_MAX_BYTES } from "./constants/index.mjs";
 
-const digest = (value) => createHash("sha256").update(value).digest("hex");
 
 const slugify = (text) => {
   const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 48).replace(/-+$/, "");

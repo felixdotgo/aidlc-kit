@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
+import { digestJson as hash } from "./util.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { EVIDENCE_KIND, ID_PATTERN, EVIDENCE_RESULT, GATE, GATE_CHECKPOINT_STATUS, GATE_VERDICT, LOOP_EVENT, LOOP_MODE, LOOP_POLL_MS, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
 const TARGET = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP };
-const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const required = (value, name) => { if (typeof value !== "function") throw new Error(`${name} is required`); return value; };
 const validId = (value, name) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`invalid ${name}`); };
 

@@ -21,5 +21,7 @@ copyCore("dist");
 // `../../assets/aidlc/scripts/lib/store.mjs`; mirror it next to the installed assets.
 cpSync("assets/aidlc/scripts/lib/store.mjs", "dist/assets/aidlc/scripts/lib/store.mjs");
 cpSync("assets/aidlc/scripts/lib/store-sqlite.mjs", "dist/assets/aidlc/scripts/lib/store-sqlite.mjs");
+cpSync("assets/aidlc/scripts/lib/fs-safe.mjs", "dist/assets/aidlc/scripts/lib/fs-safe.mjs");
+cpSync("assets/aidlc/scripts/lib/util.mjs", "dist/assets/aidlc/scripts/lib/util.mjs");
 cpSync("assets/aidlc/scripts/lib/constants", "dist/assets/aidlc/scripts/lib/constants", { recursive: true });
 cpSync("dev/evaluator/assets", "dist/dev/evaluator/assets", { recursive: true });

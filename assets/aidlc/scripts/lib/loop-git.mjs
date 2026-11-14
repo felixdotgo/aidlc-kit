@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isLoopProvider } from "./loop-drivers.mjs";
+import { digestJson, sha256 } from "./util.mjs";
 import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { createWorkerSnapshot, inspectWorkerSnapshot } from "./loop-worker-snapshot.mjs";
 import { COMMAND_TIMEOUT_MS, COMPLETION_MARKER, ID_PATTERN, PROVIDER } from "./constants/index.mjs";
@@ -57,9 +58,9 @@ function worktreeFingerprint(root, paths) {
     try {
       const target = join(root, path);
       const stat = lstatSync(target);
-      if (stat.isSymbolicLink()) return [path, "symlink", stat.mode, createHash("sha256").update(readlinkSync(target)).digest("hex")];
+      if (stat.isSymbolicLink()) return [path, "symlink", stat.mode, sha256(readlinkSync(target))];
       if (!stat.isFile()) throw new Error(`Unsupported changed path type: ${path}`);
-      return [path, "file", stat.mode, createHash("sha256").update(readFileSync(target)).digest("hex")];
+      return [path, "file", stat.mode, sha256(readFileSync(target))];
     } catch (error) {
       if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return [path, "deleted"];
       throw error;
@@ -270,7 +271,7 @@ export function createIsolatedWorkerGitHandoff(options) {
     },
     async observe({job, workspace, result}) {
       const changed = inspectWorkerSnapshot(workspace.root, workspace.baseline, job.ownedPaths);
-      const fingerprint = createHash("sha256").update(JSON.stringify(changed.map((path) => { const full=join(workspace.root,path); return existsSync(full) ? [path,createHash("sha256").update(readFileSync(full)).digest("hex"),lstatSync(full).mode] : [path,null]; }))).digest("hex");
+      const fingerprint = digestJson(changed.map((path) => { const full=join(workspace.root,path); return existsSync(full) ? [path,sha256(readFileSync(full)),lstatSync(full).mode] : [path,null]; }));
       const done = typeof result?.resultText === "string" && result.resultText.split(/\r?\n/).some((line) => line.trim() === COMPLETION_MARKER);
       return {done, fingerprint};
     },

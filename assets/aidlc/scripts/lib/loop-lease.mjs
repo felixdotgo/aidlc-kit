@@ -1,18 +1,15 @@
 import { lstatSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { assertNoSymlinkPath } from "./fs-safe.mjs";
 import { acquireHolder, clearStaleHolder, describeHolder, GUARD_STALE_MS, LEASE_TTL_MS, readHolder } from "./loop-holder.mjs";
 import { HOLDER_ACTIVITY, HOLDER_KIND, ID_PATTERN, LEASE_STATE } from "./constants/index.mjs";
 
 export function assertLoopPath(root, taskId, suffix = ".json") {
   if (!ID_PATTERN.test(taskId)) throw new Error(`Invalid task id: ${taskId}`);
   const base = resolve(root);
-  let cursor = base;
-  for (const part of [".agents", "data", "loop", `${taskId}${suffix}`]) {
-    cursor = join(cursor, part);
-    try { if (lstatSync(cursor).isSymbolicLink()) throw new Error(`Loop path crosses a symlink: ${cursor}`); }
-    catch (error) { if (error?.code !== "ENOENT") throw error; }
-  }
-  return cursor;
+  const relative = join(".agents", "data", "loop", `${taskId}${suffix}`);
+  assertNoSymlinkPath(base, relative, { message: (path) => `Loop path crosses a symlink: ${path}` });
+  return join(base, relative);
 }
 
 export const loopLeasePath = (root, taskId) => assertLoopPath(root, taskId, ".lease");

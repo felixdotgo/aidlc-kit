@@ -1,13 +1,12 @@
-import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { sha256 } from "./util.mjs";
 
-const hash = (data) => createHash("sha256").update(data).digest("hex");
 const digest = (path) => {
   let stat;
   try { stat = lstatSync(path); } catch (error) { if (error.code === "ENOENT") return null; throw error; }
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Unsafe lead artifact file");
-  return hash(readFileSync(path));
+  return sha256(readFileSync(path));
 };
 const syncDir = (dir) => { const fd = openSync(dir, "r"); try { fsyncSync(fd); } finally { closeSync(fd); } };
 const hexOrNull = (x) => x === null || (typeof x === "string" && /^[a-f0-9]{64}$/.test(x));

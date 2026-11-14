@@ -2,10 +2,12 @@
  * Local loop runtime: record management, checkpointing, turn orchestration,
  * and pause/resume handling for a single lead.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { writeAtomic } from "./fs-safe.mjs";
+import { digestJson, sha256 } from "./util.mjs";
 import { acquireTaskLease, heldTaskLease, readLiveLease, readTaskLease } from "./loop-lease.mjs";
 import { resolveTaskRuntimeRead, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
@@ -34,7 +36,7 @@ import {
 
 export const DEFAULT_LIMITS = LOOP_LIMIT_DEFAULTS;
 const states = new Set(LOOP_RUN_STATES);
-const hash = (value) => createHash("sha256").update(value).digest("hex");
+const LOOP_RECORD_FILE_MODE = 0o600;
 const iso = () => new Date().toISOString();
 const bounded = (value, name, max) => { const n = Number(value); if (!Number.isSafeInteger(n) || n < 1 || n > max) throw new Error(`${name} must be an integer from 1 to ${max}`); return n; };
 
@@ -83,20 +85,7 @@ export function writeLoopRecord(root, record) {
   validateRecord(record, record.taskId);
   migrateTaskRuntime(root, record.taskId, { names: ["run.json"] });
   const path = loopRecordPath(root, record.taskId);
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  let fd;
-  try {
-    fd = openSync(temporary, "wx", 0o600);
-    writeFileSync(fd, `${JSON.stringify(record, null, 2)}\n`);
-    fsyncSync(fd);
-    closeSync(fd); fd = undefined;
-    renameSync(temporary, path);
-    const dir = openSync(dirname(path), "r"); try { fsyncSync(dir); } finally { closeSync(dir); }
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-    if (existsSync(temporary)) unlinkSync(temporary);
-  }
+  writeAtomic(path, `${JSON.stringify(record, null, 2)}\n`, { mode: LOOP_RECORD_FILE_MODE });
 }
 
 function cli(root, script, args) {
@@ -148,13 +137,13 @@ function worktreeSignal(root) {
       const stat = lstatSync(path);
       if (!stat.isFile() || stat.size > 1024 * 1024 || bytes + stat.size > 4 * 1024 * 1024) return { kind: "unknown", reason: "changed file unreadable or oversized" };
       bytes += stat.size;
-      files.push([name, status, hash(readFileSync(path))]);
+      files.push([name, status, sha256(readFileSync(path))]);
     } catch (error) {
       if (error?.code === "ENOENT") files.push([name, status, "deleted"]);
       else return { kind: "unknown", reason: "changed file unreadable" };
     }
   }
-  return { kind: "known", digest: hash(JSON.stringify(files.sort((a, b) => a[0].localeCompare(b[0])))) };
+  return { kind: "known", digest: digestJson(files.sort((a, b) => a[0].localeCompare(b[0]))) };
 }
 
 export function fingerprint(root, task, action) {
@@ -162,12 +151,12 @@ export function fingerprint(root, task, action) {
   for (const [key, relative] of Object.entries(task.artifacts ?? {})) {
     const path = safeArtifact(root, relative);
     if (!path) { artifacts[key] = "unknown"; continue; }
-    try { const stat = statSync(path); artifacts[key] = stat.size > 1024 * 1024 ? "unknown" : hash(readFileSync(path)); }
+    try { const stat = statSync(path); artifacts[key] = stat.size > 1024 * 1024 ? "unknown" : sha256(readFileSync(path)); }
     catch (error) { artifacts[key] = error?.code === "ENOENT" ? "missing" : "unknown"; }
   }
   const projection = { phase: task.phase, status: task.status, gate: task.gate, decisions: task.decisions, items: task.tasks, evidence: task.evidence, artifacts, action: { classification: action.classification, itemId: action.itemId, reason: action.reason } };
   const tree = worktreeSignal(root);
-  return { digest: hash(JSON.stringify({ projection, tree: tree.kind === "known" ? tree.digest : null })), tree };
+  return { digest: digestJson({ projection, tree: tree.kind === "known" ? tree.digest : null }), tree };
 }
 
 function checkpoint(task, action, signal, iteration, reason = null) {
@@ -233,8 +222,8 @@ export async function runLoop({ root: rootInput, taskId, agent, mode = LOOP_RUN_
   try {
     let current = readCanonical(root, taskId);
     if (precondition) {
-      const expectedHash = hash(JSON.stringify(current.task));
-      const evidenceHash = hash(JSON.stringify(current.task.evidence));
+      const expectedHash = digestJson(current.task);
+      const evidenceHash = digestJson(current.task.evidence);
       if (precondition.taskId !== taskId || precondition.phase !== current.task.phase || precondition.taskHash !== expectedHash || precondition.evidenceHash !== evidenceHash || precondition.evidenceCount !== current.task.evidence.length || current.task.status !== TASK_STATUS.ACTIVE || current.action.classification !== NEXT_ACTION.RUN_PHASE) throw new Error("Supervisor precondition changed before acquiring loop lease");
     }
     if (mode === LOOP_RUN_MODE.RESUME && current.task.status === TASK_STATUS.PAUSED) {

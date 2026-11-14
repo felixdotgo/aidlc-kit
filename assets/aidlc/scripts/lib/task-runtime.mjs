@@ -24,7 +24,8 @@
  * them once.
  */
 import { lstatSync, mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { assertNoSymlinkPath } from "./fs-safe.mjs";
 import { ID_PATTERN } from "./constants/index.mjs";
 
 /** Runtime file names and where an older aidlc-kit kept each one (relative to `.agents/data`). */
@@ -45,17 +46,16 @@ export const isTaskId = (value) => typeof value === "string" && ID_PATTERN.test(
 const safeTaskId = (taskId) => { if (!isTaskId(taskId)) throw new Error(`Invalid task id: ${taskId}`); return taskId; };
 const safeName = (name) => { if (!Object.hasOwn(TASK_RUNTIME_FILES, name)) throw new Error(`Unknown task runtime file: ${name}`); return name; };
 
+const symlinkMessage = (path) => `Task runtime path crosses symlink: ${path}`;
+
 /** Throw when `path` exists and is a symlink (a planted link must not redirect reads or writes). */
-const refuseSymlink = (path) => {
-  try { if (lstatSync(path).isSymbolicLink()) throw new Error(`Task runtime path crosses symlink: ${path}`); }
-  catch (error) { if (error?.code !== "ENOENT") throw error; }
-};
+const refuseSymlink = (path) => assertNoSymlinkPath(dirname(path), basename(path), { message: symlinkMessage });
 
 /** Join `parts` under `root`, refusing any symlinked component. */
 const safeJoin = (root, parts) => {
-  let path = resolve(root);
-  for (const part of parts) { path = join(path, part); refuseSymlink(path); }
-  return path;
+  const relative = join(...parts);
+  assertNoSymlinkPath(root, relative, { message: symlinkMessage });
+  return join(resolve(root), relative);
 };
 
 /** `.agents/data/tasks/<taskId>/runtime`, every component checked for symlinks. */

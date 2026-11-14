@@ -10,6 +10,7 @@ import { createFleetRemoteRepository } from "./loop-fleet-remote.mjs";
 import { createLeadGitHandoff, createIsolatedWorkerGitHandoff } from "./loop-git.mjs";
 import { workerDockerInvocation, workerCredentialKeys } from "./loop-worker-docker.mjs";
 import { openWorkerLog } from "./loop-worker-log.mjs";
+import { sleep } from "./util.mjs";
 import { defaultWorkerImageTag, ensureWorkerImage, validWorkerImageTag } from "./loop-worker-image.mjs";
 import {
   COMMAND_TIMEOUT_MS, COMPLETION_MARKER, ENV, EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_PROCESS_ROLE, LOOP_EVENT, LOOP_MODE, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, PROVIDER,
@@ -21,14 +22,6 @@ const CODE_ONLY_RETRY = Object.freeze({ OFF: "0", ON: "1" });
 const PHASE_CONTEXT_MAX_BUFFER = 2 * 1024 * 1024;
 
 const required = (env, name) => { const value = env[name]; if (typeof value !== "string" || !value.trim()) throw new Error(`${name} is required`); return value; };
-/** Sleep `ms`, resolving early once any given signal aborts. */
-const pause = (ms, ...signals) => new Promise((resolve) => {
-  const live = signals.filter(Boolean);
-  if (live.some((signal) => signal.aborted)) return resolve();
-  const done = () => { clearTimeout(timer); for (const signal of live) signal.removeEventListener("abort", done); resolve(); };
-  const timer = setTimeout(done, ms);
-  for (const signal of live) signal.addEventListener("abort", done, { once: true });
-});
 const provider = (value, name) => { if (!isLoopProvider(value)) throw new Error(`${name} must be ${LOOP_PROVIDER_LIST}`); return value; };
 const pendingFeedback = (task) => {
   const evidence = Array.isArray(task?.evidence) ? task.evidence : [];
@@ -205,7 +198,7 @@ export async function runFleetCli(argv, { callTool, env = process.env, out = con
       finally { for (const [workspace, entry] of sessions) dropSession(workspace, entry); }
       emit(result);
       if (once || result.status === LOOP_RUN_STATE.STOPPED) return result;
-      await pause(pollMs, signal, cancelSignal);
+      await sleep(pollMs, signal, cancelSignal);
     }
   }
   const workerIds = required(env, ENV.AIDLC_FLEET_WORKER_IDS).split(",").map((value) => value.trim()).filter(Boolean);
@@ -253,12 +246,12 @@ export async function runFleetCli(argv, { callTool, env = process.env, out = con
       const stopped = results.some((entry) => [LOOP_RUN_STATE.BLOCKED, LOOP_RESULT_STATUS.RECONCILE, LOOP_RUN_STATE.PAUSED, LOOP_RUN_STATE.TERMINAL].includes(entry.status));
       const result = { status: !ready.length || stopped ? LOOP_RUN_STATE.BLOCKED : LOOP_RESULT_STATUS.ACTIVE, featureId: targetId, results, blockedTaskIds: readiness.items.filter((member) => !member.ready && member.blockers.length).map((member) => member.taskId) };
       if (once || result.status === LOOP_RUN_STATE.BLOCKED) return result;
-      await pause(pollMs, signal, cancelSignal);
+      await sleep(pollMs, signal, cancelSignal);
       continue;
     }
     const result = await runTask(targetId);
     emit(result);
     if (once || [LOOP_RUN_STATE.TERMINAL, LOOP_RUN_STATE.COMPLETE, LOOP_RUN_STATE.BLOCKED, LOOP_RUN_STATE.PAUSED, LOOP_RESULT_STATUS.RECONCILE, LOOP_RUN_STATE.GATE, LOOP_RUN_STATE.STOPPED].includes(result.status)) return result;
-    await pause(pollMs, signal, cancelSignal);
+    await sleep(pollMs, signal, cancelSignal);
   }
 }

@@ -2,8 +2,9 @@
  * Fleet coordination: job reconciliation, coordinator loop, and worker loop
  * for multi-host AI-DLC execution.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readyTaskItems, formatGateView, pathsOverlap } from "./store.mjs";
+import { digestJson, sleep } from "./util.mjs";
 import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { explainFleetConflict, LEASES_COMMAND } from "./loop-holder.mjs";
 import { COMPLETION_MARKER, FLEET_LIMIT_BOUNDS, FLEET_LIMIT_DEFAULTS, GATE, ID_PATTERN, ITEM_STATUS, JOB_STATUS, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE } from "./constants/index.mjs";
@@ -14,7 +15,6 @@ const QUIESCE_MARGIN_MS = 1000;
 const ACTIVE_JOB_STATES = Object.freeze([JOB_STATUS.READY, JOB_STATUS.LEASED, JOB_STATUS.REPORTED, JOB_STATUS.UNCERTAIN]);
 
 export const FLEET_LIMITS = Object.freeze({ ...LOOP_LIMIT_DEFAULTS, ...FLEET_LIMIT_DEFAULTS });
-const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const integer = (value, name, max) => { if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new Error(`${name} must be an integer from 1 to ${max}`); return value; };
 const required = (object, method) => { if (typeof object?.[method] !== "function") throw new Error(`Fleet adapter requires ${method}()`); return object[method].bind(object); };
 const assertId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`); return value; };
@@ -43,17 +43,9 @@ function readyItems(task) {
   const ready = new Set(readyTaskItems(task).ready);
   return items.filter((item) => item.status === ITEM_STATUS.TODO && ready.has(item.id));
 }
-/** Sleep `ms`, resolving early (never rejecting) once any given signal aborts. */
-const wait = (ms, ...signals) => new Promise((resolve) => {
-  const live = signals.filter(Boolean);
-  if (live.some((signal) => signal.aborted)) return resolve();
-  const done = () => { clearTimeout(timer); for (const signal of live) signal.removeEventListener("abort", done); resolve(); };
-  const timer = setTimeout(done, ms);
-  for (const signal of live) signal.addEventListener("abort", done, { once: true });
-});
 const anySignal = (...signals) => { const live = signals.filter(Boolean); return live.length === 1 ? live[0] : AbortSignal.any(live); };
 
-function key(...parts) { return digest(parts); }
+function key(...parts) { return digestJson(parts); }
 
 export async function reconcileFleetJobs({ repository, taskId, leadEpoch, snapshot, handoff, now = Date.now(), allowCodeOnlyRetry = false, quiesceMs = 0 }) {
   const jobs = await required(repository, "listJobs")({ taskId });
@@ -168,7 +160,7 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
         const kind = actionKind(snapshot.nextAction);
         if (kind === NEXT_ACTION.AWAIT_USER) {
           const reconciled = await reconcileFleetJobs({ repository, taskId, leadEpoch: epoch, snapshot, handoff, allowCodeOnlyRetry, quiesceMs: limits.turnTimeoutMs + limits.heartbeatMs + QUIESCE_MARGIN_MS });
-          if (reconciled.pending.length && reconciled.pending.every((entry) => entry.waitUntil)) { await wait(pollMs, signal, stopSignal); continue; }
+          if (reconciled.pending.length && reconciled.pending.every((entry) => entry.waitUntil)) { await sleep(pollMs, signal, stopSignal); continue; }
           if (reconciled.pending.length) return { status: LOOP_RESULT_STATUS.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
           const gate = snapshot.nextAction.gate;
           const baseReview = await (gateView ?? ((value) => formatGateView(value.task, [], "markdown")))(snapshot);
@@ -181,10 +173,10 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
         }
         if ([NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(kind)) return { status: kind, taskId, revision: snapshot.revision, nextAction: snapshot.nextAction };
         if (turns >= limits.maxTurns) return { status: LOOP_RUN_STATE.PAUSED, taskId, reason: "turn limit reached", revision: snapshot.revision };
-        const before = digest({ revision: snapshot.revision, action: snapshot.nextAction });
+        const before = digestJson({ revision: snapshot.revision, action: snapshot.nextAction });
         if (kind === NEXT_ACTION.RUN_PHASE && snapshot.task.phase === PHASE.BUILD) {
           const reconciled = await reconcileFleetJobs({ repository, taskId, leadEpoch: epoch, snapshot, handoff, allowCodeOnlyRetry, quiesceMs: limits.turnTimeoutMs + limits.heartbeatMs + QUIESCE_MARGIN_MS });
-          if (reconciled.pending.length && reconciled.pending.every((entry) => entry.waitUntil)) { await wait(pollMs, signal, stopSignal); continue; }
+          if (reconciled.pending.length && reconciled.pending.every((entry) => entry.waitUntil)) { await sleep(pollMs, signal, stopSignal); continue; }
           if (reconciled.pending.length) {
             const verified = reconciled.pending.filter((entry) => entry.artifact?.valid);
             if (verified.length && typeof handoff?.integrate === "function" && typeof completeItem === "function") {
@@ -233,7 +225,7 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
               }
             }
             onEvent({ type: LOOP_EVENT.JOBS_ACTIVE, taskId, assignments: active.map((job) => job.assignmentId) });
-            await wait(pollMs, signal, stopSignal);
+            await sleep(pollMs, signal, stopSignal);
             continue;
           }
         }
@@ -247,7 +239,7 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
         }
         turns++;
         const after = validateSnapshot(await readTask({ taskId }), taskId);
-        const nextSignal = digest({ revision: after.revision, action: after.nextAction });
+        const nextSignal = digestJson({ revision: after.revision, action: after.nextAction });
         stalls = nextSignal === before || nextSignal === lastSignal ? stalls + 1 : 0;
         lastSignal = nextSignal;
         if (stalls >= limits.maxStallTurns) return { status: LOOP_RUN_STATE.PAUSED, taskId, reason: `${stalls} lead turns without canonical progress`, revision: after.revision };
@@ -338,7 +330,7 @@ export async function runFleetWorker({ repository, workerId = randomUUID(), work
         await report({ status: JOB_STATUS.REPORTED, commitSha: artifact.commitSha, changedPaths: artifact.changedPaths, sessionId });
         return { status: JOB_STATUS.REPORTED, assignmentId: job.assignmentId, commitSha: artifact.commitSha };
       }
-      const currentObservation = digest({ revision: snapshot.revision, artifact: observed?.fingerprint ?? null });
+      const currentObservation = digestJson({ revision: snapshot.revision, artifact: observed?.fingerprint ?? null });
       stalls = currentObservation === lastObservation ? stalls + 1 : 0;
       lastObservation = currentObservation;
       if (stalls >= limits.maxStallTurns) {

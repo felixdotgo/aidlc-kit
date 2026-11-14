@@ -13,11 +13,14 @@
 // older versions) are still read; their liveness is the old pid probe.
 // Reclaims, heartbeats, and releases are serialized by `<path>.guard`.
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname } from "node:path";
+import { writeAtomic } from "./fs-safe.mjs";
 import { HOLDER_ERROR_CODE, HOLDER_KIND, LEASE_STATE, LOOP_EVENT } from "./constants/index.mjs";
 
+/** Mode of holder files and their temp files. */
+const HOLDER_FILE_MODE = 0o600;
 export const LEASE_TTL_MS = 60000;
 export const LEASE_HEARTBEAT_MS = 15000;
 export const LOCK_TTL_MS = 30000;
@@ -192,7 +195,7 @@ export function withHolderGuard(path, action, { waitMs = GUARD_WAIT_MS } = {}) {
 // A complete, fsynced temp file next to `path`; removed again if writing fails.
 function writeTemporary(path, value) {
   const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  const fd = openSync(temporary, "wx", 0o600);
+  const fd = openSync(temporary, "wx", HOLDER_FILE_MODE);
   try { writeFileSync(fd, `${JSON.stringify(value)}\n`); fsyncSync(fd); }
   catch (error) { closeSync(fd); ignoreMissing(() => unlinkSync(temporary)); throw error; }
   closeSync(fd);
@@ -213,9 +216,7 @@ function createExclusive(path, value) {
 }
 
 function replaceAtomic(path, value) {
-  const temporary = writeTemporary(path, value);
-  try { renameSync(temporary, path); }
-  catch (error) { ignoreMissing(() => unlinkSync(temporary)); throw error; }
+  writeAtomic(path, `${JSON.stringify(value)}\n`, { mode: HOLDER_FILE_MODE, createDirectory: false });
 }
 
 function readOwnToken(path) {

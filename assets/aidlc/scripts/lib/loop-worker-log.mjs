@@ -13,9 +13,10 @@
  * into the caller: the first failure is reported through `onError`, later ones
  * are swallowed. The `runtime/` directory is operational and never committed.
  */
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { assertNoSymlinkPath, writeAtomic } from "./fs-safe.mjs";
 import { taskRuntimeDir } from "./task-runtime.mjs";
 import { ID_PATTERN, LOOP_MODE } from "./constants/index.mjs";
 
@@ -27,10 +28,7 @@ const safeId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.
 const iso = () => new Date().toISOString();
 
 /** True when `path` is missing or a real (non-symlink) entry. */
-const refuseSymlink = (path) => {
-  try { if (lstatSync(path).isSymbolicLink()) throw new Error(`Worker log path crosses symlink: ${path}`); }
-  catch (error) { if (error?.code !== "ENOENT") throw error; }
-};
+const refuseSymlink = (path) => assertNoSymlinkPath(dirname(path), basename(path), { message: (cursor) => `Worker log path crosses symlink: ${cursor}` });
 
 /** `.agents/data/tasks/<taskId>/runtime/workers`, refusing symlinked components. */
 export function workerLogDirectory(root, taskId) {
@@ -58,13 +56,9 @@ export function readWorkerIndex(root, taskId) {
 }
 
 function writeWorkerIndex(directory, entries) {
-  const path = join(directory, "index.json"), temp = join(directory, `index.json.${process.pid}.${Date.now().toString(36)}.tmp`);
+  const path = join(directory, "index.json");
   const trimmed = entries.length > WORKER_INDEX_MAX_ENTRIES ? entries.slice(entries.length - WORKER_INDEX_MAX_ENTRIES) : entries;
-  const fd = openSync(temp, "w", WORKER_LOG_FILE_MODE);
-  try { writeSync(fd, `${JSON.stringify(trimmed, null, 2)}\n`); fsyncSync(fd); }
-  finally { closeSync(fd); }
-  try { renameSync(temp, path); }
-  catch (error) { try { unlinkSync(temp); } catch { /* best effort */ } throw error; }
+  writeAtomic(path, `${JSON.stringify(trimmed, null, 2)}\n`, { mode: WORKER_LOG_FILE_MODE, createDirectory: false });
 }
 
 /**

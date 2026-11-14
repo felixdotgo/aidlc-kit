@@ -1,5 +1,6 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { assertNoSymlinkPath, writeAtomic } from "./fs-safe.mjs";
 import { nextAction } from "./store.mjs";
 import { listFeaturesFromDb, loadFeatureFromDb, openStateDb, saveFeatureToDb } from "./store-sqlite.mjs";
 import { ID_PATTERN, NEXT_ACTION, TASK_STATUS } from "./constants/index.mjs";
@@ -8,15 +9,8 @@ const checkedId = (id) => { if (!ID_PATTERN.test(id ?? "")) throw new Error(`Inv
 const directory = (root) => join(root, ".agents/data/features");
 const pathOf = (root, id) => join(directory(root), `${checkedId(id)}.json`);
 const safePath = (root, id) => {
-  const dir = directory(root);
-  let cursor = root;
-  for (const part of [".agents", "data", "features"]) {
-    cursor = join(cursor, part);
-    if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) throw new Error(`Feature path crosses symlink: ${id}`);
-  }
-  const path = pathOf(root, id);
-  if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new Error(`Feature path crosses symlink: ${id}`);
-  return path;
+  assertNoSymlinkPath(root, `.agents/data/features/${checkedId(id)}.json`, { message: `Feature path crosses symlink: ${id}` });
+  return pathOf(root, id);
 };
 
 export const validateFeature = (feature, state) => {
@@ -68,10 +62,7 @@ export const saveFeature = (root, feature, state) => {
   const db = openStateDb(root);
   saveFeatureToDb(db, feature.id, feature);
   const path = safePath(root, feature.id);
-  mkdirSync(directory(root), { recursive: true });
-  const temporary = `${path}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(temporary, `${JSON.stringify(feature, null, 2)}\n`, "utf8");
-  renameSync(temporary, path);
+  writeAtomic(path, `${JSON.stringify(feature, null, 2)}\n`);
   return feature;
 };
 export const readyFeatureTasks = (feature, state) => {

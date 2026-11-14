@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { digestJson as digest } from "./util.mjs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,7 +17,6 @@ import { COMMAND_TIMEOUT_MS, CLAIM_STATUS, ENV, ID_PATTERN, ITEM_STATUS, LOOP_EV
 
 const COMMAND_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 
-const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 const itemPrompt = (root, taskId, itemId) => {
   const packet = JSON.parse(execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/context.mjs"), taskId, "--phase", PHASE.BUILD, "--item", itemId, "--format", "json", "--root", root], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: COMMAND_MAX_BUFFER_BYTES }));

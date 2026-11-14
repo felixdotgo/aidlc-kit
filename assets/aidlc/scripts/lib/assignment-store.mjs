@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeAtomic } from "./fs-safe.mjs";
 import { acquireHolder, describeHolder } from "./loop-holder.mjs";
 import { resolveTaskRuntimeRead, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
 import { CLAIM_EFFECTIVE_STATE, CLAIM_LEASE_MS, CLAIM_STATUS, CLAIM_STATUSES, COMMAND_TIMEOUT_MS, ID_PATTERN, ITEM_STATUS, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
+const ASSIGNMENT_FILE_MODE = 0o600;
 const states = new Set(CLAIM_STATUSES);
 const safeId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`); return value; };
 const iso = () => new Date().toISOString();
@@ -44,20 +46,7 @@ function safeOwnedPath(path) {
 }
 
 function write(root, taskId, value) {
-  const path = assignmentPath(root, taskId);
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  let fd;
-  try {
-    fd = openSync(temporary, "wx", 0o600);
-    writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`);
-    fsyncSync(fd); closeSync(fd); fd = undefined;
-    renameSync(temporary, path);
-    const dir = openSync(dirname(path), "r"); try { fsyncSync(dir); } finally { closeSync(dir); }
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-    try { unlinkSync(temporary); } catch (error) { if (error?.code !== "ENOENT") throw error; }
-  }
+  writeAtomic(assignmentPath(root, taskId), `${JSON.stringify(value, null, 2)}\n`, { mode: ASSIGNMENT_FILE_MODE });
 }
 
 /** Short mutex around one read-modify-write of `assignments/<task>.json`

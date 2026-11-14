@@ -1,11 +1,11 @@
-import { createHash } from 'node:crypto';
 import { copyFileSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, sep } from 'node:path';
+import { sha256 } from './util.mjs';
 
 const excluded = (path) => path.split('/').includes('.git') || path === '.agents/data' || path.startsWith('.agents/data/');
 const scopePath = (path) => typeof path === 'string' && path && !isAbsolute(path) && !path.includes('\\') && !path.split('/').some((part) => !part || part === '.' || part === '..' || part === '.git' || part === '.agents');
 const within = (path, scopes) => scopes.some((scope) => path === scope || path.startsWith(`${scope}/`));
-const digest = (path) => createHash('sha256').update(readFile(path)).digest('hex');
+const digest = (path) => sha256(readFile(path));
 import { readFileSync as readFile } from 'node:fs';
 
 // Reject links and special files rather than allowing a worker to make a host

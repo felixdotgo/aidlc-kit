@@ -1,10 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { digestJson as taskDigest } from "./util.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { explainFleetConflict } from "./loop-holder.mjs";
 import { runFleetCoordinator, validateFleetLimits } from "./loop-fleet.mjs";
 import { GATE, GATE_CHECKPOINT_STATUS, ID_PATTERN, LOOP_EVENT, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
-const taskDigest = (task) => createHash("sha256").update(JSON.stringify(task)).digest("hex");
 const targets = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP };
 
 /** The service owns the checkpoint and atomically binds each run claim to this

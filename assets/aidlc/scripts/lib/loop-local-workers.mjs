@@ -1,13 +1,14 @@
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { createWorkerSnapshot, inspectWorkerSnapshot } from "./loop-worker-snapshot.mjs";
 import { workerDockerInvocation } from "./loop-worker-docker.mjs";
 import { isLoopProvider, runAgentTurn, summarize } from "./loop-drivers.mjs";
 import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { pathOverlaps } from "./store.mjs";
+import { digestJson, sha256 } from "./util.mjs";
 import { claimLocalAssignment, heartbeatLocalAssignment, recordLocalIntegration, reportLocalAssignment, releaseLocalAssignment } from "./assignment-store.mjs";
 import { openWorkerLog } from "./loop-worker-log.mjs";
 import { CLAIM_LEASE_MS, COMMAND_TIMEOUT_MS, COMPLETION_MARKER, ENV, ID_PATTERN, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_MODE, PHASE, PROVIDER } from "./constants/index.mjs";
@@ -222,7 +223,7 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
           sessionId=result.sessionId;
           const changed=inspectWorkerSnapshot(snapshot,baseline,job.ownedPaths);
           if (result.resultText?.split(/\r?\n/).some((line) => line.trim() === COMPLETION_MARKER)) break;
-          const fingerprint=createHash("sha256").update(JSON.stringify(changed.map((path) => { try { const full=join(snapshot,path), info=lstatSync(full); return [path,info.mode,createHash("sha256").update(readFileSync(full)).digest("hex")]; } catch (error) { if(error.code === "ENOENT") return [path,null]; throw error; } }))).digest("hex");
+          const fingerprint=digestJson(changed.map((path) => { try { const full=join(snapshot,path), info=lstatSync(full); return [path,info.mode,sha256(readFileSync(full))]; } catch (error) { if(error.code === "ENOENT") return [path,null]; throw error; } }));
           stalls=fingerprint===previousFingerprint ? stalls+1 : 0; previousFingerprint=fingerprint;
           if (stalls >= maxStallTurns) throw new Error(`Worker ${job.workerId} stalled`);
           if (turn===maxTurns-1) throw new Error(`Worker ${job.workerId} exceeded turn limit`);

@@ -1,6 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
+import { assertNoSymlinkPath, safeResolvedPath, writeAtomic } from "./fs-safe.mjs";
+import { sha256 } from "./util.mjs";
 import { dbHasState, loadArchiveFromDb, loadStateFromDb, openStateDb, saveArchiveToDb, saveStateToDb, setDbMeta, sqliteDbPath } from "./store-sqlite.mjs";
 import {
   ARTIFACT, ARTIFACTS, CLOSED_TASK_STATUSES, DECISION_STATUS, DECISION_STATUSES, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, EVIDENCE_KIND, EVIDENCE_KINDS, EVIDENCE_RESULT, EVIDENCE_RESULTS,
@@ -30,7 +32,7 @@ const phaseGate = (phase) => PHASE_GATE[phase] ?? GATE.NONE;
 const iso = (value) => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(Date.parse(value)).toISOString() === value;
 const text = (value) => typeof value === "string" && Boolean(value.trim());
 const commitPattern = /^[0-9a-f]{7,64}$/;
-export const digest = (content) => createHash("sha256").update(content).digest("hex");
+export const digest = sha256;
 /** Normalize a requirement's first non-empty line into a single-line task title:
  * strips a leading markdown marker (heading/list/quote) and bold/code markers, then
  * cuts at the last word boundary at or below `limit` characters. Never throws and
@@ -49,15 +51,7 @@ export const normalizeTitle = (text, limit = 100) => {
 };
 const archiveRecordPath = (id) => `.agents/data/state/archive/${id}.json`;
 export const taskRecordContent = (task) => `${JSON.stringify(task, null, 2)}\n`;
-export const assertNoSymlinkPath = (root, relative) => { let cursor = resolve(root); for (const part of normalize(relative).split(/[\\/]/).filter(Boolean)) { cursor = join(cursor, part); if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) throw new Error(`State path crosses a symlink: ${relative}`); } };
-export const safeResolvedPath = (root, relative) => { assertNoSymlinkPath(root, relative); return join(resolve(root), relative); };
-
-export const writeAtomic = (path, content) => {
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(temporary, content, "utf8");
-  renameSync(temporary, path);
-};
+export { assertNoSymlinkPath, safeResolvedPath, writeAtomic };
 
 const sleep = (milliseconds) => { if (milliseconds > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds); };
 const lockRecord = (path) => {
