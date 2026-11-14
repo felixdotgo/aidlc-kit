@@ -1,0 +1,316 @@
+/**
+ * Responsibility: human-gate checks and lifecycle transitions: gate diagnostics, phase transitions, approval, handoff,
+ * close, supersede and reopen.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import {
+  ARTIFACTS, ARTIFACT, CLOSED_TASK_STATUSES, DECISION_STATUS, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE,
+  HANDOFF_KINDS, ITEM_STATUS, PHASE, PHASES, SETTLED_ITEM_STATUSES, TASK_STATUS
+} from "../constants/index.mjs";
+import { assertNoSymlinkPath } from "../fs-safe.mjs";
+import { hasApproval, hasAreaVerification, hasCurrentBuildApproval, hasReview, hasVerification, repairBounds } from "./evidence.mjs";
+import { loopPartitionStrict, partitionDiagnostics } from "./items.mjs";
+import { isLegacyG2Wait } from "./migrate.mjs";
+import { nextAction } from "./next-action.mjs";
+import { audited, phaseGate, terminal } from "./shared.mjs";
+import { validateState } from "./validate.mjs";
+
+const INTENT_HEADINGS = Object.freeze(["## 📋 Problem", "## 🗺️ Affected areas", "## 💭 Assumptions", "## ❓ Open questions", "## 🎯 Scope"]);
+const DESIGN_HEADINGS = Object.freeze([
+  "## 🧩 Solution per affected area",
+  "## 📌 Spec traceability",
+  "## 🔗 Cross-service contracts",
+  "## ⚠️ Risks / edge cases"
+]);
+/** Phase a gate approval advances the task to. */
+const GATE_TARGET = Object.freeze({
+  [GATE.G0_CONFIRM]: PHASE.PLAN,
+  [GATE.G1_REVIEW]: PHASE.BUILD,
+  [GATE.G2_CODEREVIEW]: PHASE.WRAP
+});
+
+const errorDiagnostic = (code, message) => ({ level: DIAGNOSTIC_LEVEL.ERROR, code, message });
+const isError = (item) => item.level === DIAGNOSTIC_LEVEL.ERROR;
+
+/** Diagnostics for moving `task` to phase `target`; errors mean the transition is not allowed. */
+export const transitionDiagnostics = (task, target) => {
+  const diagnostics = [];
+  const expected = PHASES.indexOf(task.phase) + 1;
+  if (target === task.phase || PHASES.indexOf(target) !== expected) {
+    diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.STATE_TRANSITION, `Cannot transition ${task.phase} → ${target}`));
+  }
+  if (target === PHASE.PLAN && !hasApproval(task, GATE.G0_CONFIRM)) {
+    diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.G0_APPROVAL, "G0 approval evidence is required"));
+  }
+  if (target === PHASE.BUILD) {
+    if (!hasApproval(task, GATE.G1_REVIEW)) {
+      diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.G1_APPROVAL, "G1 approval evidence is required"));
+    }
+    for (const decision of task.decisions) {
+      if (decision.status === DECISION_STATUS.UNRESOLVED) {
+        diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.UNRESOLVED_DECISION, `Decision ${decision.id} is unresolved`));
+      }
+    }
+  }
+  if (target === PHASE.WRAP) {
+    if (!hasVerification(task)) {
+      diagnostics.push(errorDiagnostic(
+        DIAGNOSTIC_CODE.VERIFY_EVIDENCE,
+        "Latest current-build verification evidence must pass for every affected area"
+      ));
+    }
+    if (!hasReview(task)) {
+      diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.REVIEW_EVIDENCE, "Latest current-build code-review evidence must pass"));
+    }
+    if (!hasCurrentBuildApproval(task, GATE.G2_CODEREVIEW)) {
+      diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.G2_APPROVAL, "Current-build G2 approval evidence is required"));
+    }
+  }
+  if (target === PHASE.DONE && !task.lessonDisposition) {
+    diagnostics.push(errorDiagnostic(
+      DIAGNOSTIC_CODE.LESSON_DISPOSITION,
+      "Wrap must record lessons or an explicit no-lesson disposition"
+    ));
+  }
+  return diagnostics;
+};
+
+/** Move an active task to phase `target` when its diagnostics allow it; mutates and returns the task. */
+export const transitionTask = (state, id, target) => {
+  const task = state.tasks[id];
+  if (!task) throw new Error(`Unknown active task: ${id}`);
+  if (terminal(task)) throw new Error(`Terminal task cannot transition: ${id}`);
+  const errors = transitionDiagnostics(task, target).filter(isError);
+  if (errors.length) throw new Error(errors.map((item) => item.message).join("; "));
+  task.phase = target;
+  task.gate = phaseGate(target);
+  task.status = target === PHASE.DONE ? TASK_STATUS.DONE : TASK_STATUS.ACTIVE;
+  delete task.legacyG2Wait;
+  task.updatedAt = new Date().toISOString();
+  return task;
+};
+
+/** Pause a task with a durable handoff record; an identical repeat is a no-op. */
+export const handoffTask = (state, id, kind, reason, source, recordedAt = new Date().toISOString()) => {
+  const task = state.tasks[id];
+  if (!task || terminal(task) || !HANDOFF_KINDS.includes(kind)) throw new Error(`Task cannot enter handoff: ${id}`);
+  audited(reason, source);
+  if (task.handoff) {
+    if (task.handoff.kind === kind && task.handoff.reason === reason && task.handoff.source === source) return task;
+    throw new Error(`Task already has a different handoff: ${id}`);
+  }
+  task.status = TASK_STATUS.PAUSED;
+  task.handoff = { kind, reason, source, recordedAt };
+  delete task.legacyG2Wait;
+  task.updatedAt = recordedAt;
+  return task;
+};
+
+/** Close a task without completing it; an identical repeat is a no-op. */
+export const closeTask = (state, id, reason, source, recordedAt = new Date().toISOString()) => {
+  const task = state.tasks[id];
+  if (!task || task.status === TASK_STATUS.DONE || task.status === TASK_STATUS.SUPERSEDED) throw new Error(`Task cannot be closed: ${id}`);
+  audited(reason, source);
+  if (task.status === TASK_STATUS.CLOSED) {
+    if (task.closure?.reason === reason && task.closure.source === source) return task;
+    throw new Error(`Task is already closed with different metadata: ${id}`);
+  }
+  task.status = TASK_STATUS.CLOSED;
+  task.closure = { reason, source, recordedAt };
+  delete task.handoff;
+  delete task.successorTaskId;
+  delete task.legacyG2Wait;
+  task.updatedAt = recordedAt;
+  return task;
+};
+
+/** True for a task that may replace another: a fresh, unapproved pre-G0 task not already linked elsewhere. */
+const isFreshSuccessor = (successor, id) => {
+  return successor.phase === PHASE.CLARIFY
+    && successor.gate === GATE.G0_CONFIRM
+    && !terminal(successor)
+    && !hasApproval(successor, GATE.G0_CONFIRM)
+    && !(successor.predecessorTaskId && successor.predecessorTaskId !== id);
+};
+
+/** Supersede a task by a fresh successor task; an identical repeat is a no-op. */
+export const supersedeTask = (state, id, successorId, reason, source, recordedAt = new Date().toISOString()) => {
+  const task = state.tasks[id];
+  const successor = state.tasks[successorId];
+  audited(reason, source);
+  const unsupersedable = !task
+    || task.status === TASK_STATUS.DONE
+    || task.status === TASK_STATUS.CLOSED
+    || !successor
+    || id === successorId;
+  if (unsupersedable) throw new Error(`Task cannot be superseded: ${id}`);
+  if (task.status === TASK_STATUS.SUPERSEDED) {
+    if (task.successorTaskId === successorId && task.closure?.reason === reason && task.closure.source === source) return task;
+    throw new Error(`Task is already superseded with different metadata: ${id}`);
+  }
+  if (!isFreshSuccessor(successor, id)) throw new Error(`Successor must be a fresh pre-G0 task: ${successorId}`);
+  task.status = TASK_STATUS.SUPERSEDED;
+  task.closure = { reason, source, recordedAt };
+  task.successorTaskId = successorId;
+  delete task.handoff;
+  delete task.legacyG2Wait;
+  task.updatedAt = recordedAt;
+  successor.predecessorTaskId = id;
+  successor.updatedAt = recordedAt;
+  validateState(state);
+  return task;
+};
+
+/** Reopen a handed-off build task at G1 (plan phase), recording a failing G1 approval. */
+export const reopenTask = (state, id, target, reason, source, recordedAt = new Date().toISOString()) => {
+  const task = state.tasks[id];
+  audited(reason, source);
+  const cannotReopen = !task
+    || target !== PHASE.PLAN
+    || task.phase !== PHASE.BUILD
+    || task.status !== TASK_STATUS.PAUSED
+    || !task.handoff;
+  if (cannotReopen) throw new Error(`Task cannot reopen G1: ${id}`);
+  task.evidence.push({
+    kind: EVIDENCE_KIND.APPROVAL,
+    gate: GATE.G1_REVIEW,
+    result: EVIDENCE_RESULT.FAIL,
+    source,
+    detail: `Reopened G1: ${reason}`,
+    recordedAt
+  });
+  for (const item of task.tasks) {
+    if (item.status !== ITEM_STATUS.DEFERRED) item.status = ITEM_STATUS.TODO;
+  }
+  task.phase = PHASE.PLAN;
+  task.gate = GATE.G1_REVIEW;
+  task.status = TASK_STATUS.ACTIVE;
+  delete task.handoff;
+  task.updatedAt = recordedAt;
+  return task;
+};
+
+const safeArtifactTarget = (root, path) => {
+  assertNoSymlinkPath(root, path);
+  return join(resolve(root), path);
+};
+
+const artifactContent = (root, path) => {
+  if (!path) return undefined;
+  try {
+    const target = safeArtifactTarget(root, path);
+    return existsSync(target) ? readFileSync(target, "utf8") : undefined;
+  } catch {
+    return undefined; /* intentional: unreadable/unsafe artifact is treated as absent */
+  }
+};
+
+const artifactDiagnostics = (root, task, names) => names.flatMap((name) => {
+  const path = task.artifacts[name];
+  if (!path) return [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_REFERENCE, `${name} artifact is not referenced`)];
+  try {
+    return existsSync(safeArtifactTarget(root, path))
+      ? []
+      : [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_MISSING, `${path} does not exist`)];
+  } catch (error) {
+    return [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_UNSAFE, error instanceof Error ? error.message : String(error))];
+  }
+});
+
+/** One error per heading that `content` lacks; `label` names the document in the message. A missing document yields none. */
+export const missingHeadingDiagnostics = (content, headings, code, label) => {
+  if (content === undefined) return [];
+  return headings
+    .filter((heading) => !content.includes(heading))
+    .map((heading) => errorDiagnostic(code, `${label} is missing ${heading}`));
+};
+
+const taskFieldDiagnostics = (task, taskId, gate) => {
+  const diagnostics = [];
+  if (task.gate !== gate) diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.GATE_STATE, `Task is at ${task.gate}, not ${gate}`));
+  if (CLOSED_TASK_STATUSES.includes(task.status)) {
+    diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.TASK_TERMINAL, `Terminal task cannot approve ${gate}`));
+  }
+  if (task.handoff) {
+    diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.TASK_HANDOFF, `Task has unresolved handoff: ${task.handoff.reason}`));
+  }
+  if (task.id !== taskId) diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.TASK_ID, "Task key and id differ"));
+  if (!task.title.trim() || !task.areas.length) {
+    diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.TASK_FIELDS, "Task title and affected areas are required"));
+  }
+  return diagnostics;
+};
+
+const g0Diagnostics = (root, task) => [
+  ...artifactDiagnostics(root, task, [ARTIFACT.INTENT]),
+  ...missingHeadingDiagnostics(artifactContent(root, task.artifacts.intent), INTENT_HEADINGS, DIAGNOSTIC_CODE.INTENT_HEADING, "Intent")
+];
+
+const g1Diagnostics = (root, task) => [
+  ...artifactDiagnostics(root, task, ARTIFACTS),
+  ...transitionDiagnostics(task, PHASE.BUILD).filter((item) => item.code === DIAGNOSTIC_CODE.UNRESOLVED_DECISION),
+  ...missingHeadingDiagnostics(artifactContent(root, task.artifacts.design), DESIGN_HEADINGS, DIAGNOSTIC_CODE.DESIGN_HEADING, "Design"),
+  ...partitionDiagnostics(task, { strict: loopPartitionStrict(root) })
+];
+
+const g2Diagnostics = (root, task) => {
+  const diagnostics = [...artifactDiagnostics(root, task, ARTIFACTS)];
+  if (task.tasks.some((item) => !SETTLED_ITEM_STATUSES.includes(item.status))) {
+    diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.TASKS_OPEN, "Build tasks remain open"));
+  }
+  for (const area of task.areas) {
+    if (!hasAreaVerification(task, area)) {
+      diagnostics.push(errorDiagnostic(
+        DIAGNOSTIC_CODE.VERIFY_EVIDENCE,
+        `Latest post-G1 verification evidence must pass for affected area: ${area}`
+      ));
+    }
+  }
+  if (!hasReview(task)) {
+    diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.REVIEW_EVIDENCE, "Latest post-G1 code-review evidence must pass"));
+  }
+  const bounds = repairBounds(task);
+  if (!isLegacyG2Wait(task) && (bounds.verifyExhausted || bounds.reviewExhausted)) {
+    diagnostics.push(errorDiagnostic(
+      DIAGNOSTIC_CODE.REPAIR_BOUND,
+      "Repair bound exhausted; record a durable handoff instead of presenting G2"
+    ));
+  }
+  return diagnostics;
+};
+
+/** Gate-specific diagnostics keyed by gate. */
+const GATE_CHECKS = Object.freeze({
+  [GATE.G0_CONFIRM]: g0Diagnostics,
+  [GATE.G1_REVIEW]: g1Diagnostics,
+  [GATE.G2_CODEREVIEW]: g2Diagnostics
+});
+
+/** All diagnostics for presenting or approving `gate` on a task; a passing check ends with a GATE_OK info entry. */
+export const checkGate = (root, state, taskId, gate) => {
+  const task = state.tasks[taskId];
+  if (!task) return [errorDiagnostic(DIAGNOSTIC_CODE.TASK_UNKNOWN, `Unknown active task: ${taskId}`)];
+  const diagnostics = taskFieldDiagnostics(task, taskId, gate);
+  diagnostics.push(...(GATE_CHECKS[gate]?.(root, task) ?? []));
+  if (!diagnostics.some(isError)) {
+    diagnostics.push({ level: DIAGNOSTIC_LEVEL.INFO, code: DIAGNOSTIC_CODE.GATE_OK, message: `${gate} checks passed for ${taskId}` });
+  }
+  return diagnostics;
+};
+
+/** Record the human approval of `gate` and advance the task; returns { task, nextAction, idempotent }. */
+export const approveAndAdvance = (root, state, taskId, gate, source, recordedAt = new Date().toISOString()) => {
+  const task = state.tasks[taskId];
+  if (!task) throw new Error(`Unknown active task: ${taskId}`);
+  if (CLOSED_TASK_STATUSES.includes(task.status) || task.handoff) throw new Error(`Terminal or handed-off task cannot approve ${gate}`);
+  const target = GATE_TARGET[gate];
+  if (!target) throw new Error(`Gate ${gate} cannot be approved`);
+  if (task.phase === target) return { task, nextAction: nextAction(task, root), idempotent: true };
+  if (task.gate !== gate || task.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error(`Task must be blocked_on_user at ${gate}`);
+  const errors = checkGate(root, state, taskId, gate).filter(isError);
+  if (errors.length) throw new Error(errors.map((item) => item.message).join("; "));
+  task.evidence.push({ kind: EVIDENCE_KIND.APPROVAL, gate, result: EVIDENCE_RESULT.PASS, source, recordedAt });
+  transitionTask(state, taskId, target);
+  return { task, nextAction: nextAction(task, root), idempotent: false };
+};

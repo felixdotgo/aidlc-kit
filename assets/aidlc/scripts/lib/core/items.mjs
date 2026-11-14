@@ -1,0 +1,218 @@
+/**
+ * Responsibility: execution items of a task: dependency DAG and readiness, owned-path partition overlap and batch selection.
+ * `loopPartitionStrict` is the only function here that reads the environment and the project config.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import {
+  DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, ITEM_STATUS, LOOP_MODE, OPEN_ITEM_STATUSES, SETTLED_ITEM_STATUSES
+} from "../constants/index.mjs";
+
+/** Defer reasons reported by `selectBuildBatch`. */
+const DEFER_REASON = Object.freeze({
+  UNRESOLVED_ASSIGNMENT: "unresolved assignment",
+  NO_OWNED_PATHS: "no owned paths",
+  BUSY_PATH: "busy path held by an active assignment",
+  CAPACITY: "capacity"
+});
+/** Project-relative location of the project config read by `loopPartitionStrict`. */
+const PROJECT_CONFIG_SEGMENTS = Object.freeze([".agents", "config.json"]);
+/** Value of the fleet-enabled environment flag. */
+const FLEET_ENABLED_FLAG = "1";
+
+const hasDuplicates = (list) => new Set(list).size !== list.length;
+
+const invalidDependsOn = (dependsOn) => {
+  return !Array.isArray(dependsOn)
+    || hasDuplicates(dependsOn)
+    || dependsOn.some((dep) => typeof dep !== "string" || !dep);
+};
+
+const invalidOwnedPath = (path) => {
+  return typeof path !== "string"
+    || !path
+    || isAbsolute(path)
+    || path === ".."
+    || path.startsWith("../")
+    || path.includes("\\")
+    || path.split("/").includes("..");
+};
+
+const invalidOwnedPaths = (ownedPaths) => {
+  return !Array.isArray(ownedPaths) || hasDuplicates(ownedPaths) || ownedPaths.some(invalidOwnedPath);
+};
+
+/** Reject an item whose declared dependencies or owned paths are malformed. */
+const assertItemDeclarations = (task, item) => {
+  if (item.dependsOn !== undefined && invalidDependsOn(item.dependsOn)) {
+    throw new Error(`Invalid execution dependencies: ${task.id}/${item.id}`);
+  }
+  if (item.ownedPaths !== undefined && invalidOwnedPaths(item.ownedPaths)) {
+    throw new Error(`Invalid owned paths: ${task.id}/${item.id}`);
+  }
+};
+
+/** Dependency-ready and blocked open items of a task; throws on duplicates, cycles and unknown dependencies. */
+export const readyTaskItems = (task) => {
+  const byId = new Map(task.tasks.map((item) => [item.id, item]));
+  if (byId.size !== task.tasks.length) throw new Error(`Duplicate execution item: ${task.id}`);
+  const visiting = new Set();
+  const visited = new Set();
+  const visit = (id) => {
+    if (visiting.has(id)) throw new Error(`Cyclic execution dependency: ${task.id}/${id}`);
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const dep of byId.get(id)?.dependsOn ?? []) {
+      if (dep === id || !byId.has(dep)) throw new Error(`Unknown execution dependency: ${task.id}/${id}/${dep}`);
+      visit(dep);
+    }
+    visiting.delete(id);
+    visited.add(id);
+  };
+  for (const item of task.tasks) {
+    assertItemDeclarations(task, item);
+    visit(item.id);
+  }
+  const ready = [];
+  const blocked = [];
+  for (const item of task.tasks) {
+    const waitingOn = (item.dependsOn ?? []).filter((dep) => byId.get(dep)?.status !== ITEM_STATUS.DONE);
+    if (item.status === ITEM_STATUS.DONE && waitingOn.length) {
+      throw new Error(`Completed item has incomplete prerequisites: ${task.id}/${item.id}`);
+    }
+    if (!OPEN_ITEM_STATUSES.includes(item.status)) continue;
+    if (waitingOn.length) blocked.push({ id: item.id, waitingOn });
+    else ready.push(item.id);
+  }
+  return { ready, blocked };
+};
+
+/* Parallel work partition: owned paths overlap by path segment (`a` overlaps `a/b`, not `ab`).
+ * Two open items can run concurrently unless one is a direct or transitive dependency of the other. */
+const ownedPathKey = (path) => String(path).replace(/\/+$/, "");
+
+/** True when two owned paths are equal or one contains the other by path segment. */
+export const pathOverlaps = (left, right) => {
+  const a = ownedPathKey(left);
+  const b = ownedPathKey(right);
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+};
+
+/** True when any path of `left` overlaps any path of `right`. */
+export const pathsOverlap = (left = [], right = []) => left.some((a) => right.some((b) => pathOverlaps(a, b)));
+
+const itemAncestors = (task) => {
+  const byId = new Map(task.tasks.map((item) => [item.id, item]));
+  const memo = new Map();
+  const walk = (id, trail = new Set()) => {
+    if (memo.has(id)) return memo.get(id);
+    const found = new Set();
+    if (trail.has(id)) return found;
+    trail.add(id);
+    for (const dep of byId.get(id)?.dependsOn ?? []) {
+      if (!byId.has(dep)) continue;
+      found.add(dep);
+      for (const deeper of walk(dep, trail)) found.add(deeper);
+    }
+    trail.delete(id);
+    memo.set(id, found);
+    return found;
+  };
+  return (id) => walk(id);
+};
+
+/** Pairs of open items that may run concurrently (neither depends on the other). */
+export const concurrentItemPairs = (task) => {
+  const open = task.tasks.filter((item) => !SETTLED_ITEM_STATUSES.includes(item.status));
+  const ancestors = itemAncestors(task);
+  const pairs = [];
+  for (let i = 0; i < open.length; i += 1) {
+    for (let j = i + 1; j < open.length; j += 1) {
+      const a = open[i];
+      const b = open[j];
+      if (!ancestors(a.id).has(b.id) && !ancestors(b.id).has(a.id)) pairs.push([a, b]);
+    }
+  }
+  return pairs;
+};
+
+/** Approve-plan partition check. `strict` (enabled loop) makes findings ERRORs; otherwise WARNs. */
+export const partitionDiagnostics = (task, { strict = true } = {}) => {
+  const level = strict ? DIAGNOSTIC_LEVEL.ERROR : DIAGNOSTIC_LEVEL.WARN;
+  const diagnostics = [];
+  const unscoped = task.tasks.filter((item) => {
+    return !SETTLED_ITEM_STATUSES.includes(item.status) && !(Array.isArray(item.ownedPaths) && item.ownedPaths.length);
+  });
+  if (unscoped.length) {
+    diagnostics.push({
+      level,
+      code: DIAGNOSTIC_CODE.PARTITION_SCOPE,
+      message: `Build items need owned paths (--owns) for parallel workers: ${unscoped.map((item) => item.id).join(", ")}`
+    });
+  }
+  for (const [a, b] of concurrentItemPairs(task)) {
+    const shared = (a.ownedPaths ?? []).filter((path) => (b.ownedPaths ?? []).some((other) => pathOverlaps(path, other)));
+    if (shared.length) {
+      diagnostics.push({
+        level,
+        code: DIAGNOSTIC_CODE.PARTITION_OVERLAP,
+        message: `Items ${a.id} and ${b.id} can run concurrently but both own ${shared.join(", ")}; `
+          + "split the paths or add --depends-on"
+      });
+    }
+  }
+  return diagnostics;
+};
+
+/** The partition check is strict when the loop is enabled: `loop.mode` local/fleet in the project config, or
+ * running inside a fleet-enabled coordination service. A missing config means the default `off`; an
+ * unreadable or corrupt config fails closed (strict). This is the only core function that touches
+ * `process.env` and the project config. */
+export const loopPartitionStrict = (root) => {
+  if (process.env[ENV.MCP_FLEET_ENABLED] === FLEET_ENABLED_FLAG) return true;
+  if (root === undefined) return false;
+  const path = join(resolve(root), ...PROJECT_CONFIG_SEGMENTS);
+  if (!existsSync(path)) return false;
+  try {
+    const mode = JSON.parse(readFileSync(path, "utf8"))?.loop?.mode;
+    return mode === LOOP_MODE.LOCAL || mode === LOOP_MODE.FLEET;
+  } catch {
+    return true;
+  }
+};
+
+/** Pick the next dispatchable batch: dependency-ready items in plan order, at most `capacity`,
+ * skipping items that overlap each other, `busyPaths`, or are listed in `exclude`. Never throws for overlap. */
+export const selectBuildBatch = (task, { capacity = Infinity, busyPaths = [], exclude = [] } = {}) => {
+  const byId = new Map(task.tasks.map((item) => [item.id, item]));
+  const selected = [];
+  const deferred = [];
+  const taken = [];
+  for (const id of readyTaskItems(task).ready) {
+    const owned = byId.get(id)?.ownedPaths ?? [];
+    if (exclude.includes(id)) {
+      deferred.push({ id, reason: DEFER_REASON.UNRESOLVED_ASSIGNMENT });
+      continue;
+    }
+    if (!owned.length) {
+      deferred.push({ id, reason: DEFER_REASON.NO_OWNED_PATHS });
+      continue;
+    }
+    if (pathsOverlap(owned, busyPaths)) {
+      deferred.push({ id, reason: DEFER_REASON.BUSY_PATH });
+      continue;
+    }
+    const clash = taken.find((entry) => pathsOverlap(owned, entry.owned));
+    if (clash) {
+      deferred.push({ id, reason: `overlaps ${clash.id}` });
+      continue;
+    }
+    if (selected.length >= capacity) {
+      deferred.push({ id, reason: DEFER_REASON.CAPACITY });
+      continue;
+    }
+    selected.push(id);
+    taken.push({ id, owned });
+  }
+  return { selected, deferred };
+};

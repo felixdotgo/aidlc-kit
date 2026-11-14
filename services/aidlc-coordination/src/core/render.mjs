@@ -1,0 +1,211 @@
+/**
+ * Responsibility: presentation of lifecycle state: the generated workplan markdown, gate views (JSON/markdown/plain) and diagnostics text.
+ */
+import { join, resolve } from "node:path";
+import { DECISION_STATUS, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, GATE, ITEM_STATUS, OUTPUT_FORMAT } from "../constants/index.mjs";
+import { assertNoSymlinkPath, writeAtomic } from "../fs-safe.mjs";
+import { loadState } from "./persist.mjs";
+
+/** Gate view schema version. */
+const GATE_VIEW_SCHEMA_VERSION = 1;
+/** Number of most recent verification/review evidence entries shown in a gate view. */
+const GATE_VIEW_EVIDENCE_LIMIT = 5;
+const GATE_VIEW_EVIDENCE_KINDS = Object.freeze([EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT, EVIDENCE_KIND.REVIEW]);
+const GATE_META = Object.freeze({
+  [GATE.G0_CONFIRM]: {
+    icon: "🟢",
+    title: "Review step · Confirm requirements",
+    action: "Reply `ok` to confirm requirements, or state changes."
+  },
+  [GATE.G1_REVIEW]: {
+    icon: "🔵",
+    title: "Review step · Approve plan",
+    action: "Reply `approve` to approve the plan and start implementation, or state decision changes."
+  },
+  [GATE.G2_CODEREVIEW]: {
+    icon: "🟣",
+    title: "Review step · Review implementation",
+    action: "Approve the implementation to complete the task, or point out what to fix."
+  }
+});
+
+/** The ` — owns: … · after: …` suffix of a workplan item line (empty when it has neither). */
+export const workplanScope = (item) => {
+  const parts = [
+    item.ownedPaths?.length ? `owns: ${item.ownedPaths.join(", ")}` : "",
+    item.dependsOn?.length ? `after: ${item.dependsOn.join(", ")}` : ""
+  ].filter(Boolean);
+  return parts.length ? ` — ${parts.join(" · ")}` : "";
+};
+
+const decisionLines = (task) => {
+  if (!task.decisions.length) return "- None";
+  return task.decisions
+    .map((item) => {
+      const checked = item.status === DECISION_STATUS.APPROVED ? "x" : " ";
+      return `- [${checked}] ${item.id} — ${item.label}${item.resolution ? ` — ${item.resolution}` : ""}`;
+    })
+    .join("\n");
+};
+
+const itemMark = (item) => {
+  if (item.status === ITEM_STATUS.DONE) return "x";
+  return item.status === ITEM_STATUS.IN_PROGRESS ? "~" : " ";
+};
+
+const itemLines = (task) => {
+  if (!task.tasks.length) return "- None";
+  return task.tasks.map((item) => `- [${itemMark(item)}] ${item.id} — ${item.label}${workplanScope(item)}`).join("\n");
+};
+
+const lifecycleLines = (task) => {
+  return [
+    `- Status: \`${task.status}\``,
+    task.handoff ? `- Handoff: \`${task.handoff.kind}\` — ${task.handoff.reason}` : "",
+    task.closure ? `- Closure: ${task.closure.reason}` : "",
+    task.predecessorTaskId ? `- Predecessor: \`${task.predecessorTaskId}\`` : "",
+    task.successorTaskId ? `- Successor: \`${task.successorTaskId}\`` : "",
+    task.lessonDisposition ? `- Lessons: \`${task.lessonDisposition.status}\`` : ""
+  ].filter(Boolean).join("\n");
+};
+
+/** Markdown workplan generated from a task's canonical state. */
+export const renderWorkplan = (task) => {
+  return `# Workplan — ${task.title} (\`${task.id}\`)\n\n> Generated from canonical JSON state.\n\n`
+    + `## Lifecycle\n${lifecycleLines(task)}\n\n`
+    + `## 🧩 Decisions (Approve plan — before implementation)\n${decisionLines(task)}\n\n`
+    + `## 🧩 Tasks (Review implementation — work items)\n${itemLines(task)}\n`;
+};
+
+/** Write the generated workplan file of each selected task that references one. */
+export const renderViews = (root, state = loadState(root), selected = Object.values(state.tasks)) => {
+  for (const task of selected) {
+    if (!task.artifacts.workplan) continue;
+    assertNoSymlinkPath(root, task.artifacts.workplan);
+    writeAtomic(join(resolve(root), task.artifacts.workplan), renderWorkplan(task));
+  }
+};
+
+/** One diagnostic per line: `LEVEL CODE: message`. */
+export const formatDiagnostics = (diagnostics) => diagnostics.map((item) => `${item.level} ${item.code}: ${item.message}`).join("\n");
+
+const oneLine = (value) => {
+  return value
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/ACTION\s+REQUIRED/gi, "ACTION-REQUIRED")
+    .trim();
+};
+
+const markdownText = (value) => oneLine(value).replace(/([\\`*_{}\[\]()<>#+.!|>~])/g, "\\$1");
+
+const markdownLinkTarget = (value) => {
+  return encodeURI(value).replace(/[()#?]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+};
+
+const countByStatus = (items) => items.reduce((result, item) => ({ ...result, [item.status]: (result[item.status] ?? 0) + 1 }), {});
+
+/** Structured gate view of a task (JSON-serializable); throws for a gateless task or when diagnostics hold errors. */
+export const gateView = (task, diagnostics) => {
+  if (task.gate === GATE.NONE) throw new Error(`Task has no human gate: ${task.id}`);
+  const errors = diagnostics.filter((item) => item.level === DIAGNOSTIC_LEVEL.ERROR);
+  if (errors.length) throw new Error(errors.map((item) => item.message).join("; "));
+  const meta = GATE_META[task.gate];
+  return {
+    schemaVersion: GATE_VIEW_SCHEMA_VERSION,
+    gate: task.gate,
+    icon: meta.icon,
+    title: meta.title,
+    action: meta.action,
+    task: { id: task.id, title: oneLine(task.title), status: task.status, risk: task.risk, areas: task.areas },
+    artifacts: Object.entries(task.artifacts).flatMap(([name, path]) => path ? [{ name: oneLine(name), path: oneLine(path) }] : []),
+    decisions: countByStatus(task.decisions),
+    execution: countByStatus(task.tasks),
+    evidence: task.evidence
+      .filter((item) => GATE_VIEW_EVIDENCE_KINDS.includes(item.kind))
+      .slice(-GATE_VIEW_EVIDENCE_LIMIT)
+      .map((item) => ({ kind: item.kind, result: item.result, source: oneLine(item.source) })),
+    diagnostics: diagnostics
+      .filter((item) => item.level !== DIAGNOSTIC_LEVEL.INFO)
+      .map((item) => ({ level: item.level, code: item.code, message: oneLine(item.message) }))
+  };
+};
+
+const statusCounts = (counts) => Object.entries(counts).map(([status, count]) => `${count} ${status}`).join(" · ") || "none";
+
+const artifactLines = (view, format) => {
+  if (!view.artifacts.length) return "- none";
+  return view.artifacts
+    .map((item) => format === OUTPUT_FORMAT.MARKDOWN
+      ? `- **${markdownText(item.name)}:** [${markdownText(item.path)}](${markdownLinkTarget(item.path)})`
+      : `- ${item.name}: ${item.path}`)
+    .join("\n");
+};
+
+const evidenceLines = (view, format) => {
+  if (!view.evidence.length) return "- none yet";
+  return view.evidence
+    .map((item) => `- ${item.kind}: ${item.result} — ${format === OUTPUT_FORMAT.MARKDOWN ? markdownText(item.source) : item.source}`)
+    .join("\n");
+};
+
+const warningLines = (view, format) => {
+  if (!view.diagnostics.length) return "";
+  const lines = view.diagnostics
+    .map((item) => `- ${item.level} ${item.code}: ${format === OUTPUT_FORMAT.MARKDOWN ? markdownText(item.message) : item.message}`)
+    .join("\n");
+  return `\n\n${lines}`;
+};
+
+const collapseBlankLines = (lines) => lines.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
+
+const plainGateView = (view, parts) => collapseBlankLines([
+  `[IMPORTANT] ${view.icon} ${view.title}`,
+  `Task: ${view.task.id} — ${view.task.title}`,
+  `Status: ${view.task.status} · Risk: ${view.task.risk} · Areas: ${view.task.areas.join(", ")}`,
+  "",
+  "Review artifacts",
+  parts.artifacts,
+  "",
+  `Decisions: ${parts.decisions}`,
+  `Execution: ${parts.execution}`,
+  "Evidence",
+  parts.evidence,
+  parts.warnings,
+  "",
+  `ACTION REQUIRED -> ${oneLine(view.action)}`
+]);
+
+const markdownGateView = (view, parts) => collapseBlankLines([
+  "> [!IMPORTANT]",
+  `> ${view.icon} **${view.title}**`,
+  `> **Task:** \`${view.task.id}\` — ${markdownText(view.task.title)}`,
+  `> **Status:** \`${view.task.status}\` · **Risk:** \`${view.task.risk}\` · `
+    + `**Areas:** ${view.task.areas.map((area) => `\`${markdownText(area)}\``).join(", ")}`,
+  "",
+  "### Review artifacts",
+  parts.artifacts,
+  "",
+  `**Decisions:** ${parts.decisions}  `,
+  `**Execution:** ${parts.execution}`,
+  "",
+  "### Verification evidence",
+  parts.evidence,
+  parts.warnings,
+  "",
+  `> **ACTION REQUIRED →** ${view.action}`
+]);
+
+/** Render the gate view as JSON, plain text or markdown (default). */
+export const formatGateView = (task, diagnostics, format = /** @type {string} */ (OUTPUT_FORMAT.MARKDOWN)) => {
+  const view = gateView(task, diagnostics);
+  if (format === OUTPUT_FORMAT.JSON) return `${JSON.stringify(view, null, 2)}\n`;
+  const parts = {
+    artifacts: artifactLines(view, format),
+    decisions: statusCounts(view.decisions),
+    execution: statusCounts(view.execution),
+    evidence: evidenceLines(view, format),
+    warnings: warningLines(view, format)
+  };
+  return format === OUTPUT_FORMAT.PLAIN ? plainGateView(view, parts) : markdownGateView(view, parts);
+};

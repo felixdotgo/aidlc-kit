@@ -1,0 +1,135 @@
+/**
+ * Responsibility: the agentic memory registry (validation, load/save, selection by phase and area, promotion and retirement).
+ */
+import { existsSync } from "node:fs";
+import { ID_PATTERN, PHASE } from "../constants/index.mjs";
+import { assertNoSymlinkPath, writeAtomic } from "../fs-safe.mjs";
+import { MEMORY_REGISTRY_REL, memoryRegistryPath } from "./paths.mjs";
+import { loadState, loadTask } from "./persist.mjs";
+import { invalidAreas, iso, parseJsonFile, text } from "./shared.mjs";
+
+/** Wildcard accepted in agentic memory phases and areas. */
+const MEMORY_WILDCARD = "*";
+const MEMORY_PRIORITY_MAX = 100;
+/** Agentic memory registry schema version. */
+const MEMORY_SCHEMA_VERSION = 1;
+const MEMORY_REGISTRY_LABEL = "Agentic memory registry";
+const memoryPhases = [PHASE.CLARIFY, PHASE.PLAN, PHASE.BUILD, PHASE.WRAP, MEMORY_WILDCARD];
+
+/** An empty registry document. */
+export const emptyMemoryRegistry = () => ({ schemaVersion: MEMORY_SCHEMA_VERSION, entries: [], retired: [] });
+
+const validateMemoryEntry = (entry) => {
+  const invalid = !entry
+    || !ID_PATTERN.test(entry.id)
+    || !text(entry.summary)
+    || !text(entry.guidance)
+    || invalidAreas(entry.areas)
+    || !Array.isArray(entry.phases)
+    || !entry.phases.length
+    || entry.phases.some((phase) => !memoryPhases.includes(phase))
+    || !Number.isInteger(entry.priority)
+    || entry.priority < 0
+    || entry.priority > MEMORY_PRIORITY_MAX
+    || !ID_PATTERN.test(entry.sourceTaskId)
+    || !ID_PATTERN.test(entry.sourceLessonId)
+    || !text(entry.approvedBy)
+    || !iso(entry.approvedAt);
+  if (invalid) throw new Error(`Invalid agentic memory entry: ${entry?.id ?? "unknown"}`);
+};
+
+/** Validate a registry document; returns it. */
+export const validateMemoryRegistry = (value) => {
+  const unsupported = !value
+    || typeof value !== "object"
+    || Array.isArray(value)
+    || value.schemaVersion !== MEMORY_SCHEMA_VERSION
+    || !Array.isArray(value.entries)
+    || !Array.isArray(value.retired);
+  if (unsupported) throw new Error("Unsupported agentic memory registry schema");
+  const ids = new Set();
+  for (const entry of value.entries) {
+    validateMemoryEntry(entry);
+    if (ids.has(entry.id)) throw new Error(`Duplicate agentic memory entry: ${entry.id}`);
+    ids.add(entry.id);
+  }
+  for (const entry of value.retired) {
+    validateMemoryEntry(entry);
+    if (!text(entry.retiredBy) || !text(entry.reason) || !iso(entry.retiredAt) || ids.has(entry.id)) {
+      throw new Error(`Invalid retired agentic memory entry: ${entry.id}`);
+    }
+    ids.add(entry.id);
+  }
+  return value;
+};
+
+/** Load the registry of a project (empty when none exists). */
+export const loadMemoryRegistry = (root) => {
+  assertNoSymlinkPath(root, MEMORY_REGISTRY_REL);
+  const path = memoryRegistryPath(root);
+  return existsSync(path) ? validateMemoryRegistry(parseJsonFile(path, MEMORY_REGISTRY_LABEL)) : emptyMemoryRegistry();
+};
+
+/** Validate and write the registry. */
+export const saveMemoryRegistry = (root, registry) => {
+  const normalized = validateMemoryRegistry(registry);
+  assertNoSymlinkPath(root, MEMORY_REGISTRY_REL);
+  writeAtomic(memoryRegistryPath(root), `${JSON.stringify(normalized, null, 2)}\n`);
+};
+
+const entryLine = (entry) => {
+  return `- ${entry.id} — ${entry.summary} — guidance: ${entry.guidance} — source: ${entry.sourceTaskId}/${entry.sourceLessonId}\n`;
+};
+
+const byPriority = (left, right) => right.priority - left.priority || left.id.localeCompare(right.id);
+
+/** Select the entries relevant to `areas` and `phase`, highest priority first, within `maxChars` of rendered text. */
+export const selectAgenticMemory = (registry, areas, phase, maxChars) => {
+  const scoped = new Set(areas.map((area) => area.toLocaleLowerCase()));
+  let used = 0;
+  return registry.entries
+    .filter((entry) => entry.phases.includes(MEMORY_WILDCARD) || entry.phases.includes(phase))
+    .filter((entry) => entry.areas.includes(MEMORY_WILDCARD) || entry.areas.some((area) => scoped.has(area.toLocaleLowerCase())))
+    .sort(byPriority)
+    .filter((entry) => {
+      const size = entryLine(entry).length;
+      if (used + size > maxChars) return false;
+      used += size;
+      return true;
+    });
+};
+
+/** Promote an approved lesson into the registry; an identical repeat returns the existing entry. */
+export const promoteAgenticMemory = (root, entry) => {
+  validateMemoryEntry(entry);
+  const source = loadTask(root, entry.sourceTaskId, loadState(root));
+  if (!source?.lessons?.some((lesson) => lesson.id === entry.sourceLessonId)) {
+    throw new Error(`Agentic memory source lesson is missing: ${entry.sourceTaskId}/${entry.sourceLessonId}`);
+  }
+  const registry = loadMemoryRegistry(root);
+  const current = registry.entries.find((item) => item.id === entry.id);
+  if (current) {
+    if (JSON.stringify(current) === JSON.stringify(entry)) return current;
+    throw new Error(`Agentic memory entry already exists with different content: ${entry.id}`);
+  }
+  if (registry.retired.some((item) => item.id === entry.id)) throw new Error(`Retired agentic memory id cannot be reused: ${entry.id}`);
+  registry.entries.push(entry);
+  registry.entries.sort(byPriority);
+  saveMemoryRegistry(root, registry);
+  return entry;
+};
+
+/** Retire an active entry with an audited reason; returns the retired entry. */
+export const retireAgenticMemory = (root, id, reason, retiredBy, retiredAt = new Date().toISOString()) => {
+  if (!text(reason) || !text(retiredBy) || !iso(retiredAt)) {
+    throw new Error("Retiring agentic memory requires a reason, approver, and valid timestamp");
+  }
+  const registry = loadMemoryRegistry(root);
+  const index = registry.entries.findIndex((entry) => entry.id === id);
+  if (index < 0) throw new Error(`Unknown active agentic memory entry: ${id}`);
+  const [entry] = registry.entries.splice(index, 1);
+  registry.retired.push({ ...entry, retiredBy, retiredAt, reason });
+  registry.retired.sort((left, right) => right.retiredAt.localeCompare(left.retiredAt) || left.id.localeCompare(right.id));
+  saveMemoryRegistry(root, registry);
+  return entry;
+};
