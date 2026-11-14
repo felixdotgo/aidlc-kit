@@ -5,6 +5,7 @@
 import { resolve } from "node:path";
 import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { validateFleetLimits } from "./loop-fleet.mjs";
+import { resolveRevisionRetries } from "./loop-fleet-remote.mjs";
 import { ENV, FLEET_PROCESS_ROLE, LOOP_POLL_MS, PROVIDER } from "./constants/index.mjs";
 
 /** Lead provider used when AIDLC_FLEET_AGENT is not set. */
@@ -145,9 +146,10 @@ export function fleetConfigFromEnv(env, argv) {
   const remote = env[ENV.AIDLC_FLEET_GIT_REMOTE] ?? DEFAULT_GIT_REMOTE;
   const limits = Object.freeze(limitsFromEnv(env));
   const pollMs = pollMsFromEnv(env);
+  const revisionRetries = resolveRevisionRetries(env);
   const allowCodeOnlyRetry = codeOnlyRetryFromEnv(env);
   const specific = role === FLEET_PROCESS_ROLE.WORKER ? workerSettings(env) : leadSettings(env);
   const workerId = specific.workerId ?? env[ENV.AIDLC_FLEET_WORKER_ID];
   const hostPath = env[ENV.PATH];
-  return Object.freeze({ role, targetId, once, root, url, token, workspace, remote, limits, pollMs, allowCodeOnlyRetry, hostPath, ...specific, workerId });
+  return Object.freeze({ role, targetId, once, root, url, token, workspace, remote, limits, pollMs, revisionRetries, allowCodeOnlyRetry, hostPath, ...specific, workerId });
 }

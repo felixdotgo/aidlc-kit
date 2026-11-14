@@ -9,7 +9,16 @@ const sharedClient = [SYNCED, INSTALLED].find((candidate) => existsSync(fileURLT
 
 if (!sharedClient) throw new Error("MCP client assets are missing from this installation");
 
-const { callTool: sharedCallTool } = await import(sharedClient.href);
+const { callTool: sharedCallTool, resolveMcpTimeoutMs } = await import(sharedClient.href);
 
 /** Call one MCP tool with the fleet client message texts. */
 export const callTool = (options) => sharedCallTool(options);
+
+/**
+ * A `callTool` bound to the HTTP timeout configured in `env` (AIDLC_MCP_TIMEOUT_MS).
+ * The timeout is resolved once, here; an invalid value throws a clear error.
+ */
+export const createCallTool = (env = process.env) => {
+  const timeoutMs = resolveMcpTimeoutMs(env);
+  return (options) => callTool({ timeoutMs, ...options });
+};

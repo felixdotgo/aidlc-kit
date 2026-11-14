@@ -81,3 +81,33 @@ test("transport tunables are read once at assembly and rejected with a clear err
   const { authority } = await assemble(root, {}, { ...fleetEnv, AIDLC_MCP_TIMEOUT_MS: "30000", AIDLC_FLEET_REVISION_RETRIES: "4" });
   assert.equal(authority.mode, "fleet");
 });
+
+test("overlapping lead commands run one at a time and a failed command does not block the next", async (t) => {
+  const root = fixture(t, "");
+  let running = 0;
+  let overlapped = false;
+  let calls = 0;
+  const execLead = async () => {
+    calls++;
+    running++;
+    if (running > 1) overlapped = true;
+    await new Promise((done) => setTimeout(done, 40));
+    running--;
+    if (calls === 1) throw Object.assign(new Error("first failed"), { stderr: "" });
+    return { stdout: "{\"ok\":true}" };
+  };
+  const service = fakeService();
+  const callTool = async (request: any) => {
+    if (request.name === "run_claim") {
+      assert.equal(running, 0, "a second lead claim began while the first command was still running");
+    }
+    return service.callTool(request);
+  };
+  const { authority } = await assemble(root, { execLead, callTool });
+  const first = authority.review.feedback(feedback);
+  const second = authority.review.feedback(feedback);
+  await assert.rejects(() => first, /first failed/);
+  assert.equal((await second).ok, true);
+  assert.equal(overlapped, false);
+  assert.equal(calls, 2);
+});

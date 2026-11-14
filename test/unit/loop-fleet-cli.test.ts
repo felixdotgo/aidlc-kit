@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { PassThrough } from "node:stream";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -257,8 +258,68 @@ test("supervisor passes untilStop, signals, and onEvent through and returns at t
 });
 
 test("fleet worker packet leaves the commit-message instruction to the shared worker footer", async () => {
-  const { readFileSync } = await import("node:fs");
-  const source = readFileSync(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-fleet-cli.mjs"), "utf8");
-  assert.equal(source.includes("AI-DLC-COMMIT"), false);
-  assert.equal(source.includes("Conventional Commits"), false);
+  const { workerPacket } = await load();
+  const job = { assignmentId: "a-1", attempt: 1, taskId: "task-a", itemId: "item-a", ownedPaths: ["src"], baseCommit: "abc", branch: "w/a" };
+  for (const allowCodeOnlyRetry of [false, true]) {
+    const packet = workerPacket({ allowCodeOnlyRetry }, { job, snapshot: { task: { title: "Title" } } });
+    assert.match(packet, /Only change these owned paths: src\./);
+    assert.equal(packet.includes("AI-DLC-COMMIT"), false);
+    assert.equal(packet.includes("Conventional Commits"), false);
+  }
+});
+
+test("fleet worker logs redact the service token and provider credential values", async (t) => {
+  const { openFleetWorkerLog } = await load();
+  const root = mkdtempSync(join(tmpdir(), "aidlc-fleet-log-secrets-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { AIDLC_FLEET_TOKEN: "fleet-token-value-0001", ANTHROPIC_API_KEY: "provider-credential-0002" };
+  const job = { taskId: "task-a", itemId: "item-a", assignmentId: "assign-1", agent: "claude" };
+  const events: any[] = [];
+  const log = openFleetWorkerLog({ root, workerId: "worker-a", job, env, emit: (event: any) => events.push(event) });
+  assert.ok(log, JSON.stringify(events));
+  const child = { stdout: new PassThrough(), stderr: new PassThrough() };
+  log.turnStart("aidlc-worker-1", 1);
+  log.tee(child);
+  child.stdout.write("auth fleet-token-value-0001 and key provider-credential-0002 done\n");
+  await new Promise((done) => setImmediate(done));
+  log.close();
+  const text = readFileSync(join(root, ".agents/data/tasks/task-a/runtime/workers/assign-1.log"), "utf8");
+  assert.doesNotMatch(text, /fleet-token-value-0001|provider-credential-0002/);
+  assert.match(text, /auth \[REDACTED\] and key \[REDACTED\] done/);
+});
+
+test("AIDLC_FLEET_REVISION_RETRIES reaches the repository that runFleetCli builds", async () => {
+  const root = mkdtempSync(join(tmpdir(), "aidlc-fleet-retries-"));
+  try {
+    mkdirSync(join(root, ".agents/aidlc/scripts"), { recursive: true });
+    writeFileSync(join(root, ".agents/aidlc/scripts/remote-state.mjs"), "");
+    const fleet: any = { jobs: {}, leads: {}, supervisors: {} };
+    let conflicting = false;
+    let heartbeats = 0;
+    const callTool = async ({ name }: { name: string }) => {
+      if (name === "fleet_get") return { revision: 1, fleet };
+      if (name === "supervisor_claim") { fleet.supervisors.first = { epoch: 7 }; return { fleet: { supervisors: { first: { epoch: 7 } } } }; }
+      if (name === "supervisor_heartbeat") {
+        if (!conflicting) return { fleet: {} };
+        heartbeats++;
+        throw Object.assign(new Error("revision moved"), { code: "FLEET_CONFLICT", current: { revision: 2 } });
+      }
+      if (name === "supervisor_release") return { fleet: {} };
+      if (name === "task_get") return { revision: 1, task: { id: "first", phase: "clarify", gate: "G0_confirm", status: "active", evidence: [] }, nextAction: { classification: "run_phase" } };
+      if (name === "gate_checkpoint_get") return null;
+      if (name === "run_claim") return { fleet: { leads: { first: { epoch: 5 } } } };
+      throw new Error(`Unexpected call ${name}`);
+    };
+    const coordinator = async (options: any) => {
+      conflicting = true;
+      await assert.rejects(() => options.repository.renewSupervisor({ taskId: "first", leaseMs: 60000 }), /revision moved/);
+      conflicting = false;
+      return { status: "complete", taskId: "first" };
+    };
+    const env = { PATH: process.env.PATH ?? "", AIDLC_FLEET_PROJECT_ROOT: root, AIDLC_FLEET_URL: "https://example.invalid", AIDLC_FLEET_TOKEN: "token", AIDLC_FLEET_WORKSPACE: "workspace", AIDLC_FLEET_WORKER_IDS: "worker", AIDLC_FLEET_INTEGRATION_BRANCH: "main", AIDLC_FLEET_REVISION_RETRIES: "1" };
+    const { runFleetCli } = await load();
+    const result = await runFleetCli(["supervisor", "first"], { callTool, env, out: () => {}, coordinator });
+    assert.equal(result.status, "complete");
+    assert.equal(heartbeats, 2, "one retry after the first attempt, not the default two");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -130,7 +130,7 @@ export async function assembleFleetAuthority({
   const fleetCli = runCli ?? (await import("./loop-fleet-cli.mjs")).runFleetCli;
   const owned = (id) => readIntakeRecord(root, id)?.authority === LOOP_MODE.FLEET;
   /** Run one remote lifecycle command under a short lead claim (task create/status). */
-  const withLead = async (taskId, args) => {
+  const runWithLead = async (taskId, args) => {
     const claim = await repository.claimLead({ taskId, leaseMs: LEAD_CLAIM_LEASE_MS });
     const childEnv = { ...leadEnv, [ENV.AIDLC_FLEET_LEAD_EPOCH]: String(claim.epoch), [ENV.AIDLC_FLEET_LEAD_OWNER_TOKEN]: repository.leadOwnerToken() };
     try {
@@ -143,6 +143,13 @@ export async function assembleFleetAuthority({
     } finally {
       await repository.releaseLead({ taskId, epoch: claim.epoch });
     }
+  };
+  /** Lead commands share one owner token, so they run one at a time; a failed call never blocks the next. */
+  let leadQueue = Promise.resolve();
+  const withLead = (taskId, args) => {
+    const result = leadQueue.then(() => runWithLead(taskId, args));
+    leadQueue = result.catch(() => {});
+    return result;
   };
   const readTask = async (id) => {
     try {

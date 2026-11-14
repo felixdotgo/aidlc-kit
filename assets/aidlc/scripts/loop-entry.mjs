@@ -43,6 +43,7 @@ import { migrateAllTaskRuntime } from "./lib/task-runtime-migrate.mjs";
 import { formatLoopEnvReport, loadLoopEnv, loopRoster, publicReport } from "./lib/loop-env.mjs";
 import { EXIT_CODE, FAIL_FORMAT, fail } from "./lib/cli.mjs";
 import { callRemoteTool } from "./lib/remote-state-client.mjs";
+import { resolveMcpTimeoutMs } from "./lib/mcp-client.mjs";
 import {
   ENV,
   ID_PATTERN,
@@ -162,7 +163,7 @@ async function runLeasesAction(argv) {
   const fleetMode = config?.loop?.mode === LOOP_MODE.FLEET;
   const fleetReader = fleetMode && env[ENV.AIDLC_FLEET_URL] && env[ENV.AIDLC_FLEET_TOKEN] && env[ENV.AIDLC_FLEET_WORKSPACE]
     ? () => callRemoteTool(
-      { url: env[ENV.AIDLC_FLEET_URL], token: env[ENV.AIDLC_FLEET_TOKEN] },
+      { url: env[ENV.AIDLC_FLEET_URL], token: env[ENV.AIDLC_FLEET_TOKEN], timeoutMs: resolveMcpTimeoutMs(env) },
       MCP_TOOL.FLEET_GET,
       { workspace: env[ENV.AIDLC_FLEET_WORKSPACE] },
     )

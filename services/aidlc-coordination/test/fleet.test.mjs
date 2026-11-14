@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FleetConflict, PostgresFleetRepository, SqliteFleetRepository, applyFleetCommand, featureReady, validateCanonicalFeature, validateFeature } from "../src/fleet.mjs";
 import { PostgresStateRepository, SqliteStateRepository } from "../src/repository.mjs";
-import { callTool } from "../src/fleet-client.mjs";
+import { callTool, createCallTool } from "../src/fleet-client.mjs";
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -193,6 +193,33 @@ test("installed project fleet wrapper resolves its runner assets", () => {
     assert.equal(run.status,1);
     assert.match(`${run.stdout}\n${run.stderr}`,/Usage: aidlc-fleet coordinator/,JSON.stringify({stdout:run.stdout,stderr:run.stderr,error:run.error?.message}));
     assert.doesNotMatch(run.stderr,/Fleet runner assets are missing|ERR_MODULE_NOT_FOUND/);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+test("fleet client honours AIDLC_MCP_TIMEOUT_MS and rejects an invalid value", async () => {
+  const hangUntilAborted=(_,options)=>new Promise((_resolve,reject)=>options.signal.addEventListener("abort",()=>reject(options.signal.reason)));
+  const started=Date.now();
+  await assert.rejects(() => createCallTool({AIDLC_MCP_TIMEOUT_MS:"1000"})({url:"http://localhost/mcp",token:"test",name:"fleet_get",args:{workspace:"w"},fetchImpl:hangUntilAborted}));
+  const elapsed=Date.now()-started;
+  assert.ok(elapsed>=900 && elapsed<10000,`aborted after the configured timeout, not the default (${elapsed} ms)`);
+  assert.throws(() => createCallTool({AIDLC_MCP_TIMEOUT_MS:"5"}),/AIDLC_MCP_TIMEOUT_MS must be an integer from 1000 to 600000/);
+});
+
+test("fleet runner reports an unimportable client or an invalid timeout as one line without a stack trace", () => {
+  const dir=mkdtempSync(join(tmpdir(),"aidlc-fleet-noclient-"));
+  try {
+    const serviceSrc=join(dir,".agents","aidlc-coordination","src");
+    mkdirSync(serviceSrc,{recursive:true});
+    cpSync(new URL("../src/fleet-run.mjs",import.meta.url),join(serviceSrc,"fleet-run.mjs"));
+    cpSync(new URL("../../../assets/aidlc/scripts",import.meta.url),join(dir,".agents","aidlc","scripts"),{recursive:true});
+    const run=spawnSync(process.execPath,[join(serviceSrc,"fleet-run.mjs"),"worker"],{encoding:"utf8"});
+    assert.equal(run.status,1);
+    assert.equal(run.stderr.trim().split("\n").length,1,run.stderr);
+    assert.doesNotMatch(run.stderr,/\n\s+at |node:internal/);
+    cpSync(new URL("../src/fleet-client.mjs",import.meta.url),join(serviceSrc,"fleet-client.mjs"));
+    const bad=spawnSync(process.execPath,[join(serviceSrc,"fleet-run.mjs"),"worker"],{encoding:"utf8",env:{...process.env,AIDLC_MCP_TIMEOUT_MS:"5"}});
+    assert.equal(bad.status,1);
+    assert.match(bad.stderr,/^AIDLC_MCP_TIMEOUT_MS must be an integer from 1000 to 600000\n$/);
   } finally { rmSync(dir,{recursive:true,force:true}); }
 });
 

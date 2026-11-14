@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ENV, MCP_TOOL, STATE_COMMAND } from "./constants/index.mjs";
-import { callTool, REMOTE_PROFILE } from "./mcp-client.mjs";
+import { callTool, REMOTE_PROFILE, resolveMcpTimeoutMs } from "./mcp-client.mjs";
 
 const CONNECTION_URL_PATTERN = /^https?:\/\//;
 
@@ -11,7 +11,7 @@ const connectionSettings = (env, tokenName, failure) => {
   const token = env[tokenName];
   const projectRoot = env[ENV.AIDLC_FLEET_PROJECT_ROOT];
   if (!url || !CONNECTION_URL_PATTERN.test(url) || !workspace || !token || !projectRoot?.startsWith("/")) throw new Error(failure);
-  return { url, workspace, token, projectRoot };
+  return { url, workspace, token, projectRoot, timeoutMs: resolveMcpTimeoutMs(env) };
 };
 
 const integrationSettings = (env) => ({
@@ -48,6 +48,7 @@ export const callRemoteTool = (config, name, args = {}, fetchImpl = fetch) => ca
   token: config.token,
   name,
   args,
+  timeoutMs: config.timeoutMs,
   fetchImpl,
   profile: REMOTE_PROFILE
 });

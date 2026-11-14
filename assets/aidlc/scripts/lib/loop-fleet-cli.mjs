@@ -18,6 +18,7 @@ import {
 import { createLeadGitHandoff, createIsolatedWorkerGitHandoff } from "./loop-git.mjs";
 import { workerDockerInvocation, workerCredentialKeys } from "./loop-worker-docker.mjs";
 import { openWorkerLog } from "./loop-worker-log.mjs";
+import { secretValues } from "./loop-redact.mjs";
 import { sleep } from "./util.mjs";
 import { pendingFeedback } from "./loop-shared.mjs";
 import { defaultWorkerImageTag, ensureWorkerImage, validWorkerImageTag } from "./loop-worker-image.mjs";
@@ -223,6 +224,36 @@ function createWorkerPreflight({ env, docker, image, uid, gid }) {
   };
 }
 
+/**
+ * Opens the worker log of one job. Credential values (the service token and the provider credentials the worker
+ * forwards to its container) are redacted from everything teed into it. Best-effort: a failure is reported once as a
+ * diagnostic event and yields null.
+ */
+export function openFleetWorkerLog({ root, workerId, job, env, emit }) {
+  const diagnostic = (error) => emit({
+    type: LOOP_EVENT.DIAGNOSTIC,
+    taskId: job.taskId,
+    itemId: job.itemId,
+    message: `Worker log unavailable for assignment ${job.assignmentId}: ${error instanceof Error ? error.message : String(error)}`
+  });
+  try {
+    return openWorkerLog({
+      root,
+      taskId: job.taskId,
+      assignmentId: job.assignmentId,
+      itemId: job.itemId,
+      workerId,
+      agent: job.agent,
+      mode: LOOP_MODE.FLEET,
+      onError: diagnostic,
+      secrets: secretValues([ENV.AIDLC_FLEET_TOKEN, ...workerCredentialKeys(job.agent, env)], env)
+    });
+  } catch (error) {
+    diagnostic(error);
+    return null;
+  }
+}
+
 /** Wraps the isolated git handoff so each job gets a session (private HOME, worker log) removed when it finishes. */
 function createWorkerHandoff({ config, deps, image, sessions }) {
   const { workerId, root } = config;
@@ -241,22 +272,7 @@ function createWorkerHandoff({ config, deps, image, sessions }) {
   // Same container record and raw output tee as the local loop, written under
   // this worker checkout's .agents/data/tasks/<task>/runtime/workers (the
   // index entry carries this host's name). Best-effort: reported once, never fatal.
-  const openLog = (job) => {
-    const diagnostic = (error) => deps.emit({
-      type: LOOP_EVENT.DIAGNOSTIC,
-      taskId: job.taskId,
-      itemId: job.itemId,
-      message: `Worker log unavailable for assignment ${job.assignmentId}: ${error instanceof Error ? error.message : String(error)}`
-    });
-    try {
-      return openWorkerLog({
-        root, taskId: job.taskId, assignmentId: job.assignmentId, itemId: job.itemId, workerId, agent: job.agent, mode: LOOP_MODE.FLEET, onError: diagnostic
-      });
-    } catch (error) {
-      diagnostic(error);
-      return null;
-    }
-  };
+  const openLog = (job) => openFleetWorkerLog({ root, workerId, job, env: deps.env, emit: deps.emit });
   const handoff = {
     ...baseHandoff,
     async prepare(job) {
@@ -327,7 +343,7 @@ function createIsolatedDriver({ env, docker, image, uid, gid, sessions }) {
 }
 
 /** The agent prompt for one worker assignment. */
-function workerPacket(config, { job, snapshot }) {
+export function workerPacket(config, { job, snapshot }) {
   return [
     `AI-DLC worker assignment ${job.assignmentId}, attempt ${job.attempt}.`,
     `Task: ${snapshot.task.title} (${job.taskId}). Item: ${job.itemId}.`,
@@ -389,7 +405,13 @@ const ROLE_RUNNERS = Object.freeze({
 export async function runFleetCli(argv, { callTool, env = process.env, out = console.log, onEvent, signal, cancelSignal, untilStop = false, coordinator: coordinatorOverride } = {}) {
   const config = fleetConfigFromEnv(env, argv);
   const repository = createFleetRemoteRepository({
-    callTool, url: config.url, token: config.token, workspace: config.workspace, root: config.root, workerId: config.workerId
+    callTool,
+    url: config.url,
+    token: config.token,
+    workspace: config.workspace,
+    root: config.root,
+    workerId: config.workerId,
+    revisionRetries: config.revisionRetries
   });
   const emit = typeof onEvent === "function" ? (event) => onEvent(event) : (event) => out(JSON.stringify(event));
   const stopRequested = () => Boolean(signal?.aborted || cancelSignal?.aborted);
