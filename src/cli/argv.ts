@@ -2,16 +2,16 @@
  * Pure argv layer: usage text, value/flag parsing, and per-command option
  * allowlists. No prompting, no side effects.
  */
-import { LOOP_PROVIDERS } from "../model.js";
+import { DATABASE_BACKENDS, DEFAULT_UI_PORT, LOOP_MODES, LOOP_PROVIDERS } from "../model.js";
 
 export const usage = `Usage:
-  npx @felixdotgo/aidlc-kit init [path] [--agent <name[,name]> | --all] [--loop-mode off|local|fleet] [--loop-lead ${LOOP_PROVIDERS.join("|")}] [--loop-workers <id=provider,...>] [--yes] [--dry-run] [--force] [--verbose]
-  npx @felixdotgo/aidlc-kit upgrade [path] [--loop-mode off|local|fleet] [--loop-lead ${LOOP_PROVIDERS.join("|")}] [--loop-workers <id=provider,...>] [--dry-run] [--verbose]
+  npx @felixdotgo/aidlc-kit init [path] [--agent <name[,name]> | --all] [--loop-mode ${LOOP_MODES.join("|")}] [--loop-lead ${LOOP_PROVIDERS.join("|")}] [--loop-workers <id=provider,...>] [--yes] [--dry-run] [--force] [--verbose]
+  npx @felixdotgo/aidlc-kit upgrade [path] [--loop-mode ${LOOP_MODES.join("|")}] [--loop-lead ${LOOP_PROVIDERS.join("|")}] [--loop-workers <id=provider,...>] [--dry-run] [--verbose]
   npx @felixdotgo/aidlc-kit uninstall [path] [--yes] [--dry-run] [--verbose]
   npx @felixdotgo/aidlc-kit status [path] [--json]
   npx @felixdotgo/aidlc-kit doctor [path] [--strict] [--json]
   npx @felixdotgo/aidlc-kit profile validate [path]
-  npx @felixdotgo/aidlc-kit loop up [--root PATH] [--loop-env PATH] [--port 4173] [--host 127.0.0.1] [--open] [--no-ui]
+  npx @felixdotgo/aidlc-kit loop up [--root PATH] [--loop-env PATH] [--port ${DEFAULT_UI_PORT}] [--host 127.0.0.1] [--open] [--no-ui]
   npx @felixdotgo/aidlc-kit loop down|stop [--root PATH] [--now]
   npx @felixdotgo/aidlc-kit loop env [--root PATH] [--loop-env PATH] [--json]
   npx @felixdotgo/aidlc-kit loop status [--root PATH] [--json]          (daemon, dashboard, environment)
@@ -19,8 +19,8 @@ export const usage = `Usage:
   npx @felixdotgo/aidlc-kit loop worker-image [--provider ${LOOP_PROVIDERS.join("|")}] [--tag TAG] [--root PATH]
   npx @felixdotgo/aidlc-kit loop leases [--task-id ID] [--root PATH] [--json] [--clear-stale]
   npx @felixdotgo/aidlc-kit loop migrate-data [--root PATH] [--json] [--dry-run]   (move pre-runtime per-task loop files under .agents/data/tasks/<id>/runtime/)
-  npx @felixdotgo/aidlc-kit ui [path] [--port 4173] [--host 127.0.0.1] [--open] [--reviewer-token-file PATH]
-  npx @felixdotgo/aidlc-kit mcp setup [path] [--dry-run] [--yes] [--storage sqlite|postgres] [--deployment docker|remote] [--bind localhost|network] [--workspace <id>] [--poll-ms <n>] [--token-env <name>] [--providers <p,...>] [--enable]
+  npx @felixdotgo/aidlc-kit ui [path] [--port ${DEFAULT_UI_PORT}] [--host 127.0.0.1] [--open] [--reviewer-token-file PATH]
+  npx @felixdotgo/aidlc-kit mcp setup [path] [--dry-run] [--yes] [--storage ${DATABASE_BACKENDS.join("|")}] [--deployment docker|remote] [--bind localhost|network] [--workspace <id>] [--poll-ms <n>] [--token-env <name>] [--providers <p,...>] [--enable]
   npx @felixdotgo/aidlc-kit version
   Global options: --help, --version, -v`;
 

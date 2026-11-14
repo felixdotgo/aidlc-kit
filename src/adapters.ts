@@ -6,6 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { legacyManagedMarker, managedEndMarker, managedStartMarker } from "./managed-content.js";
+import { FILE_STRATEGY, PROVIDER } from "./model.js";
 import type { Adapter, AgentId, FileSpec } from "./model.js";
 
 const hasManagedBlock = (root: string, path: string, owner: string): boolean => {
@@ -38,7 +39,7 @@ const instruction = (agent: string, adapter: AgentId) => [
   "If `task create` reports another actionable task, stop and surface it. Pass the returned `--switch-from <task-id>` acknowledgement only when the user explicitly chooses to switch; the prior task keeps its state and remains the resume target — never pause, close, or forget it silently.",
   "For an existing task or an explicit `resume <task-id>` request, run `state.mjs task next <task-id>` and use the matching phase packet. Keep advancing within this conversation until a human gate, structured blocker, terminal action, or completion.",
   "Before native worker dispatch and after reopening a conversation, run `assignment.mjs reconcile <task-id>` and inspect uncertain/reported claims against canonical task state and worker output. Claim each independent item with `assignment.mjs claim <task-id> <item-id> --worker <id> --paths <owned-paths>`; pass the assignment ID and exclusive paths to the worker. Release or reconcile claims after integrating. Never redispatch an uncertain claim without inspection. These records are operational only; task status and `nextAction` remain canonical.",
-  ...(adapter === "codex" ? ["Codex execpolicy prefix rules match one command invocation. Run every `node .agents/aidlc/scripts/...` lifecycle command in a separate exec call; never join lifecycle commands with shell operators such as `&`, `&&`, `;`, or `|`."] : []),
+  ...(adapter === PROVIDER.CODEX ? ["Codex execpolicy prefix rules match one command invocation. Run every `node .agents/aidlc/scripts/...` lifecycle command in a separate exec call; never join lifecycle commands with shell operators such as `&`, `&&`, `;`, or `|`."] : []),
   "",
   "Before a human gate: run `gate-check.mjs`; set `task status <task-id> --status blocked_on_user`; render the task artifact when the phase requires it; then run `gate-view.mjs <task-id>` and relay its output verbatim.",
   "",
@@ -82,33 +83,33 @@ const codexExecPolicy = [
 
 export const adapters: readonly Adapter[] = [
   {
-    id: "claude",
+    id: PROVIDER.CLAUDE,
     displayName: "Claude Code",
     detect: (root) => existsSync(join(root, "CLAUDE.md")) || existsSync(join(root, ".claude")),
     files: () => [
-      { ...adapterFile("claude", "CLAUDE.md", instruction("Claude Code", "claude")), strategy: "managed-block" },
-      { path: ".claude/settings.local.json", owner: "claude", content: claudeLocalSettings },
+      { ...adapterFile(PROVIDER.CLAUDE, "CLAUDE.md", instruction("Claude Code", PROVIDER.CLAUDE)), strategy: FILE_STRATEGY.MANAGED_BLOCK },
+      { path: ".claude/settings.local.json", owner: PROVIDER.CLAUDE, content: claudeLocalSettings },
       ...(["clarify:Confirm requirements", "plan:Approve plan", "build:Review implementation", "wrap:none", "index:none"] as const).map((entry) => {
         const [phase, gate] = entry.split(":") as [string, string];
-        return adapterFile("claude", `.claude/skills/aidlc-${phase}/SKILL.md`, claudeSkill(phase, gate));
+        return adapterFile(PROVIDER.CLAUDE, `.claude/skills/aidlc-${phase}/SKILL.md`, claudeSkill(phase, gate));
       })
     ]
   },
   {
-    id: "codex",
+    id: PROVIDER.CODEX,
     displayName: "Codex",
-    detect: (root) => existsSync(join(root, ".codex")) || hasManagedBlock(root, "AGENTS.md", "codex"),
+    detect: (root) => existsSync(join(root, ".codex")) || hasManagedBlock(root, "AGENTS.md", PROVIDER.CODEX),
     files: () => [
-      { ...adapterFile("codex", "AGENTS.md", instruction("Codex", "codex")), strategy: "managed-block" },
-      { path: ".codex/config.toml", owner: "codex", content: "approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n" },
-      { path: ".codex/rules/aidlc.rules", owner: "codex", content: codexExecPolicy }
+      { ...adapterFile(PROVIDER.CODEX, "AGENTS.md", instruction("Codex", PROVIDER.CODEX)), strategy: FILE_STRATEGY.MANAGED_BLOCK },
+      { path: ".codex/config.toml", owner: PROVIDER.CODEX, content: "approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n" },
+      { path: ".codex/rules/aidlc.rules", owner: PROVIDER.CODEX, content: codexExecPolicy }
     ]
   },
   {
-    id: "opencode",
+    id: PROVIDER.OPENCODE,
     displayName: "OpenCode",
-    detect: (root) => existsSync(join(root, ".opencode")) || hasManagedBlock(root, "AGENTS.md", "opencode"),
-    files: () => [{ ...adapterFile("opencode", "AGENTS.md", instruction("OpenCode", "opencode")), strategy: "managed-block" }]
+    detect: (root) => existsSync(join(root, ".opencode")) || hasManagedBlock(root, "AGENTS.md", PROVIDER.OPENCODE),
+    files: () => [{ ...adapterFile(PROVIDER.OPENCODE, "AGENTS.md", instruction("OpenCode", PROVIDER.OPENCODE)), strategy: FILE_STRATEGY.MANAGED_BLOCK }]
   }
 ];
 

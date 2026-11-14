@@ -6,6 +6,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { FILE_STRATEGIES, FILE_STRATEGY, MANAGED_BY, MANIFEST_SOURCE, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { FileSpec, LoopConfig, ManifestInventoryItem, PlannedWrite, WorkflowManifest } from "./model.js";
 import { legacyManagedMarker, managedBlock, mergeManagedBlock } from "./managed-content.js";
 import { validateLoopConfig } from "./profiles.js";
@@ -32,8 +33,8 @@ export const readManifest = (root: string): WorkflowManifest | undefined => {
   if (read.status !== "parsed") return undefined;
   try {
     const value = read.value as Partial<WorkflowManifest>;
-    const validFiles = value.files && typeof value.files === "object" && !Array.isArray(value.files) && Object.values(value.files).every((item) => item && typeof item.hash === "string" && typeof item.owner === "string" && ["replace", "managed-block"].includes(item.strategy));
-    return value.schemaVersion === 2 && typeof value.packageVersion === "string" && value.workflow === "AI-DLC" && value.source === "local-package-assets" && value.remoteUpdates === false && (value.managedBy === "aidlc-kit" || value.managedBy === "aidlc-workflow") && Array.isArray(value.adapters) && validFiles ? value as WorkflowManifest : undefined;
+    const validFiles = value.files && typeof value.files === "object" && !Array.isArray(value.files) && Object.values(value.files).every((item) => item && typeof item.hash === "string" && typeof item.owner === "string" && FILE_STRATEGIES.includes(item.strategy));
+    return value.schemaVersion === 2 && typeof value.packageVersion === "string" && value.workflow === "AI-DLC" && value.source === MANIFEST_SOURCE.LOCAL_PACKAGE_ASSETS && value.remoteUpdates === false && (value.managedBy === MANAGED_BY.AIDLC_KIT || value.managedBy === MANAGED_BY.AIDLC_WORKFLOW) && Array.isArray(value.adapters) && validFiles ? value as WorkflowManifest : undefined;
   } catch {
     return undefined;
   } /* intentional: a malformed manifest is treated as "not installed" */
@@ -43,14 +44,14 @@ export const readManifest = (root: string): WorkflowManifest | undefined => {
 export const hasOwnedManifest = (root: string): boolean => {
   const read = readManifestFile(root);
   if (read.status !== "parsed") return false;
-  try { return read.value.managedBy === "aidlc-kit" || read.value.managedBy === "aidlc-workflow"; } catch { return false; } /* intentional: a malformed/missing manifest is not owned */
+  try { return read.value.managedBy === MANAGED_BY.AIDLC_KIT || read.value.managedBy === MANAGED_BY.AIDLC_WORKFLOW; } catch { return false; } /* intentional: a malformed/missing manifest is not owned */
 };
 
 /** Whether the on-disk manifest is a legacy aidlc-workflow v0.x install (schema 0 or 1). */
 export const legacyManifest = (root: string): boolean => {
   const read = readManifestFile(root);
   if (read.status !== "parsed") return false;
-  try { return read.value.managedBy === "aidlc-workflow" && (read.value.schemaVersion === 0 || read.value.schemaVersion === 1); } catch { return false; } /* intentional: a malformed/missing manifest is not a legacy v0.x install */
+  try { return read.value.managedBy === MANAGED_BY.AIDLC_WORKFLOW && (read.value.schemaVersion === 0 || read.value.schemaVersion === 1); } catch { return false; } /* intentional: a malformed/missing manifest is not a legacy v0.x install */
 };
 
 /* --- Inventory keys and hash proofs --------------------------------------------- */
@@ -67,7 +68,7 @@ export const installedHashFor = (files: Record<string, ManifestInventoryItem> | 
   const keyed = files[`${spec.path}#${spec.owner}`];
   if (keyed) return keyed.hash;
   const legacy = files[spec.path];
-  return legacy && (spec.strategy !== "managed-block" || legacy.owner === spec.owner) ? legacy.hash : undefined;
+  return legacy && (spec.strategy !== FILE_STRATEGY.MANAGED_BLOCK || legacy.owner === spec.owner) ? legacy.hash : undefined;
 };
 
 /** Hash of the managed slice of a file: the owned block for managed-block strategies, the whole file otherwise. */
@@ -80,8 +81,8 @@ export const managedContentHash = (spec: Pick<FileSpec, "owner" | "strategy">, c
 
 /** Plans one project/state-owned file: preserved verbatim when present, seeded from the package when absent. */
 export const preserveOwnedFile = (target: string, spec: FileSpec): PlannedWrite => existsSync(target)
-  ? { ...spec, content: readFileSync(target, "utf8"), action: "preserve", reason: `${spec.ownershipClass}-owned file` }
-  : { ...spec, action: "create", reason: `new ${spec.ownershipClass}-owned file` };
+  ? { ...spec, content: readFileSync(target, "utf8"), action: PLAN_ACTION.PRESERVE, reason: `${spec.ownershipClass}-owned file` }
+  : { ...spec, action: PLAN_ACTION.CREATE, reason: `new ${spec.ownershipClass}-owned file` };
 
 /* --- Per-flow policies --------------------------------------------------------------- */
 
@@ -136,31 +137,31 @@ export type PlanPolicy = InitPlanPolicy | UpgradePlanPolicy;
  */
 const planManagedFile = (root: string, spec: FileSpec, policy: PlanPolicy): PlannedWrite => {
   const target = policy.resolvePath(root, spec.path);
-  if (policy.flow === "init" && (spec.ownershipClass === "project" || spec.ownershipClass === "state")) return preserveOwnedFile(target, spec);
-  if (policy.flow === "init" && spec.strategy === "managed-block") {
+  if (policy.flow === "init" && (spec.ownershipClass === OWNERSHIP_CLASS.PROJECT || spec.ownershipClass === OWNERSHIP_CLASS.STATE)) return preserveOwnedFile(target, spec);
+  if (policy.flow === "init" && spec.strategy === FILE_STRATEGY.MANAGED_BLOCK) {
     const current = existsSync(target) ? readFileSync(target, "utf8") : "";
     const next = mergeManagedBlock(spec, current);
-    return { ...spec, content: next, action: existsSync(target) ? (next === current ? "skip" : "update") : "create", reason: existsSync(target) ? "managed prompt block" : "new managed prompt" };
+    return { ...spec, content: next, action: existsSync(target) ? (next === current ? PLAN_ACTION.SKIP : PLAN_ACTION.UPDATE) : PLAN_ACTION.CREATE, reason: existsSync(target) ? "managed prompt block" : "new managed prompt" };
   }
-  if (!existsSync(target)) return { ...spec, action: "create", reason: "new managed file" };
+  if (!existsSync(target)) return { ...spec, action: PLAN_ACTION.CREATE, reason: "new managed file" };
   const current = readFileSync(target, "utf8");
   if (policy.flow === "init") {
-    if (current === spec.content) return { ...spec, action: "skip", reason: "already current" };
-    if (spec.path === ".agents/aidlc/manifest.json" && policy.installed) return { ...spec, action: "update", reason: "refresh manifest inventory" };
+    if (current === spec.content) return { ...spec, action: PLAN_ACTION.SKIP, reason: "already current" };
+    if (spec.path === ".agents/aidlc/manifest.json" && policy.installed) return { ...spec, action: PLAN_ACTION.UPDATE, reason: "refresh manifest inventory" };
     const installedHash = installedHashFor(policy.installed?.files, spec);
-    if (installedHash && contentHash(current) === installedHash) return { ...spec, action: "update", reason: "unchanged managed file" };
-    if (policy.force) return { ...spec, action: "update", reason: "--force permits replacement of an unmanaged file" };
-    return { ...spec, action: "conflict", reason: "managed ownership cannot be proven; use upgrade or review --force" };
+    if (installedHash && contentHash(current) === installedHash) return { ...spec, action: PLAN_ACTION.UPDATE, reason: "unchanged managed file" };
+    if (policy.force) return { ...spec, action: PLAN_ACTION.UPDATE, reason: "--force permits replacement of an unmanaged file" };
+    return { ...spec, action: PLAN_ACTION.CONFLICT, reason: "managed ownership cannot be proven; use upgrade or review --force" };
   }
-  const next = spec.strategy === "managed-block" ? mergeManagedBlock(spec, current) : spec.content;
+  const next = spec.strategy === FILE_STRATEGY.MANAGED_BLOCK ? mergeManagedBlock(spec, current) : spec.content;
   const currentHash = managedContentHash(spec, current);
-  const nextHash = contentHash(spec.strategy === "managed-block" ? spec.content.trimEnd() : spec.content);
-  if (currentHash === nextHash) return { ...spec, content: next, action: next === current ? "skip" : "update", reason: "managed content already current" };
+  const nextHash = contentHash(spec.strategy === FILE_STRATEGY.MANAGED_BLOCK ? spec.content.trimEnd() : spec.content);
+  if (currentHash === nextHash) return { ...spec, content: next, action: next === current ? PLAN_ACTION.SKIP : PLAN_ACTION.UPDATE, reason: "managed content already current" };
   const installedHash = installedHashFor(policy.installed?.files, spec);
-  if (installedHash && currentHash === installedHash) return { ...spec, content: next, action: "update", reason: "unchanged managed file" };
-  if (policy.legacy && policy.legacyBaseline?.(spec, currentHash)) return { ...spec, content: next, action: "update", reason: "recognized v0.2.1 baseline" };
-  if (spec.strategy === "managed-block" && current.includes(legacyManagedMarker(spec.owner))) return { ...spec, content: next, action: "conflict", reason: "managed prompt block was modified" };
-  return { ...spec, content: next, action: "conflict", reason: policy.legacy ? "legacy core differs from known baseline" : "managed file differs from installed hash" };
+  if (installedHash && currentHash === installedHash) return { ...spec, content: next, action: PLAN_ACTION.UPDATE, reason: "unchanged managed file" };
+  if (policy.legacy && policy.legacyBaseline?.(spec, currentHash)) return { ...spec, content: next, action: PLAN_ACTION.UPDATE, reason: "recognized v0.2.1 baseline" };
+  if (spec.strategy === FILE_STRATEGY.MANAGED_BLOCK && current.includes(legacyManagedMarker(spec.owner))) return { ...spec, content: next, action: PLAN_ACTION.CONFLICT, reason: "managed prompt block was modified" };
+  return { ...spec, content: next, action: PLAN_ACTION.CONFLICT, reason: policy.legacy ? "legacy core differs from known baseline" : "managed file differs from installed hash" };
 };
 
 /**
@@ -171,20 +172,20 @@ const planManagedFile = (root: string, spec: FileSpec, policy: PlanPolicy): Plan
  * saying "new managed prompt" for a file that did not exist yet.
  */
 const mergeSharedBlockOwner = (root: string, previous: PlannedWrite, spec: FileSpec, policy: PlanPolicy): void => {
-  if (!["create", "update", "skip"].includes(previous.action)) return;
+  if (!([PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.SKIP] as PlannedWrite["action"][]).includes(previous.action)) return;
   const target = policy.resolvePath(root, spec.path);
   const current = existsSync(target) ? readFileSync(target, "utf8") : "";
   if (policy.flow === "upgrade") {
     const installedBlockHash = installedHashFor(policy.installed?.files, spec);
     const currentBlockHash = managedContentHash(spec, current);
     if (installedBlockHash !== undefined && currentBlockHash !== undefined && installedBlockHash !== currentBlockHash) {
-      previous.action = "conflict";
+      previous.action = PLAN_ACTION.CONFLICT;
       previous.reason = "managed prompt block was modified";
       return;
     }
   }
   previous.content = mergeManagedBlock(spec, previous.content);
-  previous.action = existsSync(target) ? (previous.content === current ? "skip" : "update") : "create";
+  previous.action = existsSync(target) ? (previous.content === current ? PLAN_ACTION.SKIP : PLAN_ACTION.UPDATE) : PLAN_ACTION.CREATE;
   previous.reason = policy.flow === "init" && !existsSync(target) ? "new managed prompt" : "managed prompt block";
 };
 
@@ -199,13 +200,13 @@ export const planManagedWrites = (root: string, files: FileSpec[], policy: PlanP
   const plan: PlannedWrite[] = [];
   const firstBlocks = new Map<string, PlannedWrite>();
   for (const spec of files) {
-    const previous = spec.strategy === "managed-block"
-      ? policy.flow === "init" ? plan.find((item) => item.path === spec.path && ["create", "update", "skip"].includes(item.action)) : firstBlocks.get(spec.path)
+    const previous = spec.strategy === FILE_STRATEGY.MANAGED_BLOCK
+      ? policy.flow === "init" ? plan.find((item) => item.path === spec.path && ([PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.SKIP] as PlannedWrite["action"][]).includes(item.action)) : firstBlocks.get(spec.path)
       : undefined;
     if (!previous) {
       const write = planManagedFile(root, spec, policy);
       plan.push(write);
-      if (policy.flow === "upgrade" && spec.strategy === "managed-block") firstBlocks.set(spec.path, write);
+      if (policy.flow === "upgrade" && spec.strategy === FILE_STRATEGY.MANAGED_BLOCK) firstBlocks.set(spec.path, write);
     } else mergeSharedBlockOwner(root, previous, spec, policy);
   }
   return plan;
@@ -216,7 +217,7 @@ export const planLoopSelection = (plan: PlannedWrite[], selection?: LoopConfig):
   if (selection === undefined) return;
   const loop = validateLoopConfig(selection);
   const config = plan.find((item) => item.path === ".agents/config.json");
-  if (!config || !["create", "preserve", "skip", "migrate"].includes(config.action)) throw new Error("Cannot change loop configuration while the project config has another planned change");
+  if (!config || !([PLAN_ACTION.CREATE, PLAN_ACTION.PRESERVE, PLAN_ACTION.SKIP, PLAN_ACTION.MIGRATE] as PlannedWrite["action"][]).includes(config.action)) throw new Error("Cannot change loop configuration while the project config has another planned change");
   const parsed: unknown = JSON.parse(config.content);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid project config");
   const current = parsed as Record<string, unknown>;
@@ -224,6 +225,6 @@ export const planLoopSelection = (plan: PlannedWrite[], selection?: LoopConfig):
   const previousAction = config.action;
   current.loop = loop;
   config.content = `${JSON.stringify(current, null, 2)}\n`;
-  config.action = previousAction === "create" || previousAction === "migrate" ? previousAction : "update";
+  config.action = previousAction === PLAN_ACTION.CREATE || previousAction === PLAN_ACTION.MIGRATE ? previousAction : PLAN_ACTION.UPDATE;
   config.reason = "explicit loop mode selection";
 };

@@ -1,11 +1,15 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CORE_OWNER, FILE_STRATEGY, MANAGED_BY, MANIFEST_SOURCE, OWNERSHIP_CLASS } from "./model.js";
 import type { AgentId, FileSpec, WorkflowManifest } from "./model.js";
 import { defaultConfig } from "./profiles.js";
 import { createLessonIndex, digest, emptyMemoryRegistry, emptyState, lessonStateDigest } from "./state.js";
 
-const owner = "aidlc-core";
+const owner = CORE_OWNER.AIDLC_CORE;
+/** Owner ids of project-owned, lifecycle-state, and memory files; no shared constants exist for them yet. */
+const FILE_OWNER = Object.freeze({ PROJECT: "aidlc-project", STATE: "aidlc-state", MEMORY: "aidlc-memory" });
+
 const assetRoot = fileURLToPath(new URL("../assets/.agents", import.meta.url));
 const packageJson = JSON.parse(readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")) as { version: string };
 
@@ -15,7 +19,7 @@ export const contentHash = (content: string | Uint8Array): string => digest(cont
 const collect = (directory: string, target: string): FileSpec[] => readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
   const source = join(directory, entry.name);
   const destination = `${target}/${entry.name}`;
-  return entry.isDirectory() ? collect(source, destination) : [{ path: destination, content: readFileSync(source, "utf8"), owner, ownershipClass: "managed" }];
+  return entry.isDirectory() ? collect(source, destination) : [{ path: destination, content: readFileSync(source, "utf8"), owner, ownershipClass: OWNERSHIP_CLASS.MANAGED }];
 });
 
 export const coreWorkflowFiles = (): FileSpec[] => [
@@ -64,35 +68,35 @@ export const LOOP_ENV_TEMPLATE = `# AI-DLC loop environment, read by \`loop.sh u
 export const isExecutableAsset = (path: string): boolean => path.endsWith(".sh");
 
 export const initialProjectFiles = (): FileSpec[] => [
-  { path: ".agents/config.json", owner: "aidlc-project", ownershipClass: "project", content: `${JSON.stringify(defaultConfig(), null, 2)}\n` },
-  { path: ".agents/data/state/aidlc-state.json", owner: "aidlc-state", ownershipClass: "state", content: `${JSON.stringify(emptyState(), null, 2)}\n` },
-  { path: ".agents/data/lessons/index.json", owner: "aidlc-state", ownershipClass: "state", content: `${JSON.stringify(createLessonIndex([], lessonStateDigest(emptyState())), null, 2)}\n` },
-  { path: ".agents/data/memory/agentic-memory.json", owner: "aidlc-memory", ownershipClass: "project", content: `${JSON.stringify(emptyMemoryRegistry(), null, 2)}\n` },
-  { path: ".agents/loop.env", owner: "aidlc-project", ownershipClass: "project", content: LOOP_ENV_TEMPLATE },
-  { path: ".agents/.gitignore", owner: "aidlc-project", ownershipClass: "project", content: "# Local loop credentials (aidlc-kit)\nloop.env\n# Loop daemon/process state and per-task runtime data (aidlc-kit)\ndata/loop/\ndata/tasks/*/runtime/\n# Canonical SQLite state database (aidlc-kit); aidlc-state.json stays a committed checkpoint\ndata/state/*.db*\n" }
+  { path: ".agents/config.json", owner: FILE_OWNER.PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: `${JSON.stringify(defaultConfig(), null, 2)}\n` },
+  { path: ".agents/data/state/aidlc-state.json", owner: FILE_OWNER.STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: `${JSON.stringify(emptyState(), null, 2)}\n` },
+  { path: ".agents/data/lessons/index.json", owner: FILE_OWNER.STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: `${JSON.stringify(createLessonIndex([], lessonStateDigest(emptyState())), null, 2)}\n` },
+  { path: ".agents/data/memory/agentic-memory.json", owner: FILE_OWNER.MEMORY, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: `${JSON.stringify(emptyMemoryRegistry(), null, 2)}\n` },
+  { path: ".agents/loop.env", owner: FILE_OWNER.PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: LOOP_ENV_TEMPLATE },
+  { path: ".agents/.gitignore", owner: FILE_OWNER.PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "# Local loop credentials (aidlc-kit)\nloop.env\n# Loop daemon/process state and per-task runtime data (aidlc-kit)\ndata/loop/\ndata/tasks/*/runtime/\n# Canonical SQLite state database (aidlc-kit); aidlc-state.json stays a committed checkpoint\ndata/state/*.db*\n" }
 ];
 
-export const manifestKey = (spec: Pick<FileSpec, "path" | "owner" | "strategy">): string => spec.strategy === "managed-block" ? `${spec.path}#${spec.owner}` : spec.path;
+export const manifestKey = (spec: Pick<FileSpec, "path" | "owner" | "strategy">): string => spec.strategy === FILE_STRATEGY.MANAGED_BLOCK ? `${spec.path}#${spec.owner}` : spec.path;
 
 export const manifestFor = (files: FileSpec[], adapters: AgentId[]): WorkflowManifest => ({
   schemaVersion: 2,
   packageVersion: packageJson.version,
   workflow: "AI-DLC",
-  source: "local-package-assets",
+  source: MANIFEST_SOURCE.LOCAL_PACKAGE_ASSETS,
   remoteUpdates: false,
-  managedBy: "aidlc-kit",
+  managedBy: MANAGED_BY.AIDLC_KIT,
   adapters,
-  files: Object.fromEntries(files.filter((file) => file.ownershipClass === "managed" || !file.ownershipClass).map((file) => [manifestKey(file), {
-    hash: contentHash(file.strategy === "managed-block" ? file.content.trimEnd() : file.content),
+  files: Object.fromEntries(files.filter((file) => file.ownershipClass === OWNERSHIP_CLASS.MANAGED || !file.ownershipClass).map((file) => [manifestKey(file), {
+    hash: contentHash(file.strategy === FILE_STRATEGY.MANAGED_BLOCK ? file.content.trimEnd() : file.content),
     owner: file.owner,
-    strategy: file.strategy ?? "replace"
+    strategy: file.strategy ?? FILE_STRATEGY.REPLACE
   }]))
 });
 
 export const manifestSpec = (files: FileSpec[], adapters: AgentId[]): FileSpec => ({
   path: ".agents/aidlc/manifest.json",
   owner,
-  ownershipClass: "managed",
+  ownershipClass: OWNERSHIP_CLASS.MANAGED,
   content: `${JSON.stringify(manifestFor(files, adapters), null, 2)}\n`
 });
 

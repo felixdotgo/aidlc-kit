@@ -7,18 +7,21 @@
 import * as canonicalModule from "../../assets/aidlc/scripts/lib/store.mjs";
 // allowJs infers types from the JS source; this facade owns the typing, so treat the module as untyped.
 const canonical: any = canonicalModule;
+import type { NEXT_ACTION, PHASE, TASK_STATUS } from "../model.js";
 import type { AgenticMemoryEntry, AgenticMemoryRegistry, ArchivedTaskSummary, Diagnostic, Evidence, Gate, HandoffKind, LessonIndex, LessonIndexEntry, LessonRecord, Phase, TaskState, WorkflowState } from "../model.js";
+
+type ValueOf<T> = T[keyof T];
 
 export interface StateLockOptions { timeoutMs?: number; retryMs?: number; staleMs?: number; }
 export interface TaskSummary { id: string; title: string; phase: Phase; gate: Gate; status: TaskState["status"]; risk: TaskState["risk"]; areas: string[]; updatedAt: string; source: "active" | "archive" }
 export interface RepairBounds { verifyFailures: Record<string, number>; reviewFailures: number; exhaustedAreas: string[]; verifyExhausted: boolean; reviewExhausted: boolean; }
 export type NextActionActions = Array<{ id: "reopen_g1" | "create_successor" | "supersede" | "close" | "record_handoff" | "resume"; command: string }>;
 export interface NextAction {
-  classification: "await_user" | "run_phase" | "blocked" | "terminal" | "complete";
+  classification: ValueOf<typeof NEXT_ACTION>;
   phase: Phase;
   gate: Gate;
   command?: string;
-  outcome?: "closed" | "superseded";
+  outcome?: typeof TASK_STATUS.CLOSED | typeof TASK_STATUS.SUPERSEDED;
   successorTaskId?: string;
   itemId?: string;
   remainingItems?: number;
@@ -66,7 +69,7 @@ export const transitionTask = (state: WorkflowState, id: string, target: Phase):
 export const handoffTask = (state: WorkflowState, id: string, kind: HandoffKind, reason: string, source: string, recordedAt?: string): TaskState => canonical.handoffTask(state, id, kind, reason, source, recordedAt);
 export const closeTask = (state: WorkflowState, id: string, reason: string, source: string, recordedAt?: string): TaskState => canonical.closeTask(state, id, reason, source, recordedAt);
 export const supersedeTask = (state: WorkflowState, id: string, successorId: string, reason: string, source: string, recordedAt?: string): TaskState => canonical.supersedeTask(state, id, successorId, reason, source, recordedAt);
-export const reopenTask = (state: WorkflowState, id: string, target: "plan", reason: string, source: string, recordedAt?: string): TaskState => canonical.reopenTask(state, id, target, reason, source, recordedAt);
+export const reopenTask = (state: WorkflowState, id: string, target: typeof PHASE.PLAN, reason: string, source: string, recordedAt?: string): TaskState => canonical.reopenTask(state, id, target, reason, source, recordedAt);
 
 /* Items and next action */
 export const readyTaskItems = (task: TaskState): { ready: string[]; blocked: Array<{ id: string; waitingOn: string[] }> } => canonical.readyTaskItems(task);
@@ -93,7 +96,7 @@ export const emptyMemoryRegistry = (): AgenticMemoryRegistry => canonical.emptyM
 export const validateMemoryRegistry = (value: unknown): AgenticMemoryRegistry => canonical.validateMemoryRegistry(value);
 export const loadMemoryRegistry = (root: string): AgenticMemoryRegistry => canonical.loadMemoryRegistry(root);
 export const saveMemoryRegistry = (root: string, registry: AgenticMemoryRegistry): void => canonical.saveMemoryRegistry(root, registry);
-export const selectAgenticMemory = (registry: AgenticMemoryRegistry, areas: string[], phase: Exclude<Phase, "done"> | "*", maxChars: number): AgenticMemoryEntry[] => canonical.selectAgenticMemory(registry, areas, phase, maxChars);
+export const selectAgenticMemory = (registry: AgenticMemoryRegistry, areas: string[], phase: Exclude<Phase, typeof PHASE.DONE> | "*", maxChars: number): AgenticMemoryEntry[] => canonical.selectAgenticMemory(registry, areas, phase, maxChars);
 export const promoteAgenticMemory = (root: string, entry: AgenticMemoryEntry): AgenticMemoryEntry => canonical.promoteAgenticMemory(root, entry);
 export const retireAgenticMemory = (root: string, id: string, reason: string, retiredBy: string, retiredAt?: string): AgenticMemoryEntry => canonical.retireAgenticMemory(root, id, reason, retiredBy, retiredAt);
 

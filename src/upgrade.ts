@@ -2,6 +2,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { dirname, join, resolve } from "node:path";
 import { findAdapter, resolvedAdapters } from "./adapters.js";
 import { legacyV021AdapterContents, legacyV021Hashes } from "./legacy.js";
+import { FILE_STRATEGY, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { AgentId, FileSpec, LoopConfig, PlannedWrite, WorkflowManifest, WorkflowState } from "./model.js";
 import { planProjectLayoutMigration } from "./project-migration.js";
 import { legacyManifest, managedContentHash, planLoopSelection, planManagedWrites, preserveOwnedFile, readManifest, splitInventoryKey } from "./managed-planning.js";
@@ -10,6 +11,9 @@ import { resolveProjectPath, resolveProjectPathWithoutSymlinks } from "./project
 import { prepareV4Migration, validateState } from "./state.js";
 import { contentHash, coreWorkflowFiles, initialProjectFiles, isExecutableAsset, manifestSpec } from "./workflow.js";
 import { migrateLegacyBoard } from "./upgrade-board.js";
+
+/** Owner id of lifecycle-state files; no shared constant exists for it yet. */
+const STATE_OWNER = Object.freeze({ AIDLC_STATE: "aidlc-state" });
 
 const safePath = (root: string, relative: string): string => resolveProjectPath(root, relative, "Unsafe upgrade path");
 const assertNoSymlinkPath = (root: string, relative: string): void => { resolveProjectPathWithoutSymlinks(root, relative, "Unsafe upgrade path", "Refusing to upgrade symlink path"); };
@@ -24,7 +28,7 @@ const upgradePlanPolicy = (installed: WorkflowManifest | undefined, legacy: bool
   resolvePath: safePath,
   legacyBaseline: (spec, currentHash) => {
     const legacyAdapter = legacyV021AdapterContents[spec.path];
-    const legacyAdapterHash = legacyAdapter ? contentHash(spec.strategy === "managed-block" ? legacyAdapter.trimEnd() : legacyAdapter) : undefined;
+    const legacyAdapterHash = legacyAdapter ? contentHash(spec.strategy === FILE_STRATEGY.MANAGED_BLOCK ? legacyAdapter.trimEnd() : legacyAdapter) : undefined;
     return legacyV021Hashes[spec.path] === currentHash || legacyAdapterHash === currentHash;
   }
 });
@@ -34,13 +38,13 @@ const planObsoleteRemovals = (project: string, plan: PlannedWrite[], installed: 
   for (const [key, item] of Object.entries(installed.files)) {
     const path = splitInventoryKey(key).path;
     // Shared prompt blocks are upgraded through the merged plan above; never delete their whole path here.
-    if (item.strategy === "managed-block") continue;
+    if (item.strategy === FILE_STRATEGY.MANAGED_BLOCK) continue;
     if (managed.some((spec) => spec.path === path)) continue;
     const target = safePath(project, path);
     if (!existsSync(target)) continue;
     const current = readFileSync(target, "utf8");
     const hash = managedContentHash({ owner: item.owner, strategy: item.strategy }, current);
-    plan.push({ path, owner: item.owner, strategy: item.strategy, ownershipClass: "managed", content: "", action: hash === item.hash ? "delete" : "conflict", reason: hash === item.hash ? "obsolete unchanged managed file" : "obsolete managed file was modified" });
+    plan.push({ path, owner: item.owner, strategy: item.strategy, ownershipClass: OWNERSHIP_CLASS.MANAGED, content: "", action: hash === item.hash ? PLAN_ACTION.DELETE : PLAN_ACTION.CONFLICT, reason: hash === item.hash ? "obsolete unchanged managed file" : "obsolete managed file was modified" });
   }
 };
 
@@ -55,24 +59,24 @@ const preserveProjectFiles = (project: string, plan: PlannedWrite[], legacy: boo
 
 /** Migrates a preserved canonical state file (schema v1–v3) to v4 with immutable archived-task records. */
 const migrateCanonicalState = (project: string, plan: PlannedWrite[], canonicalState: PlannedWrite): void => {
-  if (canonicalState.action !== "preserve") return;
+  if (canonicalState.action !== PLAN_ACTION.PRESERVE) return;
   const parsed = JSON.parse(canonicalState.content) as WorkflowState;
   const normalized = validateState(parsed);
   if (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2 && parsed.schemaVersion !== 3) return;
   const migration = prepareV4Migration(normalized);
   canonicalState.content = `${JSON.stringify(migration.state, null, 2)}\n`;
-  canonicalState.action = "migrate";
+  canonicalState.action = PLAN_ACTION.MIGRATE;
   canonicalState.reason = `migrate canonical state schema v${parsed.schemaVersion} to v4 compact catalog${migration.stamped.length ? ` and stamp pre-existing ready G2 waits: ${migration.stamped.join(", ")}` : " without changing task content"}`;
   for (const record of migration.records) {
     assertNoSymlinkPath(project, record.path);
     const target = safePath(project, record.path);
-    if (!existsSync(target)) plan.push({ path: record.path, owner: "aidlc-state", ownershipClass: "state", content: record.content, action: "migrate", reason: "write immutable terminal task record" });
-    else if (readFileSync(target, "utf8") !== record.content) plan.push({ path: record.path, owner: "aidlc-state", ownershipClass: "state", content: record.content, action: "conflict", reason: "terminal task record conflicts with prior canonical content" });
+    if (!existsSync(target)) plan.push({ path: record.path, owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: record.content, action: PLAN_ACTION.MIGRATE, reason: "write immutable terminal task record" });
+    else if (readFileSync(target, "utf8") !== record.content) plan.push({ path: record.path, owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: record.content, action: PLAN_ACTION.CONFLICT, reason: "terminal task record conflicts with prior canonical content" });
   }
   const lessonIndex = plan.find((item) => item.path === ".agents/data/lessons/index.json");
   if (!lessonIndex) throw new Error("Lesson index plan is missing");
   lessonIndex.content = `${JSON.stringify(migration.lessonIndex, null, 2)}\n`;
-  lessonIndex.action = "migrate";
+  lessonIndex.action = PLAN_ACTION.MIGRATE;
   lessonIndex.reason = "build derived lesson index from canonical task records";
 };
 
@@ -81,11 +85,11 @@ const migrateLegacyState = (project: string, plan: PlannedWrite[], legacy: boole
   if (!legacy || existsSync(safePath(project, ".agents/data/state/aidlc-state.json"))) return;
   const migration = migrateLegacyBoard(project);
   const compact = prepareV4Migration(migration.state);
-  plan.push({ path: ".agents/data/state/aidlc-state.json", owner: "aidlc-state", ownershipClass: "state", content: `${JSON.stringify(compact.state, null, 2)}\n`, action: "migrate", reason: "migrate legacy BOARD to canonical v4 state" });
-  for (const record of compact.records) plan.push({ path: record.path, owner: "aidlc-state", ownershipClass: "state", content: record.content, action: "migrate", reason: "preserve legacy terminal task as immutable record" });
+  plan.push({ path: ".agents/data/state/aidlc-state.json", owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: `${JSON.stringify(compact.state, null, 2)}\n`, action: PLAN_ACTION.MIGRATE, reason: "migrate legacy BOARD to canonical v4 state" });
+  for (const record of compact.records) plan.push({ path: record.path, owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: record.content, action: PLAN_ACTION.MIGRATE, reason: "preserve legacy terminal task as immutable record" });
   const lessonIndex = plan.find((item) => item.path === ".agents/data/lessons/index.json");
-  if (lessonIndex) { lessonIndex.content = `${JSON.stringify(compact.lessonIndex, null, 2)}\n`; lessonIndex.action = "migrate"; lessonIndex.reason = "build derived lesson index during legacy migration"; }
-  for (const file of migration.files) plan.push({ ...file, action: "migrate", reason: "preserve legacy task prose in stable task directory" });
+  if (lessonIndex) { lessonIndex.content = `${JSON.stringify(compact.lessonIndex, null, 2)}\n`; lessonIndex.action = PLAN_ACTION.MIGRATE; lessonIndex.reason = "build derived lesson index during legacy migration"; }
+  for (const file of migration.files) plan.push({ ...file, action: PLAN_ACTION.MIGRATE, reason: "preserve legacy task prose in stable task directory" });
 };
 
 /** Removes the duplicate BOARD.md projection only when the planned canonical state validates. */
@@ -95,7 +99,7 @@ const removeLegacyBoard = (project: string, plan: PlannedWrite[]): void => {
   const stateItem = plan.find((item) => item.path === ".agents/data/state/aidlc-state.json");
   if (!stateItem) throw new Error("Canonical state must be present before removing legacy BOARD");
   validateState(JSON.parse(stateItem.content));
-  plan.push({ path: ".agents/data/state/BOARD.md", owner: "aidlc-state", ownershipClass: "state", content: "", action: "delete", reason: "remove duplicate lifecycle-state projection after canonical JSON validation" });
+  plan.push({ path: ".agents/data/state/BOARD.md", owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: "", action: PLAN_ACTION.DELETE, reason: "remove duplicate lifecycle-state projection after canonical JSON validation" });
 };
 
 /* --- planUpgrade orchestration ------------------------------------------------ */
@@ -107,7 +111,7 @@ const selectedUpgradeAgents = (project: string, installed: WorkflowManifest | un
   return requested.filter((id) => findAdapter(id));
 };
 
-const agentUpgradeFiles = (selected: AgentId[]): FileSpec[] => selected.flatMap((id) => findAdapter(id)?.files() ?? []).map((file) => ({ ...file, ownershipClass: "managed" as const }));
+const agentUpgradeFiles = (selected: AgentId[]): FileSpec[] => selected.flatMap((id) => findAdapter(id)?.files() ?? []).map((file) => ({ ...file, ownershipClass: OWNERSHIP_CLASS.MANAGED }));
 
 /** Plans an upgrade transaction from the installed manifest to the current package. */
 export const planUpgrade = (root: string, loop?: LoopConfig): PlannedWrite[] => {
@@ -125,7 +129,7 @@ export const planUpgrade = (root: string, loop?: LoopConfig): PlannedWrite[] => 
   planProjectLayoutMigration(project, plan);
   migrateLegacyState(project, plan, legacy);
   removeLegacyBoard(project, plan);
-  plan.push({ ...manifestSpec(managed, selected), action: "update", reason: legacy ? "migrate manifest to schema v2" : "update manifest inventory" });
+  plan.push({ ...manifestSpec(managed, selected), action: PLAN_ACTION.UPDATE, reason: legacy ? "migrate manifest to schema v2" : "update manifest inventory" });
   planLoopSelection(plan, loop);
   return plan;
 };
@@ -148,7 +152,7 @@ const stageUpgradedWrites = (project: string, writes: PlannedWrite[], backup: st
       mkdirSync(dirname(destination), { recursive: true });
       copyFileSync(target, destination);
     }
-    if (item.action !== "delete") {
+    if (item.action !== PLAN_ACTION.DELETE) {
       const staged = join(stage, item.path);
       mkdirSync(dirname(staged), { recursive: true });
       writeFileSync(staged, item.contentEncoding === "base64" ? Buffer.from(item.content, "base64") : item.content);
@@ -167,7 +171,7 @@ const writeUpgradeJournal = (backup: string, journal: UpgradeJournalEntry[]): vo
 const commitStagedWrites = (project: string, writes: PlannedWrite[], stage: string): void => {
   for (const item of writes) {
     const target = safePath(project, item.path);
-    if (item.action === "delete") rmSync(target, { force: true });
+    if (item.action === PLAN_ACTION.DELETE) rmSync(target, { force: true });
     else {
       mkdirSync(dirname(target), { recursive: true });
       if (existsSync(target)) rmSync(target, { force: true });
@@ -196,14 +200,14 @@ const restoreFromJournal = (project: string, journal: UpgradeJournalEntry[], bac
 
 /** Applies a planned upgrade transaction with backup and rollback on failure. */
 export const applyUpgrade = (root: string, plan: PlannedWrite[]): UpgradeResult => {
-  const conflicts = plan.filter((item) => item.action === "conflict");
+  const conflicts = plan.filter((item) => item.action === PLAN_ACTION.CONFLICT);
   if (conflicts.length) throw new Error(`Upgrade has ${conflicts.length} conflict(s); no files were written`);
   const project = resolve(root);
   const id = new Date().toISOString().replace(/[:.]/g, "-");
   const backupRelative = `.agents/data/state/backups/upgrade-${id}`;
   const backup = safePath(project, backupRelative);
   const stage = safePath(project, `.agents/data/state/.upgrade-stage-${id}`);
-  const writes = plan.filter((item) => ["create", "update", "delete", "migrate"].includes(item.action));
+  const writes = plan.filter((item) => ([PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.DELETE, PLAN_ACTION.MIGRATE] as string[]).includes(item.action));
   mkdirSync(stage, { recursive: true });
   const journal: UpgradeJournalEntry[] = [];
   try {

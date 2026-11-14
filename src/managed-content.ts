@@ -1,3 +1,4 @@
+import { FILE_STRATEGY } from "./model.js";
 import type { FileSpec } from "./model.js";
 
 /** Canonical managed-block markers; every emitter and detector must build them through these helpers. */
@@ -7,7 +8,7 @@ export const managedEndMarker = (owner: string): string => `<!-- aidlc-installer
 export const legacyManagedMarker = (owner: string): string => `<!-- aidlc-installer:${owner} -->`;
 
 export const managedBlock = (spec: Pick<FileSpec, "owner" | "strategy">, content: string): string | undefined => {
-  if (spec.strategy !== "managed-block") return content;
+  if (spec.strategy !== FILE_STRATEGY.MANAGED_BLOCK) return content;
   const start = managedStartMarker(spec.owner);
   const end = managedEndMarker(spec.owner);
   return content.match(new RegExp(`${start}[\\s\\S]*?${end}`))?.[0];

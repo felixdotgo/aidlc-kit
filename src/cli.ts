@@ -6,6 +6,7 @@ import { recordInstallerCli } from "./cli/loop-launcher.js";
 import { initOptions } from "./cli/options.js";
 import { chooseLoop, confirmPlan, confirmYesNo, interactive } from "./cli/prompt.js";
 import { applyPlan, detectedAgents, formatPlan, planInit, planUninstall, readManifest, selectAgents } from "./installer.js";
+import { PLAN_ACTION } from "./model.js";
 import type { InitOptions } from "./model.js";
 import { applyUpgrade, planUpgrade } from "./upgrade.js";
 import { packageVersion } from "./workflow.js";
@@ -46,9 +47,9 @@ const runInit = async (args: string[]): Promise<void> => {
   const options = { ...await chooseAgents(initOptions(args)), loop: await chooseLoop(args, false) };
   const plan = planInit(options);
   preview("INIT", plan, flags(args).has("--verbose"));
-  if (plan.some((item) => item.action === "conflict")) throw new Error("No files were written because the plan contains conflicts.");
+  if (plan.some((item) => item.action === PLAN_ACTION.CONFLICT)) throw new Error("No files were written because the plan contains conflicts.");
   if (!await confirmPlan(options, "Apply", true)) return;
-  if (plan.some((item) => item.action === "migrate" || item.action === "delete")) {
+  if (plan.some((item) => item.action === PLAN_ACTION.MIGRATE || item.action === PLAN_ACTION.DELETE)) {
     const result = applyUpgrade(options.root, plan);
     console.log(`Installed local AI-DLC workflow assets and migrated legacy data. Backup: ${result.backup}; changed: ${result.changed}`);
   } else {
@@ -74,7 +75,7 @@ const runUpgrade = async (args: string[]): Promise<void> => {
   const root = rootArg(args);
   const plan = planUpgrade(root, await chooseLoop(args, true));
   preview("UPGRADE", plan, flags(args).has("--verbose"));
-  if (plan.some((item) => item.action === "conflict")) throw new Error("Upgrade contains conflicts; no files were written.");
+  if (plan.some((item) => item.action === PLAN_ACTION.CONFLICT)) throw new Error("Upgrade contains conflicts; no files were written.");
   if (flags(args).has("--dry-run")) return;
   if (!interactive()) throw new Error("Upgrade apply requires an interactive TTY. AI and non-interactive processes must not apply upgrades.");
   const installed = readManifest(root);

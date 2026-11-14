@@ -1,3 +1,4 @@
+import { PROVIDER } from "./model.js";
 export const legacyV021Hashes: Readonly<Record<string, string>> = Object.freeze({
   ".agents/aidlc/conventions.md": "fa807e4430fcd1a0d21621c783becda61f8e61e9df9ab2e164e3ce0decc380db",
   ".agents/aidlc/orchestrator.md": "b5d38c1a4031f2a1cb5b58f2fdf2965a34c5ff86699f6af103cd0d97587b9f44",
@@ -31,9 +32,9 @@ const instruction = (agent: string): string => [
 const block = (owner: string, body: string): string => `<!-- aidlc-installer:${owner} -->\n${body}`;
 
 export const legacyV021AdapterContents: Readonly<Record<string, string>> = Object.freeze({
-  "CLAUDE.md": block("claude", instruction("Claude Code")),
-  ".claude/skills/aidlc/SKILL.md": block("claude", instruction("Claude Code")),
-  "AGENTS.md": block("codex", instruction("Codex")),
+  "CLAUDE.md": block(PROVIDER.CLAUDE, instruction("Claude Code")),
+  ".claude/skills/aidlc/SKILL.md": block(PROVIDER.CLAUDE, instruction("Claude Code")),
+  "AGENTS.md": block(PROVIDER.CODEX, instruction("Codex")),
   ".cursor/rules/aidlc.mdc": block("cursor", `---\ndescription: AI-DLC workflow\nalwaysApply: true\n---\n\n${instruction("Cursor")}`),
   ".agents/rules/aidlc.md": block("antigravity", instruction("Google Antigravity")),
   ".kiro/steering/aidlc.md": block("kiro", instruction("Kiro")),

@@ -1,7 +1,11 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { PlannedWrite } from "./model.js";
 import { resolveProjectPath } from "./project-path.js";
+
+/** Owner id of project-owned files; no shared constant exists for it yet. */
+const PROJECT_OWNER = Object.freeze({ AIDLC_PROJECT: "aidlc-project" });
 
 const safePath = (root: string, relative: string): string => resolveProjectPath(root, relative, "Unsafe migration path");
 
@@ -116,29 +120,29 @@ const planMigrationFile = (project: string, plan: PlannedWrite[], sourcePath: st
   const payload = migrationPayload(legacyRelative, readFileSync(source));
   const destination = safePath(project, destinationPath);
   const existingPlan = plan.find((item) => item.path === destinationPath);
-  const destinationContent = existingPlan && ["update", "migrate"].includes(existingPlan.action)
+  const destinationContent = existingPlan && ([PLAN_ACTION.UPDATE, PLAN_ACTION.MIGRATE] as string[]).includes(existingPlan.action)
     ? payloadBuffer(existingPlan)
     : existsSync(destination) && lstatSync(destination).isFile() ? readFileSync(destination) : undefined;
   if (existsSync(destination) && !lstatSync(destination).isFile()) {
-    plan.push({ path: destinationPath, owner: "aidlc-project", ownershipClass: "project", content: "", action: "conflict", reason: `legacy migration destination is not a regular file: ${sourcePath}` });
+    plan.push({ path: destinationPath, owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.CONFLICT, reason: `legacy migration destination is not a regular file: ${sourcePath}` });
     return;
   }
   if (destinationContent) {
     if (!destinationContent.equals(payloadBuffer(payload))) {
-      plan.push({ path: destinationPath, owner: "aidlc-project", ownershipClass: "project", ...payload, action: "conflict", reason: `legacy source differs from existing destination: ${sourcePath}` });
+      plan.push({ path: destinationPath, owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, ...payload, action: PLAN_ACTION.CONFLICT, reason: `legacy source differs from existing destination: ${sourcePath}` });
       return;
     }
-  } else if (existingPlan?.action === "create") {
-    if (existingPlan.ownershipClass === "managed" && !payloadBuffer(existingPlan).equals(payloadBuffer(payload))) {
-      Object.assign(existingPlan, { action: "conflict", reason: `legacy managed file differs from the new managed content: ${sourcePath}` });
+  } else if (existingPlan?.action === PLAN_ACTION.CREATE) {
+    if (existingPlan.ownershipClass === OWNERSHIP_CLASS.MANAGED && !payloadBuffer(existingPlan).equals(payloadBuffer(payload))) {
+      Object.assign(existingPlan, { action: PLAN_ACTION.CONFLICT, reason: `legacy managed file differs from the new managed content: ${sourcePath}` });
       return;
     }
-    Object.assign(existingPlan, payload, { action: "migrate", reason: `migrate legacy project file from ${sourcePath}` });
+    Object.assign(existingPlan, payload, { action: PLAN_ACTION.MIGRATE, reason: `migrate legacy project file from ${sourcePath}` });
   } else {
-    plan.push({ path: destinationPath, owner: "aidlc-project", ownershipClass: "project", ...payload, action: "migrate", reason: `migrate legacy project file from ${sourcePath}` });
+    plan.push({ path: destinationPath, owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, ...payload, action: PLAN_ACTION.MIGRATE, reason: `migrate legacy project file from ${sourcePath}` });
   }
-  if (!plan.some((item) => item.path === sourcePath && item.action === "delete")) {
-    plan.push({ path: sourcePath, owner: "aidlc-project", ownershipClass: "project", content: "", action: "delete", reason: `remove migrated legacy project file after creating ${destinationPath}` });
+  if (!plan.some((item) => item.path === sourcePath && item.action === PLAN_ACTION.DELETE)) {
+    plan.push({ path: sourcePath, owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.DELETE, reason: `remove migrated legacy project file after creating ${destinationPath}` });
   }
 };
 
@@ -147,7 +151,7 @@ const planLegacyTreeMigration = (project: string, plan: PlannedWrite[]): void =>
   const legacyRoot = safePath(project, ".aidlc");
   if (!existsSync(legacyRoot)) return;
   if (lstatSync(legacyRoot).isSymbolicLink() || !lstatSync(legacyRoot).isDirectory()) {
-    plan.push({ path: ".aidlc", owner: "aidlc-project", ownershipClass: "project", content: "", action: "conflict", reason: "legacy migration root must be a real directory" });
+    plan.push({ path: ".aidlc", owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.CONFLICT, reason: "legacy migration root must be a real directory" });
     return;
   }
   const visit = (directory: string, prefix = ""): void => {
@@ -155,7 +159,7 @@ const planLegacyTreeMigration = (project: string, plan: PlannedWrite[]): void =>
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const sourcePath = `.aidlc/${relative}`;
       if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile())) {
-        plan.push({ path: sourcePath, owner: "aidlc-project", ownershipClass: "project", content: "", action: "conflict", reason: "legacy migration refuses symlink or special filesystem entry" });
+        plan.push({ path: sourcePath, owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.CONFLICT, reason: "legacy migration refuses symlink or special filesystem entry" });
       } else if (entry.isDirectory()) visit(safePath(project, sourcePath), relative);
       else planMigrationFile(project, plan, sourcePath, legacyDestination(relative), relative);
     }
@@ -171,7 +175,7 @@ const planExistingConfigRewrite = (project: string, plan: PlannedWrite[]): void 
   const rewritten = rewriteKnownJson("config.json", readFileSync(target));
   if (!rewritten?.changed) return;
   const item = plan.find((candidate) => candidate.path === path);
-  if (item) Object.assign(item, { content: rewritten.content, action: "migrate", reason: "migrate legacy references and loop roster in canonical project config" });
+  if (item) Object.assign(item, { content: rewritten.content, action: PLAN_ACTION.MIGRATE, reason: "migrate legacy references and loop roster in canonical project config" });
 };
 
 /** Moves the legacy `.agents/data/state/{repo-map,specs-index}` files into the data/index directory. */

@@ -5,9 +5,15 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { EVIDENCE_KIND, EVIDENCE_RESULT, GATE, GATES, LANGUAGE, OWNERSHIP_CLASS, PHASE, PHASES, RISK_LEVEL, TASK_STATUS, TASK_TYPE, TASK_TYPES } from "./model.js";
 import type { FileSpec, TaskState, WorkflowState } from "./model.js";
 import { resolveProjectPath } from "./project-path.js";
 import { emptyState, renderWorkplan, validateState } from "./state.js";
+
+/** Owner id of lifecycle-state files; no shared constant exists for it yet. */
+const STATE_OWNER = Object.freeze({ AIDLC_STATE: "aidlc-state" });
+/** Task statuses a legacy BOARD row may carry (legacy input vocabulary). */
+const LEGACY_BOARD_STATUSES = Object.freeze([TASK_STATUS.ACTIVE, TASK_STATUS.BLOCKED_ON_USER, TASK_STATUS.PAUSED, TASK_STATUS.DONE]);
 
 const safePath = (root: string, relative: string): string => resolveProjectPath(root, relative, "Unsafe upgrade path");
 
@@ -25,8 +31,8 @@ const cells = (line: string): string[] => line.split("|").slice(1, -1).map((cell
 /* Approval evidence is rebuilt from the row's phase: everything beyond plan implies G0 passed, etc. */
 const legacyEvidence = (phase: TaskState["phase"], recordedAt: string): TaskState["evidence"] => {
   const evidence: TaskState["evidence"] = [];
-  if (["plan", "build", "wrap", "done"].includes(phase)) evidence.push({ kind: "approval", gate: "G0_confirm", source: "legacy state migration", result: "pass", recordedAt });
-  if (["build", "wrap", "done"].includes(phase)) evidence.push({ kind: "approval", gate: "G1_review", source: "legacy state migration", result: "pass", recordedAt });
+  if (([PHASE.PLAN, PHASE.BUILD, PHASE.WRAP, PHASE.DONE] as string[]).includes(phase)) evidence.push({ kind: EVIDENCE_KIND.APPROVAL, gate: GATE.G0_CONFIRM, source: "legacy state migration", result: EVIDENCE_RESULT.PASS, recordedAt });
+  if (([PHASE.BUILD, PHASE.WRAP, PHASE.DONE] as string[]).includes(phase)) evidence.push({ kind: EVIDENCE_KIND.APPROVAL, gate: GATE.G1_REVIEW, source: "legacy state migration", result: EVIDENCE_RESULT.PASS, recordedAt });
   return evidence;
 };
 
@@ -39,26 +45,26 @@ const taskFromLegacyRow = (root: string, files: FileSpec[], row: string[], recor
   const stableDir = `.agents/data/tasks/${id}`;
   const prosePath = `${stableDir}/intent-design.md`;
   const workplanPath = `${stableDir}/workplan.md`;
-  if (source) files.push({ path: prosePath, owner: "aidlc-state", ownershipClass: "state", content: source });
+  if (source) files.push({ path: prosePath, owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: source });
   const oldWorkplan = (doc ?? "").replace(/\.md$/, ".workplan.md");
-  if (existsSync(safePath(root, oldWorkplan))) files.push({ path: `${stableDir}/legacy-workplan.md`, owner: "aidlc-state", ownershipClass: "state", content: readFileSync(safePath(root, oldWorkplan), "utf8") });
-  const phase = (phaseRaw !== undefined && ["clarify", "plan", "build", "wrap", "done"].includes(phaseRaw) ? phaseRaw : "clarify") as TaskState["phase"];
-  const gate = (gateRaw !== undefined && ["none", "G0_confirm", "G1_review", "G2_codereview"].includes(gateRaw) ? gateRaw : "G0_confirm") as TaskState["gate"];
+  if (existsSync(safePath(root, oldWorkplan))) files.push({ path: `${stableDir}/legacy-workplan.md`, owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: readFileSync(safePath(root, oldWorkplan), "utf8") });
+  const phase = (phaseRaw !== undefined && (PHASES as readonly string[]).includes(phaseRaw) ? phaseRaw : PHASE.CLARIFY) as TaskState["phase"];
+  const gate = (gateRaw !== undefined && (GATES as readonly string[]).includes(gateRaw) ? gateRaw : GATE.G0_CONFIRM) as TaskState["gate"];
   return {
     id: id ?? "",
     title: title ?? "",
-    type: (["feature", "bug", "refactor", "infra"].includes(frontmatter.type ?? "") ? frontmatter.type : "infra") as TaskState["type"],
+    type: ((TASK_TYPES as readonly string[]).includes(frontmatter.type ?? "") ? frontmatter.type : TASK_TYPE.INFRA) as TaskState["type"],
     phase,
     gate,
-    status: (statusRaw !== undefined && ["active", "blocked_on_user", "paused", "done"].includes(statusRaw) ? statusRaw : "paused") as TaskState["status"],
-    language: frontmatter.language === "en" ? "en" : "vi",
-    risk: "normal",
+    status: (statusRaw !== undefined && (LEGACY_BOARD_STATUSES as readonly string[]).includes(statusRaw) ? statusRaw : TASK_STATUS.PAUSED) as TaskState["status"],
+    language: frontmatter.language === LANGUAGE.EN ? LANGUAGE.EN : LANGUAGE.VI,
+    risk: RISK_LEVEL.NORMAL,
     areas: (areasRaw ?? "").split(",").map((area) => area.trim()).filter(Boolean),
     branch: branch || "—",
     artifacts: { intent: source ? prosePath : undefined, design: source ? prosePath : undefined, workplan: workplanPath },
     decisions: [],
     tasks: [],
-    evidence: [...legacyEvidence(phase, recordedAt), { kind: "diagnostic", source: "legacy state migration", result: "pass", detail: `Original artifacts preserved at ${doc}`, recordedAt }],
+    evidence: [...legacyEvidence(phase, recordedAt), { kind: EVIDENCE_KIND.DIAGNOSTIC, source: "legacy state migration", result: EVIDENCE_RESULT.PASS, detail: `Original artifacts preserved at ${doc}`, recordedAt }],
     createdAt: recordedAt,
     updatedAt: recordedAt
   };
@@ -80,7 +86,7 @@ export const migrateLegacyBoard = (root: string): { state: WorkflowState; files:
     state.tasks[task.id] = task;
   }
   if (!migratedRows && !content.includes("_No tasks in flight._")) throw new Error("Legacy BOARD contains no recognizable task rows; refusing lossy migration");
-  for (const task of Object.values(state.tasks)) files.push({ path: task.artifacts.workplan!, owner: "aidlc-state", ownershipClass: "state", content: renderWorkplan(task) });
+  for (const task of Object.values(state.tasks)) files.push({ path: task.artifacts.workplan!, owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: renderWorkplan(task) });
   validateState(state);
   return { state, files };
 };

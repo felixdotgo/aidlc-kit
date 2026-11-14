@@ -11,10 +11,19 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_UI_PORT, ENV, LOOP_MODE } from "../model.js";
 import { packageVersion } from "../workflow.js";
 import { daemonHealth, daemonStatus, ensureDaemon, pidAlive, stopDaemon } from "../ui/daemon.js";
 import { daemonLogPath, loopDataDir, loopEntryPath, openBrowser, readCredentialFile, scrubbedEnv } from "../ui/options.js";
 import { startUiServer } from "../ui/server.js";
+
+const DEFAULT_ENV_FILE_NAME = "loop.env";
+const DASHBOARD_PROBE_TIMEOUT_MS = 3000;
+const LOG_TAIL_LINES = 15;
+const DAEMON_START_WAIT_MS = 5000;
+const DAEMON_START_POLL_MS = 250;
+const DASHBOARD_STOP_WAIT_MS = 5000;
+const DASHBOARD_STOP_POLL_MS = 200;
 
 const SWITCHES = new Set(["--open", "--no-ui", "--now", "--json"]);
 const VALUES = new Set(["--root", "--loop-env", "--port", "--host", "--reviewer-token-file"]);
@@ -40,7 +49,7 @@ export const parseLauncherArgs = (args: string[], allowed: string[]): LauncherAr
 /** `AIDLC_ENV_FILE` for children when `--loop-env` is given (resolved against the caller's cwd). */
 const envOverlay = (parsed: LauncherArgs): Record<string, string> => {
   const file = parsed.values.get("--loop-env");
-  return file ? { AIDLC_ENV_FILE: resolve(file) } : {};
+  return file ? { [ENV.AIDLC_ENV_FILE]: resolve(file) } : {};
 };
 
 const readConfig = (root: string): { loop?: { mode?: string } } | undefined => {
@@ -51,9 +60,9 @@ const readConfig = (root: string): { loop?: { mode?: string } } | undefined => {
 /** Fails with actionable guidance unless the project is installed with local loop mode. */
 const requireLocalLoop = (root: string): void => {
   if (!existsSync(loopEntryPath(root))) throw new Error(`AI-DLC is not installed in ${root}; run: npx @felixdotgo/aidlc-kit init --loop-mode local`);
-  const mode = readConfig(root)?.loop?.mode ?? "off";
-  if (mode === "fleet") throw new Error("loop up/down manage the local daemon; this project uses fleet mode (see docs/loop-runbook.md#fleet-multi-machine)");
-  if (mode !== "local") throw new Error([
+  const mode = readConfig(root)?.loop?.mode ?? LOOP_MODE.OFF;
+  if (mode === LOOP_MODE.FLEET) throw new Error("loop up/down manage the local daemon; this project uses fleet mode (see docs/loop-runbook.md#fleet-multi-machine)");
+  if (mode !== LOOP_MODE.LOCAL) throw new Error([
     "Loop mode is off. Enable it in .agents/config.json:",
     '  "loop": { "mode": "local", "lead": { "provider": "opencode" }, "workers": { "worker-a": { "provider": "opencode" } } }',
     "(providers: codex, claude, or opencode), or run: npx @felixdotgo/aidlc-kit init --loop-mode local",
@@ -104,7 +113,7 @@ export const readUiRecord = (root: string): (UiRecord & { running: boolean }) | 
 export const dashboardReachable = async (record: { url: string; instance?: string }): Promise<boolean> => {
   if (!record.instance) return false;
   try {
-    const response = await fetch(`${record.url}/api/instance`, { signal: AbortSignal.timeout(3000) });
+    const response = await fetch(`${record.url}/api/instance`, { signal: AbortSignal.timeout(DASHBOARD_PROBE_TIMEOUT_MS) });
     const body = await response.json() as { instance?: unknown };
     return response.ok && body.instance === record.instance;
   } catch { return false; }
@@ -114,7 +123,7 @@ export const dashboardReachable = async (record: { url: string; instance?: strin
 const recordHost = (host: string): string => host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host;
 
 const validPort = (raw: string | undefined): number => {
-  const port = Number(raw ?? 4173);
+  const port = Number(raw ?? DEFAULT_UI_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be an integer between 1 and 65535");
   return port;
 };
@@ -155,14 +164,14 @@ export const serveDashboard = async (options: ServeOptions): Promise<void> => {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
-const logTail = (root: string, lines = 15): string => {
+const logTail = (root: string, lines = LOG_TAIL_LINES): string => {
   try { return readFileSync(daemonLogPath(root), "utf8").trimEnd().split("\n").slice(-lines).join("\n"); }
   catch { return ""; }
 };
 
 /** Env file of this start: `--loop-env`, `AIDLC_ENV_FILE`, or the default. */
 const envFilePath = (root: string, overlay: Record<string, string>): string =>
-  resolve(root, overlay.AIDLC_ENV_FILE ?? process.env.AIDLC_ENV_FILE ?? join(".agents", "loop.env"));
+  resolve(root, overlay[ENV.AIDLC_ENV_FILE] ?? process.env[ENV.AIDLC_ENV_FILE] ?? join(".agents", DEFAULT_ENV_FILE_NAME));
 
 /** Starts the daemon unless it runs; confirms it survived start-up. Returns false on failure. */
 const startDaemon = async (root: string, overlay: Record<string, string>): Promise<boolean> => {
@@ -178,8 +187,8 @@ const startDaemon = async (root: string, overlay: Record<string, string>): Promi
   }
   const started = ensureDaemon(root, overlay);
   // The daemon writes its lock right after the environment check; an early exit means start-up failed.
-  for (let waited = 0; waited < 5000; waited += 250) {
-    await sleep(250);
+  for (let waited = 0; waited < DAEMON_START_WAIT_MS; waited += DAEMON_START_POLL_MS) {
+    await sleep(DAEMON_START_POLL_MS);
     if (daemonStatus(root).running) { console.log(`Started the loop daemon (pid ${daemonStatus(root).pid}); log: ${daemonLogPath(root)}`); return true; }
     if (started.pid !== null && !pidAlive(started.pid)) break;
   }
@@ -206,7 +215,7 @@ export const loopUp = async (args: string[]): Promise<void> => {
     return;
   }
   // A daemon the dashboard starts later (New task after loop stop) loads the same env file.
-  if (overlay.AIDLC_ENV_FILE) process.env.AIDLC_ENV_FILE = overlay.AIDLC_ENV_FILE;
+  if (overlay[ENV.AIDLC_ENV_FILE]) process.env[ENV.AIDLC_ENV_FILE] = overlay[ENV.AIDLC_ENV_FILE];
   await serveDashboard({
     root, host: parsed.values.get("--host") ?? "127.0.0.1", port, open: parsed.switches.has("--open"), record: true,
     ...(parsed.values.has("--reviewer-token-file") ? { reviewerTokenFile: parsed.values.get("--reviewer-token-file") } : {}),
@@ -236,7 +245,7 @@ export const loopDown = async (args: string[]): Promise<void> => {
   // the recorded pid may belong to an unrelated process.
   if (ui?.running && ui.pid !== process.pid && await dashboardReachable(ui)) {
     try { process.kill(ui.pid, "SIGTERM"); } catch { /* already gone */ }
-    for (let waited = 0; waited < 5000 && pidAlive(ui.pid); waited += 200) await sleep(200);
+    for (let waited = 0; waited < DASHBOARD_STOP_WAIT_MS && pidAlive(ui.pid); waited += DASHBOARD_STOP_POLL_MS) await sleep(DASHBOARD_STOP_POLL_MS);
     console.log(pidAlive(ui.pid) ? `Dashboard (pid ${ui.pid}) did not stop yet` : `Stopped the dashboard (pid ${ui.pid})`);
     if (!pidAlive(ui.pid)) rmSync(uiStatePath(root), { force: true });
   } else if (ui?.running && ui.pid !== process.pid) {

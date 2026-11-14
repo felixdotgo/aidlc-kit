@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { adapters, findAdapter, resolvedAdapters } from "./adapters.js";
+import { CORE_OWNER, FILE_STRATEGY, MANAGED_BY, MANIFEST_SOURCE, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { AgentId, FileSpec, InitOptions, ManifestInventoryItem, PlannedWrite, WorkflowManifest } from "./model.js";
 import { loadProjectConfig } from "./profiles.js";
 import { loadState } from "./state.js";
@@ -31,7 +32,7 @@ export const planInit = (options: InitOptions): PlannedWrite[] => {
   const selected = [...new Set([...(installed?.adapters ?? []), ...selectAgents(options)])];
   const unknown = selected.filter((id) => !findAdapter(id));
   if (unknown.length) throw new Error(`Unsupported adapter: ${unknown.join(", ")}`);
-  const agentFiles = selected.flatMap((id) => findAdapter(id)?.files() ?? []).map((file) => ({ ...file, ownershipClass: "managed" as const }));
+  const agentFiles = selected.flatMap((id) => findAdapter(id)?.files() ?? []).map((file) => ({ ...file, ownershipClass: OWNERSHIP_CLASS.MANAGED }));
   const managedFiles = [...coreWorkflowFiles(), ...agentFiles];
   const files = [...managedFiles, manifestSpec(managedFiles, selected), ...initialProjectFiles()];
   const plan = planManagedWrites(root, files, { flow: "init", force: options.force, installed, resolvePath: safeTarget });
@@ -42,8 +43,8 @@ export const planInit = (options: InitOptions): PlannedWrite[] => {
 
 /** Applies a planned init/uninstall transaction to disk. */
 export const applyPlan = (root: string, plan: PlannedWrite[]): void => {
-  for (const write of plan.filter((item) => item.action === "delete")) rmSync(safeTarget(root, write.path), { force: true });
-  for (const write of plan.filter((item) => ["create", "update", "migrate"].includes(item.action))) {
+  for (const write of plan.filter((item) => item.action === PLAN_ACTION.DELETE)) rmSync(safeTarget(root, write.path), { force: true });
+  for (const write of plan.filter((item) => ([PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.MIGRATE] as PlannedWrite["action"][]).includes(item.action))) {
     const target = safeTarget(root, write.path);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, write.content, "utf8");
@@ -59,7 +60,7 @@ const planGroupOf = (path: string): string => {
   return path === top ? "project root files" : (PLAN_GROUP_LABELS[top] ?? `${top}/`);
 };
 
-const PLAN_ACTION_ORDER: PlannedWrite["action"][] = ["create", "update", "migrate", "delete", "preserve", "skip", "conflict"];
+const PLAN_ACTION_ORDER: PlannedWrite["action"][] = [PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.MIGRATE, PLAN_ACTION.DELETE, PLAN_ACTION.PRESERVE, PLAN_ACTION.SKIP, PLAN_ACTION.CONFLICT];
 
 /** Formats a planned transaction for the preview. Default: a meaningful summary
  * grouped by top-level directory with per-action counts. `--verbose` keeps the
@@ -88,7 +89,7 @@ interface InstalledEntry { spec: FileSpec; hash?: string }
 const uninstallEntry = (key: string, item: ManifestInventoryItem, currentSpecs: FileSpec[]): InstalledEntry => {
   const { path, owner: keyedOwner } = splitInventoryKey(key);
   const owner = keyedOwner ?? item.owner;
-  const spec = currentSpecs.find((candidate) => candidate.path === path && (candidate.strategy !== "managed-block" || candidate.owner === owner)) ?? { path, owner, strategy: item.strategy, content: "", ownershipClass: "managed" as const };
+  const spec = currentSpecs.find((candidate) => candidate.path === path && (candidate.strategy !== FILE_STRATEGY.MANAGED_BLOCK || candidate.owner === owner)) ?? { path, owner, strategy: item.strategy, content: "", ownershipClass: OWNERSHIP_CLASS.MANAGED };
   return { spec, hash: item.hash };
 };
 
@@ -116,26 +117,26 @@ const stripManagedBlocks = (group: Array<InstalledEntry>, current: string): { ne
 
 /** Decides the plan entry for a whole-file (non shared-block) path. */
 const uninstallWholeFile = (group: Array<InstalledEntry>, exists: boolean, current: string): PlannedWrite => {
-  if (!exists) return { ...group[0]!.spec, action: "skip", reason: "not installed" };
-  if (!group.some((entry) => entry.spec.strategy === "managed-block")) {
+  if (!exists) return { ...group[0]!.spec, action: PLAN_ACTION.SKIP, reason: "not installed" };
+  if (!group.some((entry) => entry.spec.strategy === FILE_STRATEGY.MANAGED_BLOCK)) {
     const { spec, hash } = group[0]!;
     const installedHash = hash ?? contentHash(spec.content);
-    return contentHash(current) === installedHash ? { ...spec, action: "delete", reason: "remove unchanged managed file" } : { ...spec, action: "preserve", reason: "managed file was modified" };
+    return contentHash(current) === installedHash ? { ...spec, action: PLAN_ACTION.DELETE, reason: "remove unchanged managed file" } : { ...spec, action: PLAN_ACTION.PRESERVE, reason: "managed file was modified" };
   }
   const { next, modified } = stripManagedBlocks(group, current);
   const legacyResidue = group.find(({ spec }) => next.includes(legacyManagedMarker(spec.owner)));
   const ownerSpec = group[0]!.spec;
-  if (modified) return { ...modified, action: "preserve", reason: "managed block was modified" };
-  if (legacyResidue) return { ...legacyResidue.spec, action: "preserve", reason: "legacy prompt marker requires manual removal" };
-  if (next === current) return { ...ownerSpec, action: "skip", reason: "owned block not found" };
-  if (next) return { ...ownerSpec, content: `${next}\n`, action: "update", reason: "remove owned prompt block" };
-  return { ...ownerSpec, content: "", action: "delete", reason: "remove owned prompt file" };
+  if (modified) return { ...modified, action: PLAN_ACTION.PRESERVE, reason: "managed block was modified" };
+  if (legacyResidue) return { ...legacyResidue.spec, action: PLAN_ACTION.PRESERVE, reason: "legacy prompt marker requires manual removal" };
+  if (next === current) return { ...ownerSpec, action: PLAN_ACTION.SKIP, reason: "owned block not found" };
+  if (next) return { ...ownerSpec, content: `${next}\n`, action: PLAN_ACTION.UPDATE, reason: "remove owned prompt block" };
+  return { ...ownerSpec, content: "", action: PLAN_ACTION.DELETE, reason: "remove owned prompt file" };
 };
 
 /** Keeps the ownership manifest only while modified managed files remain on disk. */
 const manifestDisposition = (plan: PlannedWrite[]): PlannedWrite => {
-  const preserved = plan.some((item) => item.action === "preserve");
-  return { path: ".agents/aidlc/manifest.json", owner: "aidlc-core", content: "", ownershipClass: "managed", action: preserved ? "preserve" : "delete", reason: preserved ? "retained while modified managed files remain" : "remove ownership manifest" };
+  const preserved = plan.some((item) => item.action === PLAN_ACTION.PRESERVE);
+  return { path: ".agents/aidlc/manifest.json", owner: CORE_OWNER.AIDLC_CORE, content: "", ownershipClass: OWNERSHIP_CLASS.MANAGED, action: preserved ? PLAN_ACTION.PRESERVE : PLAN_ACTION.DELETE, reason: preserved ? "retained while modified managed files remain" : "remove ownership manifest" };
 };
 
 /** Plans an uninstall transaction that removes only unchanged managed assets. */
@@ -143,7 +144,7 @@ export const planUninstall = (root: string): PlannedWrite[] => {
   const project = resolve(root);
   if (!hasOwnedManifest(project)) throw new Error("No managed ownership manifest (.agents/aidlc/manifest.json) found; refusing to remove files.");
   const installed = readManifest(project);
-  const currentSpecs = [...coreWorkflowFiles(), ...resolvedAdapters().flatMap((adapter) => adapter.files()).map((file) => ({ ...file, ownershipClass: "managed" as const }))];
+  const currentSpecs = [...coreWorkflowFiles(), ...resolvedAdapters().flatMap((adapter) => adapter.files()).map((file) => ({ ...file, ownershipClass: OWNERSHIP_CLASS.MANAGED }))];
   const plan: PlannedWrite[] = [];
   for (const [path, group] of uninstallGroups(installed, currentSpecs)) {
     const target = safeTarget(project, path);
@@ -193,7 +194,7 @@ export const doctor = (root: string, strict = false): string => {
   if (read.status === "missing") return "ERROR: .agents/aidlc/manifest.json is missing. Run npx @felixdotgo/aidlc-kit init --yes.";
   if (read.status === "invalid") return "ERROR: workflow manifest is invalid JSON.";
   const parsed = read.value;
-  if (parsed.remoteUpdates || parsed.source !== "local-package-assets" || (parsed.managedBy !== "aidlc-kit" && parsed.managedBy !== "aidlc-workflow")) return "ERROR: workflow manifest violates local-only asset policy.";
+  if (parsed.remoteUpdates || parsed.source !== MANIFEST_SOURCE.LOCAL_PACKAGE_ASSETS || (parsed.managedBy !== MANAGED_BY.AIDLC_KIT && parsed.managedBy !== MANAGED_BY.AIDLC_WORKFLOW)) return "ERROR: workflow manifest violates local-only asset policy.";
   if (typeof parsed.schemaVersion === "number" && parsed.schemaVersion > 2) return `ERROR: installed manifest schema ${parsed.schemaVersion} is newer than this CLI supports.`;
   const manifest = readManifest(root);
   if (!manifest) return strict ? "ERROR: legacy manifest requires an explicit user-run npm/npx upgrade." : "WARN: legacy manifest detected; no registry check was performed.";

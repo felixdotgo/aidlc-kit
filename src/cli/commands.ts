@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_UI_PORT, DIAGNOSTIC_LEVEL, ENV, LOOP_ACTION } from "../model.js";
 import { doctor, doctorData, status, statusData } from "../installer.js";
 import { applyMcpSetup, planMcpSetup, type McpSetupOptions } from "../mcp-setup.js";
 import { loadProjectConfig, resolveProfiles } from "../profiles.js";
@@ -16,9 +17,14 @@ import { confirmPlan, mcpSetupSelections } from "./prompt.js";
 /** `loop leases [--task-id ID] [--root PATH] [--json] [--clear-stale]` and
  * `loop migrate-data [--root PATH] [--json] [--dry-run]`: forwarded to
  * loop-entry.mjs as `<action> [task-id] <root> [switches]`. */
-const loopDiagnosticArgs = (action: "leases" | "migrate-data", args: string[]): { root: string; argv: string[] } => {
-  const allowedSwitches = action === "leases" ? ["--json", "--clear-stale"] : ["--json", "--dry-run"];
-  const allowedValues = action === "leases" ? ["--task-id", "--root"] : ["--root"];
+const LOOP_COMMAND_ACTIONS: readonly string[] = [
+  LOOP_ACTION.UP, LOOP_ACTION.DOWN, LOOP_ACTION.STOP, LOOP_ACTION.ENV, LOOP_ACTION.START, LOOP_ACTION.STATUS,
+  LOOP_ACTION.RESUME, LOOP_ACTION.INTAKE, LOOP_ACTION.WORKER_IMAGE, LOOP_ACTION.LEASES, LOOP_ACTION.MIGRATE_DATA,
+];
+
+const loopDiagnosticArgs = (action: typeof LOOP_ACTION.LEASES | typeof LOOP_ACTION.MIGRATE_DATA, args: string[]): { root: string; argv: string[] } => {
+  const allowedSwitches = action === LOOP_ACTION.LEASES ? ["--json", "--clear-stale"] : ["--json", "--dry-run"];
+  const allowedValues = action === LOOP_ACTION.LEASES ? ["--task-id", "--root"] : ["--root"];
   const parsed = new Map<string, string>();
   const switches = new Set<string>();
   for (let index = 0; index < args.length; index += 1) {
@@ -30,18 +36,18 @@ const loopDiagnosticArgs = (action: "leases" | "migrate-data", args: string[]): 
     index += 1;
   }
   const root = resolve(parsed.get("--root") ?? ".");
-  return { root, argv: action === "leases" ? ["leases", parsed.get("--task-id") ?? "", root, ...switches] : ["migrate-data", root, ...switches] };
+  return { root, argv: action === LOOP_ACTION.LEASES ? [LOOP_ACTION.LEASES, parsed.get("--task-id") ?? "", root, ...switches] : [LOOP_ACTION.MIGRATE_DATA, root, ...switches] };
 };
 
 export const runLoopCommand = async (args: string[]): Promise<void> => {
   const action = args[0] ?? "";
-  if (!["up", "down", "stop", "env", "start", "status", "resume", "intake", "worker-image", "leases", "migrate-data"].includes(action)) throw new Error("Expected loop up, down, stop, env, start, status, intake, leases, migrate-data, or worker-image");
-  if (action === "up") return loopUp(args.slice(1));
-  if (action === "down") return loopDown(args.slice(1));
-  if (action === "stop") return loopStop(args.slice(1));
-  if (action === "env") return loopEnv(args.slice(1));
-  if (action === "status" && !args.includes("--task-id")) return loopOverview(args.slice(1));
-  if (action === "leases" || action === "migrate-data") {
+  if (!LOOP_COMMAND_ACTIONS.includes(action)) throw new Error("Expected loop up, down, stop, env, start, status, intake, leases, migrate-data, or worker-image");
+  if (action === LOOP_ACTION.UP) return loopUp(args.slice(1));
+  if (action === LOOP_ACTION.DOWN) return loopDown(args.slice(1));
+  if (action === LOOP_ACTION.STOP) return loopStop(args.slice(1));
+  if (action === LOOP_ACTION.ENV) return loopEnv(args.slice(1));
+  if (action === LOOP_ACTION.STATUS && !args.includes("--task-id")) return loopOverview(args.slice(1));
+  if (action === LOOP_ACTION.LEASES || action === LOOP_ACTION.MIGRATE_DATA) {
     const { root, argv } = loopDiagnosticArgs(action, args.slice(1));
     const child = spawn(process.execPath, [join(root, ".agents", "aidlc", "scripts", "loop-entry.mjs"), ...argv], { stdio: "inherit" });
     const code = await new Promise<number | null>((resolveExit, rejectExit) => { child.once("error", rejectExit); child.once("exit", (exitCode) => resolveExit(exitCode)); });
@@ -57,7 +63,7 @@ export const runLoopCommand = async (args: string[]): Promise<void> => {
   }
   const root = resolve(parsed.get("--root") ?? ".");
   const script = join(root, ".agents", "aidlc", "scripts", "loop-entry.mjs");
-  const child = spawn(process.execPath, [script, action, parsed.get("--task-id") ?? "", root, parsed.get("--mode") ?? "", parsed.get("--provider") ?? "", parsed.get("--tag") ?? "", parsed.get("--title") ?? ""], { stdio: "inherit", env: { ...process.env, ...(parsed.has("--loop-env") ? { AIDLC_ENV_FILE: resolve(parsed.get("--loop-env") ?? "") } : {}) } });
+  const child = spawn(process.execPath, [script, action, parsed.get("--task-id") ?? "", root, parsed.get("--mode") ?? "", parsed.get("--provider") ?? "", parsed.get("--tag") ?? "", parsed.get("--title") ?? ""], { stdio: "inherit", env: { ...process.env, ...(parsed.has("--loop-env") ? { [ENV.AIDLC_ENV_FILE]: resolve(parsed.get("--loop-env") ?? "") } : {}) } });
   // Stay alive while the child runs so its own staged shutdown (stop after the
   // current turn → cancel the turn → exit) stays reachable. A terminal Ctrl-C
   // already reaches the child through the process group, so SIGINT is only
@@ -82,7 +88,7 @@ export const runLoopCommand = async (args: string[]): Promise<void> => {
 export const runUi = async (args: string[]): Promise<void> => {
   assertKnownOptions(args, UI_FLAGS);
   const reviewerTokenFile = value(args, "--reviewer-token-file");
-  const port = Number(value(args, "--port") ?? 4173);
+  const port = Number(value(args, "--port") ?? DEFAULT_UI_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be an integer between 1 and 65535");
   await serveDashboard({
     root: resolve(rootArg(args)), host: value(args, "--host") ?? "127.0.0.1", port, open: flags(args).has("--open"),
@@ -127,7 +133,7 @@ export const runDoctor = (args: string[]): void => {
   } else {
     const result = doctor(root, strict);
     console.log(result);
-    if (result.startsWith("ERROR:")) process.exitCode = 1;
+    if (result.startsWith(`${DIAGNOSTIC_LEVEL.ERROR}:`)) process.exitCode = 1;
   }
 };
 
