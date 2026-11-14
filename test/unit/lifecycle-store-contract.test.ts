@@ -54,10 +54,9 @@ const remoteHarness: Harness = {
 };
 
 for (const harness of [localHarness, remoteHarness]) {
-  test(`${harness.name} store: describe names its authority and policy carries the evidence source`, () => {
+  test(`${harness.name} store: policy carries the evidence source`, () => {
     const { store, cleanup } = harness.make();
     try {
-      assert.equal(store.describe().authority, harness.authority);
       assert.equal(typeof store.policy.evidenceSource, "string");
     } finally {
       cleanup();
@@ -159,9 +158,9 @@ test("remote store apply goes through the client with revisions and idempotency 
 
 test("the factory chooses the backend once from the fleet environment", async () => {
   const fleet = createLifecycleStore({ env: { AIDLC_FLEET_URL: "http://localhost/mcp" }, root: "/tmp/project", client: {} });
-  assert.equal(fleet.describe().authority, "fleet");
+  assert.equal("warnings" in fleet, false); // only the local store collects derived-step warnings
   const local = createLifecycleStore({ env: {}, root: "/tmp/project" });
-  assert.equal(local.describe().authority, "local");
+  assert.equal(Array.isArray((local as any).warnings), true);
   const forced = createLifecycleStore({ env: {}, root: "/tmp/project", authority: "fleet", client: {} });
-  assert.equal(forced.describe().authority, "fleet");
+  assert.equal("warnings" in forced, false);
 });

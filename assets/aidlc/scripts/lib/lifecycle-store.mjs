@@ -17,7 +17,6 @@ import { LOOP_MODE } from "./constants/index.mjs";
  * The lifecycle storage port.
  * @typedef {object} LifecycleStore
  * @property {{ evidenceSource: string }} policy per-backend values used by shared handlers
- * @property {() => { authority: string }} describe which authority backs the store (LOOP_MODE.LOCAL or LOOP_MODE.FLEET)
  * @property {() => ({ state: object, revision?: number } | Promise<{ state: object, revision?: number }>)} load
  *   loads the canonical state (the remote store also validates it); must run before the other operations
  * @property {(id: string) => (object | undefined)} loadTask the task by id, or undefined when unknown

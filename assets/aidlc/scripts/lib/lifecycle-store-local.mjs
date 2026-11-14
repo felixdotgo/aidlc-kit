@@ -1,8 +1,8 @@
 /**
  * Local lifecycle store: the LifecycleStore port over the project's lifecycle state (load, save under the lock the caller holds).
  */
-import { loadState, loadTask, nextAction, rebuildLessonIndex, renderViews, saveState } from "./runtime.mjs";
-import { DIAGNOSTIC_CODE, LOOP_MODE } from "./constants/index.mjs";
+import { loadState, loadTask, nextAction, ownEntry, rebuildLessonIndex, renderViews, saveState } from "./runtime.mjs";
+import { DIAGNOSTIC_CODE } from "./constants/index.mjs";
 
 /** Evidence source recorded by the local CLI when `evidence add` gets no --source. */
 const LOCAL_EVIDENCE_SOURCE = "local Node.js script";
@@ -27,13 +27,12 @@ export const createLocalLifecycleStore = ({ root, state: loaded }) => {
   return {
     policy: { evidenceSource: LOCAL_EVIDENCE_SOURCE },
     warnings,
-    describe: () => ({ authority: LOOP_MODE.LOCAL }),
     load: () => {
       state ??= loadState(root);
       return { state };
     },
     loadTask: (id) => loadTask(root, id, state),
-    beginUpdate: (id) => ({ state, task: state.tasks[id] }),
+    beginUpdate: (id) => ({ state, task: ownEntry(state.tasks, id) }),
     nextAction: (task) => nextAction(task, root),
     saveTasks: (tasks, { rebuildLessons = false } = {}) => {
       const archived = saveState(root, state);

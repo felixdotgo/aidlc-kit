@@ -7,7 +7,7 @@ import { createRemoteReviewerClient, createRemoteStateClient, featureConfig, rem
 import { compileContext } from "./lib/context-runtime.mjs";
 import { ARG_POLICY, EXIT_CODE, FAIL_FORMAT, fail, parseArguments } from "./lib/cli.mjs";
 import { explainFleetConflict } from "./lib/loop-holder.mjs";
-import { assertFeaturePrerequisites, checkGate, closeTask, createTask, handoffTask, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, rewriteLocalCommandsInText, splitCsv, transitionTask, upsertFeatureMember } from "./lib/store.mjs";
+import { assertFeaturePrerequisites, checkGate, closeTask, createTask, handoffTask, ownEntry, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, rewriteLocalCommandsInText, splitCsv, transitionTask, upsertFeatureMember } from "./lib/store.mjs";
 import { createLifecycleStore } from "./lib/lifecycle-store.mjs";
 import { remoteAction } from "./lib/lifecycle-store-remote.mjs";
 import { sharedHandlers } from "./lib/state-commands.mjs";
@@ -66,7 +66,7 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
 
   const store = createLifecycleStore({ authority: LOOP_MODE.FLEET, client, root });
   const { state, revision } = await store.load();
-  const previous = state.tasks[id];
+  const previous = ownEntry(state.tasks, id);
   // --- Routes shared with the local CLI --------------------------------------
   const shared = sharedHandlers[route];
   if (shared) {
@@ -138,7 +138,7 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
       if (target !== PHASE.DONE && option("--final-commit") !== undefined) throw new Error("--final-commit is only accepted with --to done");
       if (target === PHASE.DONE && task.featureId) assertFeaturePrerequisites(state, task, (await client.featureGet(task.featureId))?.feature);
       transitionTask(clone, id, target);
-      task = clone.tasks[id];
+      task = ownEntry(clone.tasks, id);
       if (target === PHASE.DONE) { const finalCommit = option("--final-commit") ?? headCommit(root); if (finalCommit !== undefined) recordTaskCommit(task, TASK_COMMIT_FIELD.FINALCOMMIT, finalCommit); }
       task.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, detail: `Audited transition ${previous.phase} → ${target}: ${reason}`, recordedAt: now() });
     } else if (route === "lesson record") {
@@ -165,11 +165,11 @@ export const runRemoteReview = async (argv, client, git = {}) => {
   const snapshotId = required(option("--snapshot"), "--snapshot");
   const source = required(option("--source"), "--source");
   const current = await client.get();
-  if (!Number.isSafeInteger(current?.revision) || !current.state?.tasks?.[taskId]) throw new Error("Task is absent from canonical remote state");
+  if (!Number.isSafeInteger(current?.revision) || !ownEntry(current.state?.tasks, taskId)) throw new Error("Task is absent from canonical remote state");
   const inbox = await client.inbox();
   if (!Array.isArray(inbox)) throw new Error("Remote gate inbox returned invalid data");
   const snapshot = inbox.find((entry) => entry.id === snapshotId && entry.taskId === taskId);
-  if (!snapshot || current.state.tasks[taskId].gate !== snapshot.gate || current.state.tasks[taskId].status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error("Gate snapshot is stale or does not match the waiting task");
+  if (!snapshot || ownEntry(current.state.tasks, taskId).gate !== snapshot.gate || ownEntry(current.state.tasks, taskId).status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error("Gate snapshot is stale or does not match the waiting task");
   let integrationCommit;
   if (snapshot.gate === GATE.G2_CODEREVIEW) {
     if (!/^[a-f0-9]{40}$/i.test(snapshot.integrationCommit ?? "")) throw new Error("G2 snapshot has no valid integration commit");
@@ -177,9 +177,9 @@ export const runRemoteReview = async (argv, client, git = {}) => {
     if (integrationCommit !== snapshot.integrationCommit.toLowerCase()) throw new Error("Integration branch remote ref changed since G2 snapshot; review a fresh snapshot");
   }
   const saved = await client.approve(current.revision, taskId, snapshotId, source, integrationCommit);
-  const task = saved?.state?.tasks?.[taskId];
+  const task = ownEntry(saved?.state?.tasks, taskId);
   if (!Number.isSafeInteger(saved?.revision) || !task) throw new Error("Remote coordination did not confirm gate approval");
-  return { ok: true, result: { task, revision: saved.revision }, nextAction: remoteAction(saved.nextActions?.[taskId]) };
+  return { ok: true, result: { task, revision: saved.revision }, nextAction: remoteAction(ownEntry(saved.nextActions, taskId)) };
 };
 
 export const runRemoteFeature = async (argv, client) => {
@@ -208,19 +208,19 @@ export const runRemoteFeature = async (argv, client) => {
     if (!tasks.length || new Set(tasks).size !== tasks.length) throw new Error("Feature requires unique initial tasks");
     const canonical = await client.get();
     if (!canonical?.state?.tasks) throw new Error("Remote lifecycle state unavailable");
-    for (const id of tasks) if (canonical.state.tasks[id]?.featureId !== featureId) throw new Error(`Create canonical task ${id} with --feature ${featureId} before feature create`);
+    for (const id of tasks) if (ownEntry(canonical.state.tasks, id)?.featureId !== featureId) throw new Error(`Create canonical task ${id} with --feature ${featureId} before feature create`);
     next = { schemaVersion: 1, id: featureId, integrationBranch: required(option("--branch"), "--branch"), tasks: tasks.map((id) => ({ id, dependsOn: [] })) };
   } else {
     if (!feature) throw new Error(`Unknown feature: ${featureId}`);
     const canonical = await client.get();
     if (!canonical?.state?.tasks) throw new Error("Remote lifecycle state unavailable");
-    if (canonical.state.tasks[taskId] && canonical.state.tasks[taskId].featureId !== featureId) throw new Error(`Declare feature membership before task creation: ${taskId}`);
+    if (ownEntry(canonical.state.tasks, taskId) && ownEntry(canonical.state.tasks, taskId).featureId !== featureId) throw new Error(`Declare feature membership before task creation: ${taskId}`);
     next = structuredClone(feature);
     const dependsOn = splitCsv(option("--depends-on")) ?? [];
     upsertFeatureMember(next, taskId, dependsOn);
   }
   const saved = await client.featureApply(current.revision, next);
-  const canonical = saved?.fleet?.features?.[featureId];
+  const canonical = ownEntry(saved?.fleet?.features, featureId);
   if (!canonical) throw new Error("Remote feature service did not confirm manifest mutation");
   return { ok: true, result: { feature: canonical, revision: saved.revision } };
 };
@@ -238,7 +238,7 @@ export const runRemoteLease = async (argv, client) => {
     const leaseMs = option("--lease-ms") === undefined ? REMOTE_LEASE_MS.DEFAULT : Number(option("--lease-ms"));
     if (!Number.isSafeInteger(leaseMs) || leaseMs < REMOTE_LEASE_MS.MIN || leaseMs > REMOTE_LEASE_MS.MAX) throw new Error("--lease-ms must be 60000..3600000");
     const saved = await client.runClaim(current.revision, taskId, leaseMs);
-    const lease = saved?.fleet?.leads?.[taskId];
+    const lease = ownEntry(saved?.fleet?.leads, taskId);
     if (!Number.isSafeInteger(lease?.epoch) || !lease.expiresAt) throw new Error("Remote fleet service did not confirm lead claim");
     return { ok: true, result: { taskId, epoch: lease.epoch, expiresAt: lease.expiresAt, fleetRevision: saved.revision } };
   }

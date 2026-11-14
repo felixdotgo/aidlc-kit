@@ -31,6 +31,6 @@ export { COMMAND_PLACEHOLDER, LIFECYCLE_COMMAND, formatCommand, formatRemoteComm
 export { lessonIndexPath, memoryRegistryPath, stateLockPath, statePath } from "./core/paths.mjs";
 export { emptyState, loadState, loadTask, saveState } from "./core/persist.mjs";
 export { formatDiagnostics, formatGateView, gateView, renderViews, renderWorkplan, workplanScope } from "./core/render.mjs";
-export { digest, terminal } from "./core/shared.mjs";
+export { digest, ownEntry, setOwnEntry, terminal } from "./core/shared.mjs";
 export { listTaskSummaries } from "./core/task-list.mjs";
 export { validateState } from "./core/validate.mjs";

@@ -68,14 +68,14 @@ export const hasReview = (task) => {
 
 /** Count failed verification evidence per area. */
 const verifyFailuresByArea = (task, evidence) => {
-  const verifyFailures = {};
+  const counts = new Map();
   for (const item of evidence) {
     if (VERIFICATION_EVIDENCE_KINDS.includes(item.kind) && item.result === EVIDENCE_RESULT.FAIL) {
       const area = item.area ?? (task.areas.length === 1 ? task.areas[0] : UNSCOPED_AREA);
-      verifyFailures[area] = (verifyFailures[area] ?? 0) + 1;
+      counts.set(area, (counts.get(area) ?? 0) + 1);
     }
   }
-  return verifyFailures;
+  return Object.fromEntries(counts);
 };
 
 /** Failed verify/review counts of the current build and whether the repair bounds are exhausted. */
@@ -83,7 +83,7 @@ export const repairBounds = (task) => {
   const evidence = currentBuildEvidence(task);
   const verifyFailures = verifyFailuresByArea(task, evidence);
   const reviewFailures = evidence.filter((item) => item.kind === EVIDENCE_KIND.REVIEW && item.result === EVIDENCE_RESULT.FAIL).length;
-  const exhaustedAreas = Object.keys(verifyFailures).filter((area) => verifyFailures[area] >= VERIFY_FAILURE_LIMIT).sort();
+  const exhaustedAreas = Object.entries(verifyFailures).filter(([, count]) => count >= VERIFY_FAILURE_LIMIT).map(([area]) => area).sort();
   return {
     verifyFailures,
     reviewFailures,

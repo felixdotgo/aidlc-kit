@@ -1,4 +1,4 @@
-import { checkGate, failEntry, formatDiagnostics, loadState, option, parseArguments, rootOption, validateArguments } from "./lib/runtime.mjs";
+import { checkGate, failEntry, formatDiagnostics, loadState, option, ownEntry, parseArguments, rootOption, validateArguments } from "./lib/runtime.mjs";
 import { EXIT_CODE } from "./lib/cli.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { DIAGNOSTIC_LEVEL } from "./lib/constants/index.mjs";
@@ -11,7 +11,7 @@ try {
   const root = rootOption(parsed);
   const [id] = parsed.positionals;
   const state = loadState(root);
-  const task = state.tasks[id];
+  const task = ownEntry(state.tasks, id);
   const gate = option(parsed, "--gate") ?? task?.gate;
   if (!gate) throw new Error(`Unknown task: ${id}; pass --gate to check a gate contract without task state`);
   const diagnostics = checkGate(root, state, id, gate);

@@ -11,7 +11,7 @@ import {
 } from "../store-sqlite.mjs";
 import { archivedSummary, taskRecordContent } from "./archive.mjs";
 import { STATE_DB_REL, STATE_FILE_REL, statePath } from "./paths.mjs";
-import { digest, parseJsonText, terminal } from "./shared.mjs";
+import { digest, ownEntry, parseJsonText, terminal } from "./shared.mjs";
 import { validateState, validateTask } from "./validate.mjs";
 
 /** Schema version from which terminal tasks move to the archive. */
@@ -66,10 +66,25 @@ const recordedCheckpoint = (db) => {
   return { digest: meta[CHECKPOINT_DIGEST_META_KEY], pending: meta[CHECKPOINT_PENDING_META_KEY] ?? NO_DIGEST };
 };
 
-/** Digest of the checkpoint file as it is now; `undefined` when it cannot be read (absent or racing a rename). */
+/** True for checkpoint bytes that hold no state to protect: blank, truncated or not JSON. The next save restores them from the database. */
+const isRestorableProjection = (content) => {
+  if (!content.trim()) return true;
+  try {
+    JSON.parse(content);
+    return false;
+  } catch {
+    return true;
+  }
+};
+
+/**
+ * Digest of the checkpoint file as it is now; `undefined` when it cannot be read (absent or racing a rename) or is an
+ * empty/truncated/unparseable projection (nothing to overwrite: the database restores it).
+ */
 const currentCheckpointDigest = (root) => {
   try {
-    return digest(readFileSync(statePath(root)));
+    const bytes = readFileSync(statePath(root));
+    return isRestorableProjection(bytes.toString("utf8")) ? undefined : digest(bytes);
   } catch {
     return undefined;
   }
@@ -132,8 +147,8 @@ const archivedRecordContent = (root, id, summary, db) => {
 
 /** Load an active task or an archived task record (digest- and summary-verified). */
 export const loadTask = (root, id, state = loadState(root)) => {
-  if (state.tasks[id]) return state.tasks[id];
-  const summary = state.archive?.[id];
+  if (ownEntry(state.tasks, id)) return ownEntry(state.tasks, id);
+  const summary = ownEntry(state.archive, id);
   if (!summary) return undefined;
   const db = openStateDb(root);
   const content = archivedRecordContent(root, id, summary, db);
@@ -164,8 +179,8 @@ const writeArchiveRecord = (root, task, content, summary, persisted) => {
   } catch {
     throw new Error(`Archived task record conflicts: ${task.id}`);
   }
-  const authority = persisted?.tasks[task.id];
-  const conflicts = persisted?.archive?.[task.id]
+  const authority = ownEntry(persisted?.tasks, task.id);
+  const conflicts = ownEntry(persisted?.archive, task.id)
     || !authority
     || authority.createdAt !== task.createdAt
     || !terminal(orphan)

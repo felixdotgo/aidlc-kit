@@ -10,7 +10,7 @@ import {
 import { checkGate } from "./gates.mjs";
 import { readyTaskItems } from "./items.mjs";
 import { nextAction } from "./next-action.mjs";
-import { COMMIT_PATTERN, text } from "./shared.mjs";
+import { COMMIT_PATTERN, ownEntry, setOwnEntry, text } from "./shared.mjs";
 
 /** Title used when a requirement reduces to nothing usable. */
 const FALLBACK_TITLE = "Loop task";
@@ -80,17 +80,19 @@ export const acknowledgeSwitch = (state, tokens = []) => {
 };
 
 /** Create a task in `state`: normalises the title, rejects duplicate and case-colliding ids, validates the switch acknowledgement.
- * input: id, title, type, language, risk, areas[], featureId, featureExists (false rejects), baseCommit, switchFrom[].
+ * input: id, title, type, language, risk, areas[], featureId, featureExists (false rejects; may be a function, called only after the id and switch checks),
+ * baseCommit, switchFrom[].
  * Returns { task, acknowledged } where `acknowledged` are the prior tasks that received the resume diagnostic. */
 export const createTask = (state, input, recordedAt = new Date().toISOString()) => {
   const { id, featureId } = input;
   if (!id || !input.title) throw new Error("task create requires <task-id> and --title");
   const title = normalizeTitle(input.title);
-  if (state.tasks[id] || state.archive?.[id]) throw new Error(`Task already exists: ${id}; use task next ${id} to resume it`);
+  if (ownEntry(state.tasks, id) || ownEntry(state.archive, id)) throw new Error(`Task already exists: ${id}; use task next ${id} to resume it`);
   const collision = [...Object.keys(state.tasks), ...Object.keys(state.archive ?? {})].find((existing) => existing.toLowerCase() === id.toLowerCase());
   if (collision) throw new Error(`Task id collides case-insensitively with existing task: ${collision}`);
   const acknowledgedIds = acknowledgeSwitch(state, input.switchFrom);
-  if (featureId && input.featureExists === false) throw new Error(`Unknown feature: ${featureId}`);
+  const featureExists = typeof input.featureExists === "function" ? input.featureExists() : input.featureExists;
+  if (featureId && featureExists === false) throw new Error(`Unknown feature: ${featureId}`);
   const task = {
     id,
     title,
@@ -111,20 +113,20 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
     updatedAt: recordedAt
   };
   if (input.baseCommit !== undefined) recordTaskCommit(task, TASK_COMMIT_FIELD.BASECOMMIT, input.baseCommit);
-  const acknowledged = acknowledgedIds.map((ack) => state.tasks[ack]);
+  const acknowledged = acknowledgedIds.map((ack) => ownEntry(state.tasks, ack));
   for (const prior of acknowledged) {
     const detail = `Switch acknowledged: created ${id} while ${prior.id} was actionable; ${prior.id} keeps its state — resume with task next ${prior.id}`;
     prior.evidence.push(diagnosticEvidence(`task create ${id}`, detail, recordedAt));
     prior.updatedAt = recordedAt;
   }
-  state.tasks[id] = task;
+  setOwnEntry(state.tasks, id, task);
   return { task, acknowledged };
 };
 
 /** Set an active task's status (active | blocked_on_user | paused) with the audit, gate and pause rules.
  * input: status, mode, reason, source, root (project root for the gate check). Returns the task. */
 export const setTaskStatus = (state, id, input, recordedAt = new Date().toISOString()) => {
-  const task = state.tasks[id];
+  const task = ownEntry(state.tasks, id);
   const { status } = input;
   if (!task || !SETTABLE_TASK_STATUSES.includes(status)) {
     throw new Error(
@@ -240,6 +242,7 @@ export const assertFeaturePrerequisites = (state, task, feature) => {
   if (!task.featureId) return;
   const member = feature?.tasks.find((entry) => entry.id === task.id);
   if (!member) throw new Error(`Task is missing from feature manifest: ${task.id}`);
-  const waitingOn = member.dependsOn.filter((dependency) => (state.tasks[dependency] ?? state.archive?.[dependency])?.status !== TASK_STATUS.DONE);
+  const statusOf = (dependency) => (ownEntry(state.tasks, dependency) ?? ownEntry(state.archive, dependency))?.status;
+  const waitingOn = member.dependsOn.filter((dependency) => statusOf(dependency) !== TASK_STATUS.DONE);
   if (waitingOn.length) throw new Error(`Feature prerequisites incomplete for ${task.id}: ${waitingOn.join(", ")}`);
 };

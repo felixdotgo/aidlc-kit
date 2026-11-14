@@ -8,6 +8,21 @@ import { sha256 } from "../util.mjs";
 /** Accepted shape of a git SHA recorded on a task. */
 export const COMMIT_PATTERN = /^[0-9a-f]{7,64}$/;
 
+/**
+ * Own-property lookup for records keyed by user-controlled ids: an id named like an Object.prototype member
+ * ("constructor", "toString", ...) is unknown, exactly like any other missing id. Tolerates a missing record.
+ */
+export const ownEntry = (record, key) => record !== undefined && record !== null && Object.hasOwn(record, key) ? record[key] : undefined;
+
+/**
+ * Store `value` as an own entry of `record` under `key`, even for the key "__proto__" (a plain assignment would replace the
+ * prototype and silently drop the entry); validation then reports an invalid key like any other.
+ */
+export const setOwnEntry = (record, key, value) => {
+  Object.defineProperty(record, key, { value, writable: true, enumerable: true, configurable: true });
+  return value;
+};
+
 /** True when the task status is terminal (done, closed or superseded). */
 export const terminal = (task) => TERMINAL_TASK_STATUSES.includes(task.status);
 /** The gate that guards the end of a phase. */

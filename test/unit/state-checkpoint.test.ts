@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -188,3 +188,54 @@ test("a reader between the state commit and the checkpoint write, or after a cra
   } finally { cleanup(root); }
 });
 
+
+const cli = (root: string, args: string[]) => spawnSync(process.execPath, [STATE_SCRIPT, ...args, "--root", root], { encoding: "utf8" });
+const VALID_CHECKPOINT = () => `${JSON.stringify({ schemaVersion: 4, tasks: { alpha: task("alpha") }, archive: {} }, null, 2)}\n`;
+const UNPARSEABLE_PROJECTIONS: Array<[string, (valid: string) => string]> = [
+  ["an empty file", () => ""],
+  ["a whitespace-only file", () => "  \n\t\n"],
+  ["truncated JSON", (valid) => valid.slice(0, Math.floor(valid.length / 2))],
+  ["non-JSON garbage", () => "<<<<<<< HEAD\nnot json at all\n"]
+];
+
+for (const [label, damage] of UNPARSEABLE_PROJECTIONS) {
+  test(`${label} as the checkpoint is not an external change: commands run and the next save restores the projection`, () => {
+    const root = projectWith(["alpha"]);
+    try {
+      assert.equal(cli(root, ["task", "list"]).status, 0);
+      writeFileSync(statePath(root), damage(readFileSync(statePath(root), "utf8")));
+      const read = cli(root, ["task", "list"]);
+      assert.equal(read.status, 0, read.stderr);
+      assert.match(read.stdout, /alpha/);
+      const write = cli(root, ["task", "create", "gamma", "--title", "Gamma", "--base-commit", "abcdef1"]);
+      assert.equal(write.status, 0, write.stderr);
+      const restored = JSON.parse(readFileSync(statePath(root), "utf8"));
+      assert.deepEqual(Object.keys(restored.tasks).sort(), ["alpha", "gamma"]);
+    } finally { cleanup(root); }
+  });
+}
+
+test("a parseable but different checkpoint is still blocked, including an empty-object projection", () => {
+  const root = projectWith(["alpha"]);
+  try {
+    loadState(root);
+    for (const different of ["{}\n", "null\n", "[]\n", `${JSON.stringify({ schemaVersion: 4, tasks: {}, archive: {}, extra: 1 })}\n`]) {
+      writeFileSync(statePath(root), different);
+      assert.throws(() => loadState(root), MISMATCH, different);
+    }
+    writeFileSync(statePath(root), VALID_CHECKPOINT());
+  } finally { cleanup(root); }
+});
+
+test("a dangling symlink at the state file path is refused and left in place (the pre-refactor code replaced it silently)", () => {
+  const root = mkdtempSync(join(tmpdir(), "aidlc-checkpoint-"));
+  try {
+    mkdirSync(join(root, ".agents/data/state"), { recursive: true });
+    symlinkSync(join(root, "elsewhere.json"), statePath(root));
+    const result = cli(root, ["task", "create", "t1", "--title", "T", "--base-commit", "abcdef1"]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /State path crosses a symlink: \.agents\/data\/state\/aidlc-state\.json/);
+    assert.equal(lstatSync(statePath(root)).isSymbolicLink(), true);
+    assert.equal(existsSync(join(root, "elsewhere.json")), false);
+  } finally { cleanup(root); }
+});

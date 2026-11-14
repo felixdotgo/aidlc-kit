@@ -1,4 +1,4 @@
-import { checkGate, failEntry, formatGateView, loadState, option, parseArguments, rootOption, validateArguments } from "./lib/runtime.mjs";
+import { checkGate, failEntry, formatGateView, loadState, option, ownEntry, parseArguments, rootOption, validateArguments } from "./lib/runtime.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { OUTPUT_FORMAT, OUTPUT_FORMATS, TASK_STATUS } from "./lib/constants/index.mjs";
 
@@ -10,7 +10,7 @@ try {
   const root = rootOption(parsed);
   const [id] = parsed.positionals;
   const state = loadState(root);
-  const task = state.tasks[id];
+  const task = ownEntry(state.tasks, id);
   if (!task) throw new Error(`Unknown active task: ${id}`);
   if (task.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error(`Task must be blocked_on_user before presenting ${task.gate}`);
   const format = option(parsed, "--format") ?? OUTPUT_FORMAT.MARKDOWN;

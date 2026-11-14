@@ -20,6 +20,7 @@ import {
   supersedeTask,
   transitionTask
 } from "./runtime.mjs";
+import { ownEntry } from "./store.mjs";
 import { readLiveLease } from "./loop-lease.mjs";
 import { listFeatures, loadFeature, readyFeatureTasks, saveFeature } from "./feature-store.mjs";
 import {
@@ -154,7 +155,7 @@ const createFeature = ({ root, state, parsed, id, emit }) => {
 const linkFeature = ({ root, state, parsed, args, id, now, persist, respond }) => {
   const taskId = args[3];
   const feature = loadFeature(root, id, state);
-  const task = state.tasks[taskId];
+  const task = ownEntry(state.tasks, taskId);
   const link = { featureId: id, taskId, dependsOn: splitCsv(option(parsed, "--depends-on")) ?? [] };
   linkFeatureTask(feature, task, () => listFeatures(root, state), link, now());
   saveFeature(root, feature, state);
@@ -164,7 +165,7 @@ const linkFeature = ({ root, state, parsed, args, id, now, persist, respond }) =
 
 const createTaskCommand = ({ root, state, parsed, id, now, persist, respond }) => {
   const featureId = option(parsed, "--feature");
-  const feature = featureId ? loadFeature(root, featureId, state) : undefined;
+  let feature;
   loadTask(root, id, state); // an unreadable archived record is reported before the duplicate-id check, as before
   const { task, acknowledged } = createTask(state, {
     id,
@@ -174,7 +175,11 @@ const createTaskCommand = ({ root, state, parsed, id, now, persist, respond }) =
     risk: option(parsed, "--risk"),
     areas: splitCsv(option(parsed, "--area")),
     featureId,
-    featureExists: featureId ? Boolean(feature) : undefined,
+    // The feature is loaded only after the duplicate-id, collision and switch checks, as before the refactor.
+    featureExists: featureId ? () => {
+      feature = loadFeature(root, featureId, state);
+      return Boolean(feature);
+    } : undefined,
     baseCommit: option(parsed, "--base-commit") ?? headCommit(root),
     switchFrom: splitCsv(option(parsed, "--switch-from"))
   }, now());
@@ -194,9 +199,9 @@ const transitionCommand = (context) => {
   if (mode !== TRANSITION_MODE.AUDITED || !reason?.trim() || !source?.trim()) {
     throw new Error("task transition requires --mode audited, --reason, and --source");
   }
-  const from = state.tasks[id]?.phase;
+  const from = ownEntry(state.tasks, id)?.phase;
   const target = option(parsed, "--to");
-  if (target === PHASE.DONE) requireFeaturePrerequisites(state.tasks[id]);
+  if (target === PHASE.DONE) requireFeaturePrerequisites(ownEntry(state.tasks, id));
   if (target !== PHASE.DONE && option(parsed, "--final-commit") !== undefined) {
     throw new Error("--final-commit is only accepted with --to done");
   }
@@ -218,7 +223,7 @@ const archiveCommand = (context) => {
   const reason = option(parsed, "--reason");
   const source = option(parsed, "--source");
   if (!reason?.trim() || !source?.trim()) throw new Error("task archive requires --reason and --source");
-  requireFeaturePrerequisites(state.tasks[id]);
+  requireFeaturePrerequisites(ownEntry(state.tasks, id));
   const task = transitionTask(state, id, PHASE.DONE);
   recordFinalCommit(task);
   task.evidence.push({
@@ -246,7 +251,7 @@ const closeCommand = ({ state, parsed, id, persist, respond }) => {
 
 const supersedeCommand = ({ state, parsed, id, persist, respond }) => {
   const task = supersedeTask(state, id, option(parsed, "--successor"), option(parsed, "--reason"), option(parsed, "--source"));
-  const successor = state.tasks[task.successorTaskId];
+  const successor = ownEntry(state.tasks, task.successorTaskId);
   persist([task, successor]);
   respond(task, { successor });
 };
@@ -342,7 +347,7 @@ export const sharedHandlers = {
 
 const recordLessonCommand = ({ state, parsed, args, id, persist, respond }) => {
   const lessonId = args[3];
-  const task = state.tasks[id];
+  const task = ownEntry(state.tasks, id);
   if (!task || !lessonId) throw new Error("lesson record requires active task id and lesson id");
   const source = option(parsed, "--source");
   const lesson = recordLesson(task, {
@@ -359,7 +364,7 @@ const recordLessonCommand = ({ state, parsed, args, id, persist, respond }) => {
 };
 
 const noLessonsCommand = ({ state, parsed, id, persist, respond }) => {
-  const task = state.tasks[id];
+  const task = ownEntry(state.tasks, id);
   if (!task) throw new Error("lesson none requires active task id");
   recordNoLessons(task, option(parsed, "--reason"), option(parsed, "--source"));
   persist([task], true);

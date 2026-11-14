@@ -13,7 +13,7 @@ import { hasApproval, hasAreaVerification, hasCurrentBuildApproval, hasReview, h
 import { loopPartitionStrict, partitionDiagnostics } from "./items.mjs";
 import { isLegacyG2Wait } from "./migrate.mjs";
 import { nextAction } from "./next-action.mjs";
-import { audited, phaseGate, terminal } from "./shared.mjs";
+import { audited, ownEntry, phaseGate, terminal } from "./shared.mjs";
 import { validateState } from "./validate.mjs";
 
 const INTENT_HEADINGS = Object.freeze(["## 📋 Problem", "## 🗺️ Affected areas", "## 💭 Assumptions", "## ❓ Open questions", "## 🎯 Scope"]);
@@ -78,7 +78,7 @@ export const transitionDiagnostics = (task, target) => {
 
 /** Move an active task to phase `target` when its diagnostics allow it; mutates and returns the task. */
 export const transitionTask = (state, id, target) => {
-  const task = state.tasks[id];
+  const task = ownEntry(state.tasks, id);
   if (!task) throw new Error(`Unknown active task: ${id}`);
   if (terminal(task)) throw new Error(`Terminal task cannot transition: ${id}`);
   const errors = transitionDiagnostics(task, target).filter(isError);
@@ -93,7 +93,7 @@ export const transitionTask = (state, id, target) => {
 
 /** Pause a task with a durable handoff record; an identical repeat is a no-op. */
 export const handoffTask = (state, id, kind, reason, source, recordedAt = new Date().toISOString()) => {
-  const task = state.tasks[id];
+  const task = ownEntry(state.tasks, id);
   if (!task || terminal(task) || !HANDOFF_KINDS.includes(kind)) throw new Error(`Task cannot enter handoff: ${id}`);
   audited(reason, source);
   if (task.handoff) {
@@ -109,7 +109,7 @@ export const handoffTask = (state, id, kind, reason, source, recordedAt = new Da
 
 /** Close a task without completing it; an identical repeat is a no-op. */
 export const closeTask = (state, id, reason, source, recordedAt = new Date().toISOString()) => {
-  const task = state.tasks[id];
+  const task = ownEntry(state.tasks, id);
   if (!task || task.status === TASK_STATUS.DONE || task.status === TASK_STATUS.SUPERSEDED) throw new Error(`Task cannot be closed: ${id}`);
   audited(reason, source);
   if (task.status === TASK_STATUS.CLOSED) {
@@ -136,8 +136,8 @@ const isFreshSuccessor = (successor, id) => {
 
 /** Supersede a task by a fresh successor task; an identical repeat is a no-op. */
 export const supersedeTask = (state, id, successorId, reason, source, recordedAt = new Date().toISOString()) => {
-  const task = state.tasks[id];
-  const successor = state.tasks[successorId];
+  const task = ownEntry(state.tasks, id);
+  const successor = ownEntry(state.tasks, successorId);
   audited(reason, source);
   const unsupersedable = !task
     || task.status === TASK_STATUS.DONE
@@ -164,7 +164,7 @@ export const supersedeTask = (state, id, successorId, reason, source, recordedAt
 
 /** Reopen a handed-off build task at G1 (plan phase), recording a failing G1 approval. */
 export const reopenTask = (state, id, target, reason, source, recordedAt = new Date().toISOString()) => {
-  const task = state.tasks[id];
+  const task = ownEntry(state.tasks, id);
   audited(reason, source);
   const cannotReopen = !task
     || target !== PHASE.PLAN
@@ -289,10 +289,10 @@ const GATE_CHECKS = Object.freeze({
 
 /** All diagnostics for presenting or approving `gate` on a task; a passing check ends with a GATE_OK info entry. */
 export const checkGate = (root, state, taskId, gate) => {
-  const task = state.tasks[taskId];
+  const task = ownEntry(state.tasks, taskId);
   if (!task) return [errorDiagnostic(DIAGNOSTIC_CODE.TASK_UNKNOWN, `Unknown active task: ${taskId}`)];
   const diagnostics = taskFieldDiagnostics(task, taskId, gate);
-  diagnostics.push(...(GATE_CHECKS[gate]?.(root, task) ?? []));
+  diagnostics.push(...(ownEntry(GATE_CHECKS, gate)?.(root, task) ?? []));
   if (!diagnostics.some(isError)) {
     diagnostics.push({ level: DIAGNOSTIC_LEVEL.INFO, code: DIAGNOSTIC_CODE.GATE_OK, message: `${gate} checks passed for ${taskId}` });
   }
@@ -301,10 +301,10 @@ export const checkGate = (root, state, taskId, gate) => {
 
 /** Record the human approval of `gate` and advance the task; returns { task, nextAction, idempotent }. */
 export const approveAndAdvance = (root, state, taskId, gate, source, recordedAt = new Date().toISOString()) => {
-  const task = state.tasks[taskId];
+  const task = ownEntry(state.tasks, taskId);
   if (!task) throw new Error(`Unknown active task: ${taskId}`);
   if (CLOSED_TASK_STATUSES.includes(task.status) || task.handoff) throw new Error(`Terminal or handed-off task cannot approve ${gate}`);
-  const target = GATE_TARGET[gate];
+  const target = ownEntry(GATE_TARGET, gate);
   if (!target) throw new Error(`Gate ${gate} cannot be approved`);
   if (task.phase === target) return { task, nextAction: nextAction(task, root), idempotent: true };
   if (task.gate !== gate || task.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error(`Task must be blocked_on_user at ${gate}`);

@@ -10,7 +10,7 @@ import {
 } from "../constants/index.mjs";
 import { archiveRecordPath } from "./archive.mjs";
 import { readyTaskItems } from "./items.mjs";
-import { COMMIT_PATTERN, invalidAreas, iso, phaseGate, text } from "./shared.mjs";
+import { COMMIT_PATTERN, invalidAreas, iso, ownEntry, phaseGate, text } from "./shared.mjs";
 
 /** Schema version from which the archive catalog is required. */
 const ARCHIVE_SCHEMA_VERSION = 3;
@@ -212,11 +212,11 @@ const assertStateShape = (value) => {
 const assertSuccessorLinks = (references) => {
   for (const [id, item] of Object.entries(references)) {
     if (item.successorTaskId) {
-      const successor = references[item.successorTaskId];
+      const successor = ownEntry(references, item.successorTaskId);
       if (!successor || successor.id === id || successor.predecessorTaskId !== id) throw new Error(`Invalid successor link: ${id}`);
     }
     if (item.predecessorTaskId) {
-      const predecessor = references[item.predecessorTaskId];
+      const predecessor = ownEntry(references, item.predecessorTaskId);
       const brokenPredecessor = !predecessor
         || predecessor.id === id
         || predecessor.status !== TASK_STATUS.SUPERSEDED
@@ -228,7 +228,7 @@ const assertSuccessorLinks = (references) => {
     while (cursor.successorTaskId) {
       if (seen.has(cursor.successorTaskId)) throw new Error(`Cyclic successor link: ${id}`);
       seen.add(cursor.successorTaskId);
-      cursor = references[cursor.successorTaskId];
+      cursor = ownEntry(references, cursor.successorTaskId);
     }
   }
 };
@@ -238,7 +238,7 @@ export const validateState = (value) => {
   assertStateShape(value);
   for (const [id, task] of Object.entries(value.tasks)) validateTask(id, task);
   for (const [id, item] of Object.entries(value.archive ?? {})) {
-    if (value.tasks[id]) throw new Error(`Task exists in active and archive state: ${id}`);
+    if (ownEntry(value.tasks, id)) throw new Error(`Task exists in active and archive state: ${id}`);
     validateArchiveSummary(id, item);
   }
   assertSuccessorLinks({ ...(value.archive ?? {}), ...value.tasks });
