@@ -1,10 +1,11 @@
 import { lstatSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { acquireHolder, clearStaleHolder, describeHolder, GUARD_STALE_MS, LEASE_TTL_MS, readHolder } from "./loop-holder.mjs";
+import { HOLDER_ACTIVITY, ID_PATTERN, LEASE_STATE } from "./constants/index.mjs";
 
-const idPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const ACTIVITY_WAITING = "waiting";
 export function assertLoopPath(root, taskId, suffix = ".json") {
-  if (!idPattern.test(taskId)) throw new Error(`Invalid task id: ${taskId}`);
+  if (!ID_PATTERN.test(taskId)) throw new Error(`Invalid task id: ${taskId}`);
   const base = resolve(root);
   let cursor = base;
   for (const part of [".agents", "data", "loop", `${taskId}${suffix}`]) {
@@ -43,9 +44,9 @@ export function readTaskLease(root, taskId) {
  * pid is alive. A corrupt lease fails closed. */
 export function readLiveLease(root, taskId) {
   const entry = readTaskLease(root, taskId);
-  if (entry.state === "corrupt") throw new Error(`Corrupt loop lease: ${describeHolder(entry)}`);
-  if (entry.state !== "live") return null;
-  if (entry.version === 2 && entry.holder.activity !== "turn") return null;
+  if (entry.state === LEASE_STATE.CORRUPT) throw new Error(`Corrupt loop lease: ${describeHolder(entry)}`);
+  if (entry.state !== LEASE_STATE.LIVE) return null;
+  if (entry.version === 2 && entry.holder.activity !== HOLDER_ACTIVITY.TURN) return null;
   return entry.holder;
 }
 
@@ -53,10 +54,10 @@ export function readLiveLease(root, taskId) {
 function migrateLegacySupervisorLease(root, taskId) {
   const legacy = assertLoopPath(root, taskId, ".supervisor.lease");
   const entry = readHolder(legacy, { ttlMs: LEASE_TTL_MS });
-  if (entry.state === "live") throw new Error(`A loop from a previous aidlc-kit version is still running for ${taskId} (pid ${entry.holder.pid}, ${legacy}); stop the loop daemon and any \`loop start\` before upgrading, then retry`);
-  if (entry.state !== "absent") {
+  if (entry.state === LEASE_STATE.LIVE) throw new Error(`A loop from a previous aidlc-kit version is still running for ${taskId} (pid ${entry.holder.pid}, ${legacy}); stop the loop daemon and any \`loop start\` before upgrading, then retry`);
+  if (entry.state !== LEASE_STATE.ABSENT) {
     const cleared = clearStaleHolder(legacy, { ttlMs: LEASE_TTL_MS });
-    if (!cleared && readHolder(legacy, { ttlMs: LEASE_TTL_MS }).state !== "absent") throw new Error(`${describeHolder(entry)} (legacy supervisor lease)`);
+    if (!cleared && readHolder(legacy, { ttlMs: LEASE_TTL_MS }).state !== LEASE_STATE.ABSENT) throw new Error(`${describeHolder(entry)} (legacy supervisor lease)`);
   }
   const legacyGuard = assertLoopPath(root, taskId, ".supervisor.guard");
   try { if (Date.now() - lstatSync(legacyGuard).mtimeMs > GUARD_STALE_MS) unlinkSync(legacyGuard); }
@@ -67,7 +68,7 @@ function migrateLegacySupervisorLease(root, taskId) {
  * human may approve gates) or "turn" (a loop run is executing; gate approval is
  * refused). `label` names the caller in the busy error. Returns the holder
  * handle (`assertOwned`, `setActivity`, `heartbeat`, `release`). */
-export function acquireTaskLease(root, taskId, { activity = "waiting", label = "loop", purpose = `loop ${activity}`, onWarning } = {}) {
+export function acquireTaskLease(root, taskId, { activity = ACTIVITY_WAITING, label = "loop", purpose = `loop ${activity}`, onWarning } = {}) {
   const path = loopLeasePath(root, taskId);
   const key = heldKey(root, taskId);
   if (held.has(key)) throw new Error(`Task ${taskId} already has a live ${label} in this process: ${describeHolder(readTaskLease(root, taskId))}`);
@@ -90,6 +91,6 @@ export function heldTaskLease(root, taskId) {
 /** Compatibility wrapper: acquire the task lease for a loop run (activity
  * "turn") and return its release function. */
 export function acquireLoopLease(root, taskId, runId) {
-  const handle = acquireTaskLease(root, taskId, { activity: "turn", label: "loop runner", purpose: `loop run ${runId}` });
+  const handle = acquireTaskLease(root, taskId, { activity: HOLDER_ACTIVITY.TURN, label: "loop runner", purpose: `loop run ${runId}` });
   return () => handle.release();
 }

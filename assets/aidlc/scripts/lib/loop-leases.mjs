@@ -8,10 +8,15 @@ import { join, resolve } from "node:path";
 import { ASSIGNMENT_STATE_LABELS, assignmentReadPath, assignmentRemedy, showLocalAssignments } from "./assignment-store.mjs";
 import { isRegularFile, legacyTaskRuntimePath, taskRuntimePath } from "./task-runtime.mjs";
 import { CLEAR_STALE_COMMAND, clearStaleHolder, explainHolder, formatAge, GUARD_STALE_MS, LEASE_TTL_MS, LOCK_TTL_MS, pidAlive, readGuard, readHolder } from "./loop-holder.mjs";
+import { CLAIM_STATUS, HOLDER_ACTIVITY, ID_PATTERN, JOB_STATUS, LEASE_STATE } from "./constants/index.mjs";
 
 export const LEASES_SCHEMA_VERSION = 1;
-const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const STATE_LOCK_STALE_MS = 30000;
+const ENTRY_KIND = Object.freeze({ GUARD: "guard", LEASE: "lease", LOCK: "lock", CLAIM: "claim", LEFTOVER: "leftover" });
+const ENTRY_CATEGORY = Object.freeze({
+  GUARD: "guard", DAEMON: "daemon", TASK: "task", LEGACY: "legacy", ASSIGNMENT_LOCK: "assignment-lock", STATE_LOCK: "state-lock",
+  CLAIM: "claim", FLEET_LEAD: "fleet-lead", FLEET_SUPERVISOR: "fleet-supervisor", FLEET_JOB: "fleet-job",
+});
 
 const loopDir = (root) => join(root, ".agents", "data", "loop");
 const assignmentsDir = (root) => join(loopDir(root), "assignments");
@@ -32,20 +37,20 @@ function holderFields(entry) {
 }
 
 function remedyFor(entry, liveRemedy) {
-  if (entry.state === "live") return liveRemedy;
+  if (entry.state === LEASE_STATE.LIVE) return liveRemedy;
   return explainHolder(entry).remedy;
 }
 
 function holderEntry({ category, kind, scope, entry, blocks, liveRemedy, ttlMs, clearable = true }) {
-  const effectiveBlocks = entry.state === "stale" ? `nothing while stale (the next acquire reclaims it); it was held for: ${blocks}` : blocks;
+  const effectiveBlocks = entry.state === LEASE_STATE.STALE ? `nothing while stale (the next acquire reclaims it); it was held for: ${blocks}` : blocks;
   return { category, kind, scope, path: entry.path, state: entry.state, reason: entry.reason, ...holderFields(entry), blocks: effectiveBlocks, remedy: remedyFor(entry, liveRemedy), clearable: clearable && entry.reclaimable, ttlMs };
 }
 
-function guardEntry(path, scope, category = "guard") {
+function guardEntry(path, scope, category = ENTRY_CATEGORY.GUARD) {
   const guard = readGuard(path);
   if (!guard) return null;
   return {
-    category, kind: "guard", scope, path, state: guard.live ? "live" : "stale",
+    category, kind: ENTRY_KIND.GUARD, scope, path, state: guard.live ? LEASE_STATE.LIVE : LEASE_STATE.STALE,
     reason: guard.live ? `held for ${formatAge(guard.ageMs)}` : `abandoned (${formatAge(guard.ageMs)} old)`,
     holder: null, heartbeatAt: null, expiresAt: null,
     blocks: "concurrent reclaim/heartbeat/release of the guarded holder (held for milliseconds)",
@@ -57,29 +62,29 @@ function guardEntry(path, scope, category = "guard") {
 function stateLockEntry(root) {
   const path = join(root, ".agents", "data", "state", ".aidlc-state.lock");
   const entry = readHolder(path, { ttlMs: STATE_LOCK_STALE_MS });
-  if (entry.state === "absent") return null;
+  if (entry.state === LEASE_STATE.ABSENT) return null;
   // The state lock reclaims itself when its pid is gone AND it is >=30s old.
   let state = entry.state;
-  if (entry.holder) state = pidAlive(entry.holder.pid) || entry.ageMs < STATE_LOCK_STALE_MS ? "live" : "stale";
+  if (entry.holder) state = pidAlive(entry.holder.pid) || entry.ageMs < STATE_LOCK_STALE_MS ? LEASE_STATE.LIVE : LEASE_STATE.STALE;
   return {
-    category: "state-lock", kind: "lock", scope: "lifecycle-state", path, state, reason: entry.holder ? (pidAlive(entry.holder.pid) ? "held" : `pid ${entry.holder.pid} is not running`) : entry.reason,
+    category: ENTRY_CATEGORY.STATE_LOCK, kind: ENTRY_KIND.LOCK, scope: "lifecycle-state", path, state, reason: entry.holder ? (pidAlive(entry.holder.pid) ? "held" : `pid ${entry.holder.pid} is not running`) : entry.reason,
     ...holderFields(entry),
     blocks: "every lifecycle mutation (state.mjs) waits up to 5s for it",
-    remedy: state === "live" ? "Short-lived; wait for the lifecycle command to finish" : "Reclaimed automatically by the next lifecycle command (pid gone and at least 30s old); leases never removes it",
+    remedy: state === LEASE_STATE.LIVE ? "Short-lived; wait for the lifecycle command to finish" : "Reclaimed automatically by the next lifecycle command (pid gone and at least 30s old); leases never removes it",
     clearable: false, ttlMs: STATE_LOCK_STALE_MS,
   };
 }
 
 function taskLeaseBlocks(taskId, entry) {
-  const turn = entry.version === 2 ? entry.holder?.activity === "turn" : entry.version === 1;
+  const turn = entry.version === 2 ? entry.holder?.activity === HOLDER_ACTIVITY.TURN : entry.version === 1;
   return turn
     ? `another loop runner/supervisor for ${taskId}, and state.mjs gate approve ${taskId} (a turn is running)`
     : `another loop runner/supervisor for ${taskId} (gate approval is allowed while it waits)`;
 }
 
 function claimState(effective) {
-  if (effective === "leased" || effective === "reported") return "live";
-  if (effective === "expired" || effective === "uncertain") return "expired";
+  if (effective === CLAIM_STATUS.LEASED || effective === CLAIM_STATUS.REPORTED) return LEASE_STATE.LIVE;
+  if (effective === LEASE_STATE.EXPIRED || effective === CLAIM_STATUS.UNCERTAIN) return LEASE_STATE.EXPIRED;
   return effective;
 }
 
@@ -88,13 +93,13 @@ function collectClaims(root, taskId) {
   let value, recordPath;
   try { recordPath = assignmentReadPath(root, taskId); value = showLocalAssignments(root, taskId); }
   catch (error) {
-    return [{ category: "claim", kind: "claim", scope: `assignments:${taskId}`, path: recordPath ?? join(assignmentsDir(root), `${taskId}.json`), state: "corrupt", reason: error.message, holder: null, heartbeatAt: null, expiresAt: null, blocks: `every assignment command for ${taskId}`, remedy: "Inspect the file by hand; leases never edits assignment records", clearable: false, ttlMs: null }];
+    return [{ category: ENTRY_CATEGORY.CLAIM, kind: ENTRY_KIND.CLAIM, scope: `assignments:${taskId}`, path: recordPath ?? join(assignmentsDir(root), `${taskId}.json`), state: LEASE_STATE.CORRUPT, reason: error.message, holder: null, heartbeatAt: null, expiresAt: null, blocks: `every assignment command for ${taskId}`, remedy: "Inspect the file by hand; leases never edits assignment records", clearable: false, ttlMs: null }];
   }
   for (const assignment of value.assignments) {
-    if (!["leased", "reported", "uncertain"].includes(assignment.state)) continue;
+    if (![CLAIM_STATUS.LEASED, CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN].includes(assignment.state)) continue;
     const effective = assignment.effectiveState;
     out.push({
-      category: "claim", kind: "claim", scope: `item:${taskId}/${assignment.itemId}`, path: recordPath,
+      category: ENTRY_CATEGORY.CLAIM, kind: ENTRY_KIND.CLAIM, scope: `item:${taskId}/${assignment.itemId}`, path: recordPath,
       state: claimState(effective), reason: ASSIGNMENT_STATE_LABELS[effective] ?? effective,
       holder: { worker: assignment.workerId, assignmentId: assignment.id, attempt: assignment.attempt, ownedPaths: assignment.ownedPaths, persistedState: assignment.state, effectiveState: effective },
       heartbeatAt: assignment.updatedAt ?? null, expiresAt: assignment.leaseExpiresAt,
@@ -109,13 +114,13 @@ function collectClaims(root, taskId) {
 /** Collect every local holder under `.agents/data` (optionally one task). */
 export function collectLocalLeases(rootInput, { taskId } = {}) {
   const root = resolve(rootInput);
-  if (taskId !== undefined && !ID.test(taskId)) throw new Error(`Invalid task id: ${taskId}`);
+  if (taskId !== undefined && !ID_PATTERN.test(taskId)) throw new Error(`Invalid task id: ${taskId}`);
   const entries = [];
   const wanted = (id) => taskId === undefined || id === taskId;
   const daemonPath = join(loopDir(root), "daemon.lock");
   if (taskId === undefined) {
     const daemon = readHolder(daemonPath, { ttlMs: LEASE_TTL_MS });
-    if (daemon.state !== "absent") entries.push(holderEntry({ category: "daemon", kind: "lease", scope: "daemon", entry: daemon, blocks: "a second `loop start` (one daemon per project root)", liveRemedy: `Stop that \`loop start\` (Ctrl-C) or wait; if the process is gone the lease expires after ${formatAge(LEASE_TTL_MS)}`, ttlMs: LEASE_TTL_MS }));
+    if (daemon.state !== LEASE_STATE.ABSENT) entries.push(holderEntry({ category: ENTRY_CATEGORY.DAEMON, kind: ENTRY_KIND.LEASE, scope: "daemon", entry: daemon, blocks: "a second `loop start` (one daemon per project root)", liveRemedy: `Stop that \`loop start\` (Ctrl-C) or wait; if the process is gone the lease expires after ${formatAge(LEASE_TTL_MS)}`, ttlMs: LEASE_TTL_MS }));
     const guard = guardEntry(`${daemonPath}.guard`, "daemon");
     if (guard) entries.push(guard);
   }
@@ -123,18 +128,18 @@ export function collectLocalLeases(rootInput, { taskId } = {}) {
     const path = join(loopDir(root), name);
     if (!isFile(path)) continue;
     let match;
-    if ((match = /^(.+)\.lease$/.exec(name)) && !name.endsWith(".supervisor.lease") && ID.test(match[1]) && wanted(match[1])) {
+    if ((match = /^(.+)\.lease$/.exec(name)) && !name.endsWith(".supervisor.lease") && ID_PATTERN.test(match[1]) && wanted(match[1])) {
       const id = match[1];
       const entry = readHolder(path, { ttlMs: LEASE_TTL_MS });
-      entries.push(holderEntry({ category: "task", kind: "lease", scope: `task:${id}`, entry, blocks: taskLeaseBlocks(id, entry), liveRemedy: `Stop the owning loop process or wait for it to reach a gate; if the process is gone the lease expires after ${formatAge(LEASE_TTL_MS)}`, ttlMs: LEASE_TTL_MS }));
-    } else if ((match = /^(.+)\.supervisor\.lease$/.exec(name)) && ID.test(match[1]) && wanted(match[1])) {
+      entries.push(holderEntry({ category: ENTRY_CATEGORY.TASK, kind: ENTRY_KIND.LEASE, scope: `task:${id}`, entry, blocks: taskLeaseBlocks(id, entry), liveRemedy: `Stop the owning loop process or wait for it to reach a gate; if the process is gone the lease expires after ${formatAge(LEASE_TTL_MS)}`, ttlMs: LEASE_TTL_MS }));
+    } else if ((match = /^(.+)\.supervisor\.lease$/.exec(name)) && ID_PATTERN.test(match[1]) && wanted(match[1])) {
       const id = match[1];
       const entry = readHolder(path, { ttlMs: LEASE_TTL_MS });
-      entries.push(holderEntry({ category: "legacy", kind: "lease", scope: `task:${id} (v1 supervisor)`, entry, blocks: `the new loop for ${id} (left by a previous aidlc-kit version)`, liveRemedy: "A loop from the previous version is still running: stop the loop daemon and any `loop start`", ttlMs: LEASE_TTL_MS }));
-    } else if ((match = /^(.+)\.supervisor\.guard$/.exec(name)) && ID.test(match[1]) && wanted(match[1])) {
-      const guard = guardEntry(path, `task:${match[1]} (v1 supervisor)`, "legacy");
+      entries.push(holderEntry({ category: ENTRY_CATEGORY.LEGACY, kind: ENTRY_KIND.LEASE, scope: `task:${id} (v1 supervisor)`, entry, blocks: `the new loop for ${id} (left by a previous aidlc-kit version)`, liveRemedy: "A loop from the previous version is still running: stop the loop daemon and any `loop start`", ttlMs: LEASE_TTL_MS }));
+    } else if ((match = /^(.+)\.supervisor\.guard$/.exec(name)) && ID_PATTERN.test(match[1]) && wanted(match[1])) {
+      const guard = guardEntry(path, `task:${match[1]} (v1 supervisor)`, ENTRY_CATEGORY.LEGACY);
       if (guard) entries.push(guard);
-    } else if ((match = /^(.+)\.lease\.guard$/.exec(name)) && ID.test(match[1]) && wanted(match[1])) {
+    } else if ((match = /^(.+)\.lease\.guard$/.exec(name)) && ID_PATTERN.test(match[1]) && wanted(match[1])) {
       const guard = guardEntry(path, `task:${match[1]}`);
       if (guard) entries.push(guard);
     }
@@ -142,11 +147,11 @@ export function collectLocalLeases(rootInput, { taskId } = {}) {
   const taskIds = new Set();
   const assignmentLock = (path, id) => {
     const entry = readHolder(path, { ttlMs: LOCK_TTL_MS });
-    entries.push(holderEntry({ category: "assignment-lock", kind: "lock", scope: `assignments:${id}`, entry, blocks: `assignment claim/report/reconcile/release for ${id} (they wait up to 5s)`, liveRemedy: "Short-lived; wait for the assignment command to finish", ttlMs: LOCK_TTL_MS }));
+    entries.push(holderEntry({ category: ENTRY_CATEGORY.ASSIGNMENT_LOCK, kind: ENTRY_KIND.LOCK, scope: `assignments:${id}`, entry, blocks: `assignment claim/report/reconcile/release for ${id} (they wait up to 5s)`, liveRemedy: "Short-lived; wait for the assignment command to finish", ttlMs: LOCK_TTL_MS }));
   };
   // Current layout: .agents/data/tasks/<id>/runtime/{assignments.json,assignments.lock}.
   for (const id of listDir(tasksDir(root))) {
-    if (!ID.test(id) || !wanted(id) || !isDirectory(join(tasksDir(root), id))) continue;
+    if (!ID_PATTERN.test(id) || !wanted(id) || !isDirectory(join(tasksDir(root), id))) continue;
     let lock, guard, record;
     try { lock = taskRuntimePath(root, id, "assignments.lock"); guard = `${lock}.guard`; record = taskRuntimePath(root, id, "assignments.json"); } catch { continue; }
     if (isFile(lock)) assignmentLock(lock, id);
@@ -161,12 +166,12 @@ export function collectLocalLeases(rootInput, { taskId } = {}) {
     const path = join(assignmentsDir(root), name);
     if (!isFile(path)) continue;
     let match;
-    if ((match = /^(.+)\.lock$/.exec(name)) && ID.test(match[1]) && wanted(match[1])) assignmentLock(path, match[1]);
-    else if ((match = /^(.+)\.lock\.guard$/.exec(name)) && ID.test(match[1]) && wanted(match[1])) {
+    if ((match = /^(.+)\.lock$/.exec(name)) && ID_PATTERN.test(match[1]) && wanted(match[1])) assignmentLock(path, match[1]);
+    else if ((match = /^(.+)\.lock\.guard$/.exec(name)) && ID_PATTERN.test(match[1]) && wanted(match[1])) {
       const guard = guardEntry(path, `assignments:${match[1]}`);
       if (guard) entries.push(guard);
-    } else if ((match = /^(.+)\.json$/.exec(name)) && ID.test(match[1]) && wanted(match[1])) {
-      if (taskIds.has(match[1])) entries.push({ category: "legacy", kind: "leftover", scope: `assignments:${match[1]} (pre-runtime copy)`, path, state: "stale", reason: "superseded by the runtime/ record; left by a previous aidlc-kit version", holder: null, heartbeatAt: null, expiresAt: null, blocks: "nothing (the runtime/ record is authoritative)", remedy: "Inspect and delete by hand, or run: node .agents/aidlc/scripts/loop-entry.mjs migrate-data --dry-run --json", clearable: false, ttlMs: null });
+    } else if ((match = /^(.+)\.json$/.exec(name)) && ID_PATTERN.test(match[1]) && wanted(match[1])) {
+      if (taskIds.has(match[1])) entries.push({ category: ENTRY_CATEGORY.LEGACY, kind: ENTRY_KIND.LEFTOVER, scope: `assignments:${match[1]} (pre-runtime copy)`, path, state: LEASE_STATE.STALE, reason: "superseded by the runtime/ record; left by a previous aidlc-kit version", holder: null, heartbeatAt: null, expiresAt: null, blocks: "nothing (the runtime/ record is authoritative)", remedy: "Inspect and delete by hand, or run: node .agents/aidlc/scripts/loop-entry.mjs migrate-data --dry-run --json", clearable: false, ttlMs: null });
       else taskIds.add(match[1]);
     }
   }
@@ -180,20 +185,20 @@ export function collectLocalLeases(rootInput, { taskId } = {}) {
  * (run_claim) and job claims. Supervisor epoch is shown only when it differs
  * from the lead epoch. */
 export function summarizeFleet(fleet, { taskId, now = Date.now() } = {}) {
-  const live = (expiresAt) => (Date.parse(expiresAt ?? "") > now ? "live" : "expired");
+  const live = (expiresAt) => (Date.parse(expiresAt ?? "") > now ? LEASE_STATE.LIVE : LEASE_STATE.EXPIRED);
   const tasks = new Set([...Object.keys(fleet?.leads ?? {}), ...Object.keys(fleet?.supervisors ?? {})].filter((id) => taskId === undefined || id === taskId));
   const entries = [];
   for (const id of [...tasks].sort()) {
     const lead = fleet.leads?.[id];
     const supervisor = fleet.supervisors?.[id];
-    if (lead) entries.push({ category: "fleet-lead", kind: "lease", scope: `task:${id}`, state: live(lead.expiresAt), holder: { actor: lead.actor ?? null, leadEpoch: lead.epoch, ...(supervisor && supervisor.epoch !== lead.epoch ? { supervisorEpoch: supervisor.epoch } : {}) }, expiresAt: lead.expiresAt ?? null, blocks: `another lead for ${id}`, remedy: live(lead.expiresAt) === "live" ? "Stop the `loop start` on the lead machine or wait for the lease to expire (5 minutes without heartbeat)" : "Expired: the next `loop start` takes over" });
-    else if (supervisor) entries.push({ category: "fleet-supervisor", kind: "lease", scope: `task:${id}`, state: live(supervisor.expiresAt), holder: { actor: supervisor.actor ?? null, supervisorEpoch: supervisor.epoch }, expiresAt: supervisor.expiresAt ?? null, blocks: `another supervisor for ${id}`, remedy: "Stop the other `loop start` or wait for the lease to expire" });
+    if (lead) entries.push({ category: ENTRY_CATEGORY.FLEET_LEAD, kind: ENTRY_KIND.LEASE, scope: `task:${id}`, state: live(lead.expiresAt), holder: { actor: lead.actor ?? null, leadEpoch: lead.epoch, ...(supervisor && supervisor.epoch !== lead.epoch ? { supervisorEpoch: supervisor.epoch } : {}) }, expiresAt: lead.expiresAt ?? null, blocks: `another lead for ${id}`, remedy: live(lead.expiresAt) === LEASE_STATE.LIVE ? "Stop the `loop start` on the lead machine or wait for the lease to expire (5 minutes without heartbeat)" : "Expired: the next `loop start` takes over" });
+    else if (supervisor) entries.push({ category: ENTRY_CATEGORY.FLEET_SUPERVISOR, kind: ENTRY_KIND.LEASE, scope: `task:${id}`, state: live(supervisor.expiresAt), holder: { actor: supervisor.actor ?? null, supervisorEpoch: supervisor.epoch }, expiresAt: supervisor.expiresAt ?? null, blocks: `another supervisor for ${id}`, remedy: "Stop the other `loop start` or wait for the lease to expire" });
   }
   for (const job of Object.values(fleet?.jobs ?? {}).sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
     if (taskId !== undefined && job.taskId !== taskId) continue;
-    if (!["leased", "uncertain", "reported"].includes(job.state)) continue;
-    const state = job.state === "leased" ? live(job.expiresAt) : job.state === "uncertain" ? "expired" : "live";
-    entries.push({ category: "fleet-job", kind: "claim", scope: `item:${job.taskId}/${job.itemId}`, state, holder: { worker: job.workerId, jobId: job.id, jobEpoch: job.epoch ?? null, attempt: job.attempt ?? null, persistedState: job.state }, expiresAt: job.expiresAt ?? null, blocks: `item ${job.itemId} for other workers`, remedy: state === "live" ? "Wait for the worker to report" : "The lead reconciles it on its next run" });
+    if (![JOB_STATUS.LEASED, JOB_STATUS.UNCERTAIN, JOB_STATUS.REPORTED].includes(job.state)) continue;
+    const state = job.state === JOB_STATUS.LEASED ? live(job.expiresAt) : job.state === JOB_STATUS.UNCERTAIN ? LEASE_STATE.EXPIRED : LEASE_STATE.LIVE;
+    entries.push({ category: ENTRY_CATEGORY.FLEET_JOB, kind: ENTRY_KIND.CLAIM, scope: `item:${job.taskId}/${job.itemId}`, state, holder: { worker: job.workerId, jobId: job.id, jobEpoch: job.epoch ?? null, attempt: job.attempt ?? null, persistedState: job.state }, expiresAt: job.expiresAt ?? null, blocks: `item ${job.itemId} for other workers`, remedy: state === LEASE_STATE.LIVE ? "Wait for the worker to report" : "The lead reconciles it on its next run" });
   }
   return entries;
 }
@@ -203,14 +208,14 @@ export function summarizeFleet(fleet, { taskId, now = Date.now() } = {}) {
 export function clearStaleLeases(entries) {
   const cleared = [];
   for (const entry of entries) {
-    if (!entry.clearable || entry.state === "live") continue;
-    if (entry.kind === "guard") {
+    if (!entry.clearable || entry.state === LEASE_STATE.LIVE) continue;
+    if (entry.kind === ENTRY_KIND.GUARD) {
       const observed = readGuard(entry.path);
       const again = observed && !observed.live ? readGuard(entry.path) : null;
       if (again && !again.live && again.token === observed.token) { try { unlinkSync(entry.path); cleared.push(entry.path); } catch (error) { if (error?.code !== "ENOENT") throw error; } }
       continue;
     }
-    if (!["lease", "lock"].includes(entry.kind) || !["daemon", "task", "assignment-lock", "legacy"].includes(entry.category)) continue;
+    if (![ENTRY_KIND.LEASE, ENTRY_KIND.LOCK].includes(entry.kind) || ![ENTRY_CATEGORY.DAEMON, ENTRY_CATEGORY.TASK, ENTRY_CATEGORY.ASSIGNMENT_LOCK, ENTRY_CATEGORY.LEGACY].includes(entry.category)) continue;
     if (clearStaleHolder(entry.path, { ttlMs: entry.ttlMs ?? LEASE_TTL_MS })) cleared.push(entry.path);
   }
   return cleared;
@@ -242,7 +247,7 @@ function line(entry) {
     : "-";
   const rows = [`${entry.state.toUpperCase().padEnd(7)} ${entry.kind} ${entry.scope}  [${entry.category}]`, `  holder:  ${who}`];
   if (entry.heartbeatAt || entry.expiresAt) rows.push(`  timing:  ${entry.heartbeatAt ? `heartbeat ${entry.heartbeatAt}` : ""}${entry.heartbeatAt && entry.expiresAt ? ", " : ""}${entry.expiresAt ? `expires ${entry.expiresAt}` : ""}`);
-  if (entry.reason && entry.state !== "live") rows.push(`  why:     ${entry.reason}`);
+  if (entry.reason && entry.state !== LEASE_STATE.LIVE) rows.push(`  why:     ${entry.reason}`);
   rows.push(`  blocks:  ${entry.blocks}`);
   if (entry.remedy) rows.push(`  fix:     ${entry.remedy}`);
   if (entry.path) rows.push(`  file:    ${entry.path}`);
