@@ -1,0 +1,145 @@
+/**
+ * Responsibility: describe lifecycle follow-up commands as data and format them for the local CLI or the fleet CLI.
+ * Pure: descriptors are `{ op, taskId, args }`; the two formatters turn a descriptor into a ready-to-run shell string.
+ */
+import { join, resolve } from "node:path";
+
+const SCRIPTS_DIR = ".agents/aidlc/scripts";
+const SCRIPT_EXTENSION = ".mjs";
+
+/** Local lifecycle scripts a command or a documentation snippet can name. */
+export const LOCAL_SCRIPT = Object.freeze({
+  STATE: "state.mjs",
+  CONTEXT: "context.mjs",
+  GATE_CHECK: "gate-check.mjs"
+});
+
+const REMOTE_STATE_SCRIPT = "remote-state.mjs";
+
+/**
+ * The single mapping from a local script to its fleet counterpart: the fleet script name and the words that
+ * follow it. Both `formatRemoteCommand` and `rewriteLocalCommandsInText` read this table.
+ */
+export const REMOTE_SCRIPT_MAP = Object.freeze({
+  [LOCAL_SCRIPT.CONTEXT]: Object.freeze({ script: REMOTE_STATE_SCRIPT, suffix: " phase context" }),
+  [LOCAL_SCRIPT.STATE]: Object.freeze({ script: REMOTE_STATE_SCRIPT, suffix: "" }),
+  [LOCAL_SCRIPT.GATE_CHECK]: Object.freeze({ script: REMOTE_STATE_SCRIPT, suffix: " gate check" })
+});
+
+/** The logical follow-up commands `nextAction` can emit. */
+export const LIFECYCLE_COMMAND = Object.freeze({
+  PHASE_CONTEXT: "phase_context",
+  GATE_APPROVE: "gate_approve",
+  TASK_STATUS: "task_status",
+  TASK_REOPEN: "task_reopen",
+  TASK_CREATE: "task_create",
+  TASK_SUPERSEDE: "task_supersede",
+  TASK_CLOSE: "task_close",
+  TASK_HANDOFF: "task_handoff"
+});
+
+/** Placeholders the human or agent fills in before running a command. */
+export const COMMAND_PLACEHOLDER = Object.freeze({
+  REASON: "<reason>",
+  TITLE: "<title>",
+  KIND: "<kind>",
+  SOURCE: "<source>",
+  AGENT_SOURCE: "<agent>",
+  NEW_TASK_ID: "<new-task-id>",
+  USER_REQUEST_SOURCE: "<explicit-user-request>",
+  USER_APPROVAL_SOURCE: "<explicit-user-approval>",
+  EXHAUSTED_REPAIRS_REASON: "<summary-of-exhausted-repairs>"
+});
+
+/** Per command: the local script, the words after it, and the ordered `args` keys rendered as `--flag value`. */
+const COMMAND_SHAPE = Object.freeze({
+  [LIFECYCLE_COMMAND.PHASE_CONTEXT]: { script: LOCAL_SCRIPT.CONTEXT, words: "", flags: [["phase", "--phase"], ["itemId", "--item"]] },
+  [LIFECYCLE_COMMAND.GATE_APPROVE]: { script: LOCAL_SCRIPT.STATE, words: " gate approve", flags: [["gate", "--gate"], ["source", "--source"]] },
+  [LIFECYCLE_COMMAND.TASK_STATUS]: { script: LOCAL_SCRIPT.STATE, words: " task status", flags: [["status", "--status"]] },
+  [LIFECYCLE_COMMAND.TASK_REOPEN]: {
+    script: LOCAL_SCRIPT.STATE,
+    words: " task reopen",
+    flags: [["to", "--to"], ["reason", "--reason"], ["source", "--source"]]
+  },
+  [LIFECYCLE_COMMAND.TASK_CREATE]: { script: LOCAL_SCRIPT.STATE, words: " task create", flags: [["title", "--title"]] },
+  [LIFECYCLE_COMMAND.TASK_SUPERSEDE]: {
+    script: LOCAL_SCRIPT.STATE,
+    words: " task supersede",
+    flags: [["successor", "--successor"], ["reason", "--reason"], ["source", "--source"]]
+  },
+  [LIFECYCLE_COMMAND.TASK_CLOSE]: { script: LOCAL_SCRIPT.STATE, words: " task close", flags: [["reason", "--reason"], ["source", "--source"]] },
+  [LIFECYCLE_COMMAND.TASK_HANDOFF]: {
+    script: LOCAL_SCRIPT.STATE,
+    words: " task handoff",
+    flags: [["kind", "--kind"], ["reason", "--reason"], ["source", "--source"]]
+  }
+});
+
+/**
+ * Build a command descriptor.
+ * @param {string} op One of `LIFECYCLE_COMMAND`.
+ * @param {string} taskId The task id, or a placeholder.
+ * @param {Record<string, string>} [args] Real values (phase, item id, gate, status, ...) and placeholders.
+ * @returns {{ op: string, taskId: string, args: Record<string, string> }}
+ */
+export const commandDescriptor = (op, taskId, args = {}) => ({ op, taskId, args });
+
+const scriptPrefix = (scriptName, root) => root === undefined
+  ? `node ${SCRIPTS_DIR}/${scriptName}`
+  : `node ${JSON.stringify(join(resolve(root), SCRIPTS_DIR, scriptName))}`;
+
+const flagText = (shape, args) => shape.flags
+  .filter(([key]) => args[key] !== undefined)
+  .map(([key, flag]) => ` ${flag} ${args[key]}`)
+  .join("");
+
+const rootSuffix = (root) => root === undefined ? "" : ` --root ${JSON.stringify(resolve(root))}`;
+
+/**
+ * Format a descriptor as a local CLI command; `root` qualifies the script path and adds `--root`.
+ * @param {{ op: string, taskId: string, args: Record<string, string> }} descriptor
+ * @param {{ root?: string }} [context]
+ * @returns {string}
+ */
+export const formatCommand = (descriptor, { root } = {}) => {
+  const shape = COMMAND_SHAPE[descriptor.op];
+  return `${scriptPrefix(shape.script, root)}${shape.words} ${descriptor.taskId}${flagText(shape, descriptor.args)}${rootSuffix(root)}`;
+};
+
+/**
+ * Format a descriptor as a fleet CLI command: the fleet script replaces the local one and `--root` is dropped.
+ * @param {{ op: string, taskId: string, args: Record<string, string> }} descriptor
+ * @param {{ root?: string }} [context] `root` only locates the scripts directory.
+ * @returns {string}
+ */
+export const formatRemoteCommand = (descriptor, { root } = {}) => {
+  const shape = COMMAND_SHAPE[descriptor.op];
+  const remote = REMOTE_SCRIPT_MAP[shape.script];
+  return `${scriptPrefix(remote.script, root)}${remote.suffix}${shape.words} ${descriptor.taskId}${flagText(shape, descriptor.args)}`;
+};
+
+const escapeForRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const localScriptPattern = (scriptName) => new RegExp(
+  `node (?:"([^"]*\\/)${escapeForRegExp(scriptName)}"|([^\\s"]*\\/)${escapeForRegExp(scriptName)})`,
+  "g"
+);
+
+const ROOT_FLAG_PATTERN = / --root (?:"[^"]*"|[^\s]+)/g;
+
+/**
+ * Text transformation of DOCUMENTATION (markdown phase contracts), not of structured commands: rewrite every mention of
+ * a local lifecycle script into its fleet counterpart using `REMOTE_SCRIPT_MAP`, and strip ` --root ...`.
+ * @param {unknown} value Text to rewrite; non-strings are returned unchanged.
+ * @returns {unknown}
+ */
+export const rewriteLocalCommandsInText = (value) => {
+  if (typeof value !== "string") return value;
+  const rewritten = Object.entries(REMOTE_SCRIPT_MAP).reduce((text, [local, remote]) => text.replace(
+    localScriptPattern(local),
+    (_match, quoted, bare) => quoted
+      ? `node "${quoted}${remote.script}"${remote.suffix}`
+      : `node ${bare}${remote.script}${remote.suffix}`
+  ), value);
+  return rewritten.replace(ROOT_FLAG_PATTERN, "");
+};

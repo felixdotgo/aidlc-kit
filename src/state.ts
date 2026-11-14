@@ -19,8 +19,10 @@ export {
   setItem, setTaskStatus, splitCsv, upsertFeatureMember
 } from "./state/shared.js";
 /* Gate checks and views */
+export { LIFECYCLE_COMMAND } from "./state/shared.js";
 export { approveAndAdvance, checkGate, formatDiagnostics, formatGateView, gateView } from "./state/shared.js";
 export type { GateView, GateViewFormat } from "./state/shared.js";
+export type { CommandDescriptor, LifecycleCommandOp } from "./state/shared.js";
 export type { AddEvidenceInput, CompleteItemInput, CreateTaskInput, FeatureManifest, NextAction, NextActionActions, RepairBounds, SetDecisionInput, SetItemInput, SetTaskStatusInput, StateLockOptions, TaskSummary } from "./state/shared.js";
 export { assertTaskArtifactPath } from "./state/guards.js";
 export { prepareV4Migration } from "./state/migrate.js";

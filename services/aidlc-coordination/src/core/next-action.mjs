@@ -1,34 +1,31 @@
 /**
  * Responsibility: derive the single next lifecycle action (`nextAction`) from a task's recorded state.
- * Pure: it reads the task and builds command strings; nothing else lives in this module.
+ * Pure: it reads the task and builds command descriptors plus their formatted strings; nothing else lives in this module.
  */
-import { join, resolve } from "node:path";
 import {
   CLOSED_TASK_STATUSES, DECISION_STATUS, GATE, HANDOFF_KIND, ITEM_STATUS, NEXT_ACTION, OPEN_ITEM_STATUSES, PHASE, SETTLED_ITEM_STATUSES,
   TASK_STATUS
 } from "../constants/index.mjs";
+import { COMMAND_PLACEHOLDER, LIFECYCLE_COMMAND, commandDescriptor, formatCommand } from "./commands.mjs";
 import { hasReview, hasVerification, repairBounds } from "./evidence.mjs";
 import { readyTaskItems } from "./items.mjs";
 import { isLegacyG2Wait } from "./migrate.mjs";
 
-const stateScript = "state.mjs";
-const contextScript = "context.mjs";
-const SCRIPTS_DIR = ".agents/aidlc/scripts";
-
-/** Command-building context: the `--root` suffix and the two script command prefixes. */
-const commandContext = (root) => {
-  const rootSuffix = root === undefined ? "" : ` --root ${JSON.stringify(resolve(root))}`;
-  const script = (name) => root === undefined
-    ? `node ${SCRIPTS_DIR}/${name}`
-    : `node ${JSON.stringify(join(resolve(root), SCRIPTS_DIR, name))}`;
-  return { rootSuffix, stateCommand: script(stateScript), contextCommand: script(contextScript) };
+/** Build the `{ command, action }` pair of one follow-up: `action` is the descriptor, `command` its formatted string. */
+const followUp = (context, op, taskId, args) => {
+  const action = commandDescriptor(op, taskId, args);
+  return { command: context.format(action, { root: context.root }), action };
 };
 
-const handoffAction = (task, { rootSuffix, stateCommand }) => {
+const handoffAction = (task, context) => {
   const reopen = task.phase === PHASE.BUILD
     ? [{
       id: "reopen_g1",
-      command: `${stateCommand} task reopen ${task.id} --to plan --reason <reason> --source <explicit-user-request>${rootSuffix}`
+      ...followUp(context, LIFECYCLE_COMMAND.TASK_REOPEN, task.id, {
+        to: PHASE.PLAN,
+        reason: COMMAND_PLACEHOLDER.REASON,
+        source: COMMAND_PLACEHOLDER.USER_REQUEST_SOURCE
+      })
     }]
     : [];
   return {
@@ -38,30 +35,49 @@ const handoffAction = (task, { rootSuffix, stateCommand }) => {
     reason: task.handoff.reason,
     actions: [
       ...reopen,
-      { id: "create_successor", command: `${stateCommand} task create <new-task-id> --title <title>${rootSuffix}` },
+      {
+        id: "create_successor",
+        ...followUp(context, LIFECYCLE_COMMAND.TASK_CREATE, COMMAND_PLACEHOLDER.NEW_TASK_ID, { title: COMMAND_PLACEHOLDER.TITLE })
+      },
       {
         id: "supersede",
-        command: `${stateCommand} task supersede ${task.id} --successor <new-task-id> --reason <reason> `
-          + `--source <explicit-user-request>${rootSuffix}`
+        ...followUp(context, LIFECYCLE_COMMAND.TASK_SUPERSEDE, task.id, {
+          successor: COMMAND_PLACEHOLDER.NEW_TASK_ID,
+          reason: COMMAND_PLACEHOLDER.REASON,
+          source: COMMAND_PLACEHOLDER.USER_REQUEST_SOURCE
+        })
       },
-      { id: "close", command: `${stateCommand} task close ${task.id} --reason <reason> --source <explicit-user-request>${rootSuffix}` }
+      {
+        id: "close",
+        ...followUp(context, LIFECYCLE_COMMAND.TASK_CLOSE, task.id, {
+          reason: COMMAND_PLACEHOLDER.REASON,
+          source: COMMAND_PLACEHOLDER.USER_REQUEST_SOURCE
+        })
+      }
     ]
   };
 };
 
-const pausedAction = (task, { rootSuffix, stateCommand }) => ({
+const pausedAction = (task, context) => ({
   classification: NEXT_ACTION.BLOCKED,
   phase: task.phase,
   gate: task.gate,
   reason: "Task is paused",
   actions: [
-    { id: "resume", command: `${stateCommand} task status ${task.id} --status active${rootSuffix}` },
-    { id: "record_handoff", command: `${stateCommand} task handoff ${task.id} --kind <kind> --reason <reason> --source <source>${rootSuffix}` }
+    { id: "resume", ...followUp(context, LIFECYCLE_COMMAND.TASK_STATUS, task.id, { status: TASK_STATUS.ACTIVE }) },
+    {
+      id: "record_handoff",
+      ...followUp(context, LIFECYCLE_COMMAND.TASK_HANDOFF, task.id, {
+        kind: COMMAND_PLACEHOLDER.KIND,
+        reason: COMMAND_PLACEHOLDER.REASON,
+        source: COMMAND_PLACEHOLDER.SOURCE
+      })
+    }
   ]
 });
 
 /** The blocked action when a repair bound is exhausted, otherwise undefined. */
-const repairExhaustedAction = (task, { rootSuffix, stateCommand }) => {
+const repairExhaustedAction = (task, context) => {
   const bounds = repairBounds(task);
   if (!bounds.verifyExhausted && !bounds.reviewExhausted) return undefined;
   const kind = bounds.reviewExhausted ? HANDOFF_KIND.REVIEW_EXHAUSTED : HANDOFF_KIND.REPAIR_EXHAUSTED;
@@ -75,7 +91,11 @@ const repairExhaustedAction = (task, { rootSuffix, stateCommand }) => {
     reason: `Repair bound exhausted (${exhaustion}); record a durable handoff`,
     actions: [{
       id: "record_handoff",
-      command: `${stateCommand} task handoff ${task.id} --kind ${kind} --reason <summary-of-exhausted-repairs> --source <agent>${rootSuffix}`
+      ...followUp(context, LIFECYCLE_COMMAND.TASK_HANDOFF, task.id, {
+        kind,
+        reason: COMMAND_PLACEHOLDER.EXHAUSTED_REPAIRS_REASON,
+        source: COMMAND_PLACEHOLDER.AGENT_SOURCE
+      })
     }]
   };
 };
@@ -91,7 +111,7 @@ export const nextBuildItem = (task) => {
 
 /** Build-phase progress action: continue an item, report a dependency block, or continue verification/review.
  * `reasons.item(item, open)` and `reasons.finished` supply the human text of the two run_phase variants. */
-const buildProgressAction = (task, { rootSuffix, contextCommand }, reasons) => {
+const buildProgressAction = (task, context, reasons) => {
   const { open, item } = nextBuildItem(task);
   if (item) {
     return {
@@ -100,7 +120,7 @@ const buildProgressAction = (task, { rootSuffix, contextCommand }, reasons) => {
       gate: task.gate,
       itemId: item.id,
       remainingItems: open.length,
-      command: `${contextCommand} ${task.id} --phase build --item ${item.id}${rootSuffix}`,
+      ...followUp(context, LIFECYCLE_COMMAND.PHASE_CONTEXT, task.id, { phase: PHASE.BUILD, itemId: item.id }),
       reason: reasons.item(item, open)
     };
   }
@@ -113,7 +133,7 @@ const buildProgressAction = (task, { rootSuffix, contextCommand }, reasons) => {
     phase: task.phase,
     gate: task.gate,
     remainingItems: 0,
-    command: `${contextCommand} ${task.id} --phase build${rootSuffix}`,
+    ...followUp(context, LIFECYCLE_COMMAND.PHASE_CONTEXT, task.id, { phase: PHASE.BUILD }),
     reason: reasons.finished
   };
 };
@@ -134,10 +154,13 @@ const g2WaitIsPremature = (task) => {
   return task.tasks.some((item) => !SETTLED_ITEM_STATUSES.includes(item.status)) || !hasVerification(task) || !hasReview(task);
 };
 
-/** The next lifecycle action of `task`; `root` qualifies the commands with the project root. */
-export const nextAction = (task, root) => {
-  const context = commandContext(root);
-  const { rootSuffix, stateCommand, contextCommand } = context;
+/**
+ * The next lifecycle action of `task`; `root` qualifies the commands with the project root.
+ * Every follow-up carries `action` (a command descriptor) and `command` (that descriptor formatted by `options.format`,
+ * default the local CLI formatter; pass `formatRemoteCommand` for the fleet CLI).
+ */
+export const nextAction = (task, root, { format = formatCommand } = {}) => {
+  const context = { root, format };
   if (task.phase === PHASE.DONE) {
     return { classification: NEXT_ACTION.COMPLETE, phase: task.phase, gate: task.gate, reason: "Task is complete" };
   }
@@ -162,7 +185,7 @@ export const nextAction = (task, root) => {
       classification: NEXT_ACTION.RUN_PHASE,
       phase: task.phase,
       gate: task.gate,
-      command: `${contextCommand} ${task.id} --phase plan${rootSuffix}`,
+      ...followUp(context, LIFECYCLE_COMMAND.PHASE_CONTEXT, task.id, { phase: PHASE.PLAN }),
       reason: "Invalid premature G1 wait; resolve every decision before presenting G1"
     };
   }
@@ -174,7 +197,7 @@ export const nextAction = (task, root) => {
       classification: NEXT_ACTION.RUN_PHASE,
       phase: task.phase,
       gate: task.gate,
-      command: `${stateCommand} task status ${task.id} --status active${rootSuffix}`,
+      ...followUp(context, LIFECYCLE_COMMAND.TASK_STATUS, task.id, { status: TASK_STATUS.ACTIVE }),
       reason: "Recover invalid wait at a gateless wrap phase before continuing wrap"
     };
   }
@@ -183,7 +206,10 @@ export const nextAction = (task, root) => {
       classification: NEXT_ACTION.AWAIT_USER,
       phase: task.phase,
       gate: task.gate,
-      command: `${stateCommand} gate approve ${task.id} --gate ${task.gate} --source <explicit-user-approval>${rootSuffix}`,
+      ...followUp(context, LIFECYCLE_COMMAND.GATE_APPROVE, task.id, {
+        gate: task.gate,
+        source: COMMAND_PLACEHOLDER.USER_APPROVAL_SOURCE
+      }),
       reason: `Explicit human approval is required at ${task.gate}`
     };
   }
@@ -192,7 +218,7 @@ export const nextAction = (task, root) => {
     classification: NEXT_ACTION.RUN_PHASE,
     phase: task.phase,
     gate: task.gate,
-    command: `${contextCommand} ${task.id} --phase ${task.phase}${rootSuffix}`,
+    ...followUp(context, LIFECYCLE_COMMAND.PHASE_CONTEXT, task.id, { phase: task.phase }),
     reason: `Continue ${task.phase} until the next human gate, real blocker, or completion`
   };
 };

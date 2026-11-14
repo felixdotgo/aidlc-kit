@@ -15,12 +15,17 @@ type ValueOf<T> = T[keyof T];
 export interface StateLockOptions { timeoutMs?: number; retryMs?: number; staleMs?: number; }
 export interface TaskSummary { id: string; title: string; phase: Phase; gate: Gate; status: TaskState["status"]; risk: TaskState["risk"]; areas: string[]; updatedAt: string; source: (typeof SUMMARY_SOURCE)[keyof typeof SUMMARY_SOURCE] }
 export interface RepairBounds { verifyFailures: Record<string, number>; reviewFailures: number; exhaustedAreas: string[]; verifyExhausted: boolean; reviewExhausted: boolean; }
-export type NextActionActions = Array<{ id: "reopen_g1" | "create_successor" | "supersede" | "close" | "record_handoff" | "resume"; command: string }>;
+/** Logical follow-up commands `nextAction` describes as data (see `lib/core/commands.mjs`). */
+export const LIFECYCLE_COMMAND: Readonly<Record<"PHASE_CONTEXT" | "GATE_APPROVE" | "TASK_STATUS" | "TASK_REOPEN" | "TASK_CREATE" | "TASK_SUPERSEDE" | "TASK_CLOSE" | "TASK_HANDOFF", string>> = canonical.LIFECYCLE_COMMAND;
+export type LifecycleCommandOp = string;
+export interface CommandDescriptor { op: LifecycleCommandOp; taskId: string; args: Record<string, string> }
+export type NextActionActions = Array<{ id: "reopen_g1" | "create_successor" | "supersede" | "close" | "record_handoff" | "resume"; command: string; action?: CommandDescriptor }>;
 export interface NextAction {
   classification: ValueOf<typeof NEXT_ACTION>;
   phase: Phase;
   gate: Gate;
   command?: string;
+  action?: CommandDescriptor;
   outcome?: typeof TASK_STATUS.CLOSED | typeof TASK_STATUS.SUPERSEDED;
   successorTaskId?: string;
   itemId?: string;

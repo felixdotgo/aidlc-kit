@@ -27,6 +27,7 @@ export {
   setDecision, setItem, setTaskStatus, splitCsv, upsertFeatureMember
 } from "./core/mutations.mjs";
 export { nextAction } from "./core/next-action.mjs";
+export { COMMAND_PLACEHOLDER, LIFECYCLE_COMMAND, formatCommand, formatRemoteCommand, rewriteLocalCommandsInText } from "./core/commands.mjs";
 export { lessonIndexPath, memoryRegistryPath, stateLockPath, statePath } from "./core/paths.mjs";
 export { emptyState, loadState, loadTask, saveState } from "./core/persist.mjs";
 export { formatDiagnostics, formatGateView, gateView, renderViews, renderWorkplan, workplanScope } from "./core/render.mjs";

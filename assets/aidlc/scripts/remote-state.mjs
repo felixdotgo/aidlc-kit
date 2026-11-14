@@ -7,7 +7,7 @@ import { createRemoteReviewerClient, createRemoteStateClient, featureConfig, rem
 import { compileContext } from "./lib/context-runtime.mjs";
 import { ARG_POLICY, EXIT_CODE, FAIL_FORMAT, fail, parseArguments } from "./lib/cli.mjs";
 import { explainFleetConflict } from "./lib/loop-holder.mjs";
-import { addEvidence, assertFeaturePrerequisites, checkGate, closeTask, createTask, handoffTask, nextAction, readyTaskItems, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, setDecision, setItem, setTaskStatus, splitCsv, transitionTask, upsertFeatureMember, validateState } from "./lib/store.mjs";
+import { addEvidence, assertFeaturePrerequisites, checkGate, closeTask, createTask, formatRemoteCommand, handoffTask, nextAction, readyTaskItems, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, rewriteLocalCommandsInText, setDecision, setItem, setTaskStatus, splitCsv, transitionTask, upsertFeatureMember, validateState } from "./lib/store.mjs";
 import { headCommit } from "./lib/repo-head.mjs";
 import { CLI_ACTION, CLI_GROUP, CONTEXT_MODE, DEFAULT_LESSON_PROMOTION, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_ERROR_CODE, GATE, PHASE, REMOTE_LEASE_MS, TASK_COMMIT_FIELD, TASK_STATUS, TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS } from "./lib/constants/index.mjs";
 
@@ -39,12 +39,20 @@ export const readIntegrationCommit = async ({ projectRoot, integrationBranch, gi
   if (rows.length !== 1 || rows[0][1] !== ref || !/^[a-f0-9]{40}$/i.test(rows[0][0])) throw new Error("Integration branch remote ref is missing or ambiguous");
   return rows[0][0].toLowerCase();
 };
-const remoteCommand = (value) => typeof value === "string" ? value
-  .replace(/node (?:"([^"]*\/)context\.mjs"|([^\s"]*\/)context\.mjs)/g, (_match, quoted, bare) => quoted ? `node "${quoted}remote-state.mjs" phase context` : `node ${bare}remote-state.mjs phase context`)
-  .replace(/node (?:"([^"]*\/)state\.mjs"|([^\s"]*\/)state\.mjs)/g, (_match, quoted, bare) => quoted ? `node "${quoted}remote-state.mjs"` : `node ${bare}remote-state.mjs`)
-  .replace(/node (?:"([^"]*\/)gate-check\.mjs"|([^\s"]*\/)gate-check\.mjs)/g, (_match, quoted, bare) => quoted ? `node "${quoted}remote-state.mjs" gate check` : `node ${bare}remote-state.mjs gate check`)
-  .replace(/ --root (?:"[^"]*"|[^\s]+)/g, "") : value;
-const remoteAction = (action) => action && typeof action === "object" ? { ...action, ...(action.command ? { command: remoteCommand(action.command) } : {}) } : action;
+const nextRemoteAction = (task, root) => nextAction(task, root, { format: formatRemoteCommand });
+
+/** Re-render one follow-up for the fleet CLI from its descriptor; a follow-up without a descriptor (older service) is text-rewritten. */
+const remoteFollowUp = (followUp) => {
+  if (!followUp?.command) return followUp;
+  return { ...followUp, command: followUp.action ? formatRemoteCommand(followUp.action) : rewriteLocalCommandsInText(followUp.command) };
+};
+
+/** A next action computed by the coordination service (local formatting, no root) re-rendered for the fleet CLI. */
+const remoteAction = (action) => {
+  if (!action || typeof action !== "object") return action;
+  const rendered = remoteFollowUp(action);
+  return Array.isArray(action.actions) ? { ...rendered, actions: action.actions.map(remoteFollowUp) } : rendered;
+};
 
 export const runRemoteState = async (argv, client, root, git = {}) => {
   const { positionals: args, options, option } = parse(argv);
@@ -76,13 +84,13 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
   const state = current.state;
   const previous = state.tasks[id];
   if (route === "task show") return { ok: true, result: previous ?? null };
-  if (route === "task next") { if (!previous) throw new Error(`Unknown task: ${id}`); return { ok: true, result: { id, phase: previous.phase, gate: previous.gate, status: previous.status }, nextAction: remoteAction(nextAction(previous, root)) }; }
-  if (route === "task ready") { if (!previous) throw new Error(`Unknown task: ${id}`); return { ok: true, result: { id, ...readyTaskItems(previous) }, nextAction: remoteAction(nextAction(previous, root)) }; }
+  if (route === "task next") { if (!previous) throw new Error(`Unknown task: ${id}`); return { ok: true, result: { id, phase: previous.phase, gate: previous.gate, status: previous.status }, nextAction: nextRemoteAction(previous, root) }; }
+  if (route === "task ready") { if (!previous) throw new Error(`Unknown task: ${id}`); return { ok: true, result: { id, ...readyTaskItems(previous) }, nextAction: nextRemoteAction(previous, root) }; }
   if (route === "phase context") {
     if (!previous) throw new Error(`Unknown task: ${id}`);
     const packet = compileContext(root, previous, option("--phase") ?? previous.phase, { mode: option("--mode") ?? CONTEXT_MODE.STANDARD, itemId: option("--item") });
     const warning = "Fleet lifecycle authority: use remote-state.mjs for task, evidence, decision, lesson, and gate commands. Lead credentials cannot approve gates; only a reviewer using AIDLC_FLEET_REVIEWER_TOKEN may run gate approve after explicit user assent.\n\n";
-    const content = warning + remoteCommand(packet.content);
+    const content = warning + rewriteLocalCommandsInText(packet.content);
     return { ok: true, result: { ...packet, content, chars: content.length, estimatedTokens: Math.ceil(content.length / 4), canonicalRevision: current.revision } };
   }
   if (route === "gate check") {
