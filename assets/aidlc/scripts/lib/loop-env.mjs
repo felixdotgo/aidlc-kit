@@ -330,8 +330,14 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
   for (const entry of modelEntries) entries.push(entry);
   if (localWorkers) {
     for (const provider of providers.workers) {
-      const resolved = resolveWorkerImage({ provider, env: merged, envSources: sources, workerImages: config?.loop?.workerImage, root });
-      entries.push({ key: `image.${provider}`, set: true, source: resolved.source, secret: false, value: resolved.image });
+      try {
+        const resolved = resolveWorkerImage({ provider, env: merged, envSources: sources, workerImages: config?.loop?.workerImage, root });
+        entries.push({ key: `image.${provider}`, set: true, source: resolved.source, secret: false, value: resolved.image });
+      } catch (error) {
+        // An invalid build pin (AIDLC_WORKER_NODE_IMAGE / AIDLC_WORKER_CLI_VERSION) is a problem row, like every other invalid setting.
+        const message = error instanceof Error ? error.message : String(error);
+        if (!problems.some((problem) => problem.message === message)) problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message });
+      }
     }
   }
   // Worker keys detected from another tool's config reach Docker workers only, never the

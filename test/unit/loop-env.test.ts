@@ -271,3 +271,34 @@ test("loadLoopEnv leaves exported (even empty) shell values alone and keeps dete
     assert.equal(drivers.leadEnv(untouched), untouched);
   } finally { box.cleanup(); }
 });
+
+test("loadLoopEnv reports an invalid worker image pin as an error row instead of throwing", async () => {
+  const { loadLoopEnv } = await loopEnv();
+  const box = sandbox();
+  try {
+    for (const [name, value] of [["AIDLC_WORKER_NODE_IMAGE", "node 22; rm -rf"], ["AIDLC_WORKER_CLI_VERSION", "1.0 && evil"]] as Array<[string, string]>) {
+      const report = loadLoopEnv({ root: box.root, home: box.home, config: config("codex", { "worker-a": "codex", "worker-b": "codex" }), env: { PATH: "", OPENAI_API_KEY: "x", [name]: value }, commandExists: noDocker });
+      const rows = report.problems.filter((problem: any) => problem.message.includes(name));
+      assert.equal(rows.length, 1, `${name}: one row, not one per worker`);
+      assert.equal(rows[0].level, "error");
+      assert.equal(report.ok, false);
+    }
+  } finally { box.cleanup(); }
+});
+
+test("loop-entry env exits 1 with a normal problem row for an invalid worker image pin", () => {
+  const dir = mkdtempSync(join(tmpdir(), "aidlc-env-pin-"));
+  const home = join(dir, "home");
+  mkdirSync(home);
+  try {
+    applyPlan(dir, planInit({ root: dir, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, loop: { mode: "local", lead: { provider: "codex" }, workers: { "worker-a": { provider: "codex" } } } }));
+    const entry = join(dir, ".agents/aidlc/scripts/loop-entry.mjs");
+    const env = { PATH: process.env.PATH ?? "", HOME: home, OPENAI_API_KEY: "sk-never-printed" };
+    for (const [name, value] of [["AIDLC_WORKER_NODE_IMAGE", "bad image"], ["AIDLC_WORKER_CLI_VERSION", "bad version"]] as Array<[string, string]>) {
+      const result = spawnSync(process.execPath, [entry, "env", dir], { encoding: "utf8", env: { ...env, [name]: value } });
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stdout, new RegExp(`ERROR .*${name}`));
+      assert.doesNotMatch(result.stderr, /at .*\.mjs/, "no stack trace");
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

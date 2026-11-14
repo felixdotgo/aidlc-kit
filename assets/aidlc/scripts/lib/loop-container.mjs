@@ -10,6 +10,9 @@ const DEFAULT_DOCKER_PATH = "/usr/bin:/bin";
 /** Image IDs accepted as immutable. */
 const IMMUTABLE_IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
 
+/** Default flag that forces container removal. */
+const DEFAULT_FORCE_FLAG = "--force";
+
 /** Outcome of removing a container. */
 export const CONTAINER_REMOVAL = Object.freeze({
   REMOVED: "removed",
@@ -68,10 +71,11 @@ export function nameContainerArgs(args, name) {
  * Force-removes a container; returns whether Docker confirmed the removal.
  * @param {(args: string[]) => unknown} docker
  * @param {string} name
+ * @param {string} [forceFlag] the `docker rm` force flag to pass
  */
-export function removeContainer(docker, name) {
+export function removeContainer(docker, name, forceFlag = DEFAULT_FORCE_FLAG) {
   try {
-    docker(["rm", "--force", name]);
+    docker(["rm", forceFlag, name]);
     return true;
   } catch {
     return false;
@@ -83,10 +87,11 @@ export function removeContainer(docker, name) {
  * exists is cleanup-uncertain; a container that no longer exists counts as gone.
  * @param {(args: string[]) => unknown} docker
  * @param {string} name
+ * @param {string} [forceFlag] the `docker rm` force flag to pass
  * @returns {string} one of CONTAINER_REMOVAL
  */
-export function removeContainerChecked(docker, name) {
-  if (removeContainer(docker, name)) return CONTAINER_REMOVAL.REMOVED;
+export function removeContainerChecked(docker, name, forceFlag = DEFAULT_FORCE_FLAG) {
+  if (removeContainer(docker, name, forceFlag)) return CONTAINER_REMOVAL.REMOVED;
   try {
     docker(["info"]);
   } catch {

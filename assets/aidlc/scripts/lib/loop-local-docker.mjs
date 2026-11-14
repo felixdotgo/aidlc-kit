@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { CONTAINER_REMOVAL, createDockerRunner, removeContainerChecked, resolveImmutableImageId } from "./loop-container.mjs";
 import { workerDockerInvocation } from "./loop-worker-docker.mjs";
 import { COMMAND_TIMEOUT_MS, ENV } from "./constants/index.mjs";
 
@@ -12,9 +13,8 @@ export const CONTAINER_PREFIX = "aidlc-worker-";
 /** Container label that ties a worker container to the project root it was started for. */
 export const PROJECT_LABEL_KEY = "aidlc.project";
 const PROJECT_LABEL_HEX_LENGTH = 16;
-const DEFAULT_PATH = "/usr/bin:/bin";
+const REMOVE_FORCE_FLAG = "-f";
 const PREFLIGHT_WORKSPACE_PREFIX = "aidlc-worker-preflight-";
-const IMMUTABLE_IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
 const PREFLIGHT_FAILED_MESSAGE = "Docker engine, image, or provider CLI preflight failed";
 
 /** The `aidlc.project` label value of a project root: a short digest, so the path itself never appears in `docker ps`. */
@@ -29,10 +29,10 @@ export function cleanupUncertain(message) {
 
 /** A minimal docker CLI with a scrubbed environment: `run(...args)` discards output, `output(...args)` returns stdout. */
 export function createDockerCli() {
-  const env = { PATH: process.env[ENV.PATH] ?? DEFAULT_PATH };
+  const docker = createDockerRunner({ hostPath: process.env[ENV.PATH] });
   return {
-    run: (...args) => execFileSync("docker", args, { env, stdio: "ignore", timeout: COMMAND_TIMEOUT_MS }),
-    output: (...args) => execFileSync("docker", args, { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: COMMAND_TIMEOUT_MS }),
+    run: (...args) => docker(args),
+    output: (...args) => docker(args, { capture: true }),
   };
 }
 
@@ -46,8 +46,7 @@ export function preflightDocker({ docker, images, jobs, credentialsFor, uid, gid
   try {
     docker.run("info");
     for (const [agent, agentImage] of Object.entries(images)) {
-      const id = docker.output("image", "inspect", "--format", "{{.Id}}", agentImage).trim();
-      if (!IMMUTABLE_IMAGE_ID.test(id)) throw new Error("Docker worker image lacks immutable image ID");
+      resolveImmutableImageId((args) => docker.output(...args), agentImage);
       const representative = jobs.find((job) => job.agent === agent);
       const invocation = workerDockerInvocation({
         workspace: preflightWorkspace,
@@ -70,19 +69,8 @@ export function preflightDocker({ docker, images, jobs, credentialsFor, uid, gid
 
 /** Force-remove a worker container; when removal fails, throw a cleanup-uncertain error unless the container is verifiably gone. */
 export function removeWorkerContainer(docker, containerName) {
-  try {
-    docker.run("rm", "-f", containerName);
-  } catch {
-    try {
-      docker.run("info");
-    } catch {
-      throw cleanupUncertain("Docker cleanup uncertain: engine unavailable");
-    }
-    try {
-      docker.run("inspect", containerName);
-      throw cleanupUncertain("Docker cleanup uncertain: container remains");
-    } catch (error) {
-      if (error.cleanupUncertain) throw error;
-    }
-  }
+  const runner = (args) => docker.run(...args);
+  const outcome = removeContainerChecked(runner, containerName, REMOVE_FORCE_FLAG);
+  if (outcome === CONTAINER_REMOVAL.ENGINE_UNAVAILABLE) throw cleanupUncertain("Docker cleanup uncertain: engine unavailable");
+  if (outcome === CONTAINER_REMOVAL.REMAINS) throw cleanupUncertain("Docker cleanup uncertain: container remains");
 }

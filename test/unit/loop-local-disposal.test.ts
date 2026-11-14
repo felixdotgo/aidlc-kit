@@ -68,3 +68,11 @@ test("realPathInside is strict and defaultWorktreesRoot honours the environment"
   assert.equal(defaultWorktreesRoot({ AIDLC_LOCAL_WORKTREES_ROOT: "/custom/root" }), "/custom/root");
   assert.match(defaultWorktreesRoot({}), /aidlc-local-worktrees$/);
 });
+
+test("defaultWorktreesRoot is the resolveWorktreesRoot of loop-env (one definition)", async () => {
+  const { defaultWorktreesRoot } = await load();
+  const { resolveWorktreesRoot } = await import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-env.mjs"));
+  for (const env of [{}, { AIDLC_LOCAL_WORKTREES_ROOT: "/custom/root" }, { AIDLC_LOCAL_WORKTREES_ROOT: "relative/root" }]) {
+    assert.equal(defaultWorktreesRoot(env), resolveWorktreesRoot({ env }));
+  }
+});
