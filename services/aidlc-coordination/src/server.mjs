@@ -1,9 +1,12 @@
 /**
  * HTTP and MCP wiring of the coordination service: tool registration, authentication and the express app.
- * Importing this module has no side effects; processes are started by main.mjs (running this file directly still starts it).
+ * Importing this module has no side effects. The process entry is main.mjs; running this file directly (`node src/server.mjs`)
+ * is kept for existing deployments and delegates to the same start-up.
  */
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/server";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { createMcpExpressApp } from "@modelcontextprotocol/express";
@@ -655,3 +658,8 @@ export const createApp = (config, { repository, coordination, fleet }) => {
   });
   return app;
 };
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  // Not awaited: main.mjs imports this module, so waiting for it during evaluation would deadlock the import cycle.
+  import("./main.mjs").then(({ main }) => main());
+}

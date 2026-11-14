@@ -2,6 +2,8 @@
  * Process entry point of the coordination service: loads the configuration once, prepares the database schema,
  * builds the repositories and the app, listens and installs the shutdown handlers.
  */
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createRepository } from "./repository.mjs";
 import { createCoordinationRepository } from "./coordination.mjs";
 import { createFleetRepository } from "./fleet.mjs";
@@ -39,7 +41,7 @@ const closeAll = async (repositories) => {
   for (const repository of repositories) await repository?.close();
 };
 
-const main = async () => {
+const run = async () => {
   const config = loadConfig(process.env);
   const repository = createRepository(config);
   const coordination = createCoordinationRepository(config);
@@ -69,4 +71,7 @@ const main = async () => {
   for (const signal of SIGNALS) process.on(signal, () => shutdown(signal));
 };
 
-main().catch(failStartup);
+/** Start the service in this process: configuration, schema, listener and shutdown handlers; a start-up failure ends the process. */
+export const main = () => run().catch(failStartup);
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();

@@ -6,20 +6,26 @@ import { applyState, gateCheckpoint, gateInbox, getState, stateEventsSince } fro
 import { approveGate, putGateSnapshot, rejectGate } from "./state-gates.mjs";
 import { applyFleet, getFleet, getGitOperation, prepareGitOperation, withGitFence } from "./fleet.mjs";
 import { applyBoard, boardEventsSince, getBoard, getThread } from "./board.mjs";
+import { runRead } from "./read-transaction.mjs";
 import { PAGE_LIMIT } from "../constants/index.mjs";
 
 /** Canonical lifecycle state repository over any WithTransaction (see store/tx.mjs). */
 export class StateRepository {
   constructor(withTransaction) {
     this.withTransaction = withTransaction;
+    this.withReadTransaction = withTransaction.read ?? withTransaction;
+  }
+
+  read(useCase) {
+    return runRead(this.withTransaction, this.withReadTransaction, useCase);
   }
 
   async get(workspace) {
-    return this.withTransaction((tx) => getState(tx, { workspace }));
+    return this.read((tx) => getState(tx, { workspace }));
   }
 
   async eventsSince(workspace, cursor = 0) {
-    return this.withTransaction((tx) => stateEventsSince(tx, { workspace, cursor }));
+    return this.read((tx) => stateEventsSince(tx, { workspace, cursor }));
   }
 
   async apply(workspace, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, principal) {
@@ -28,7 +34,7 @@ export class StateRepository {
   }
 
   async gateInbox(workspace) {
-    return this.withTransaction((tx) => gateInbox(tx, { workspace }));
+    return this.read((tx) => gateInbox(tx, { workspace }));
   }
 
   async putGateSnapshot(
@@ -61,7 +67,7 @@ export class StateRepository {
   }
 
   async gateCheckpoint(workspace, taskId) {
-    return this.withTransaction((tx) => gateCheckpoint(tx, { workspace, taskId }));
+    return this.read((tx) => gateCheckpoint(tx, { workspace, taskId }));
   }
 
   async approveGate(workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit, principal) {
@@ -79,10 +85,15 @@ export class StateRepository {
 export class FleetRepository {
   constructor(withTransaction) {
     this.withTransaction = withTransaction;
+    this.withReadTransaction = withTransaction.read ?? withTransaction;
+  }
+
+  read(useCase) {
+    return runRead(this.withTransaction, this.withReadTransaction, useCase);
   }
 
   async get(workspace) {
-    return this.withTransaction((tx) => getFleet(tx, { workspace }));
+    return this.read((tx) => getFleet(tx, { workspace }));
   }
 
   async apply(workspace, expectedRevision, idempotencyKey, actor, role, command) {
@@ -95,7 +106,7 @@ export class FleetRepository {
   }
 
   async getGitOperation(input) {
-    return this.withTransaction((tx) => getGitOperation(tx, input));
+    return this.read((tx) => getGitOperation(tx, input));
   }
 
   async withGitFence(input, callback) {
@@ -107,18 +118,23 @@ export class FleetRepository {
 export class CoordinationRepository {
   constructor(withTransaction) {
     this.withTransaction = withTransaction;
+    this.withReadTransaction = withTransaction.read ?? withTransaction;
+  }
+
+  read(useCase) {
+    return runRead(this.withTransaction, this.withReadTransaction, useCase);
   }
 
   async get(workspace, filters = {}) {
-    return this.withTransaction((tx) => getBoard(tx, { workspace, filters }));
+    return this.read((tx) => getBoard(tx, { workspace, filters }));
   }
 
   async thread(workspace, taskId, cursor = 0, limit = PAGE_LIMIT.DEFAULT) {
-    return this.withTransaction((tx) => getThread(tx, { workspace, taskId, cursor, limit }));
+    return this.read((tx) => getThread(tx, { workspace, taskId, cursor, limit }));
   }
 
   async eventsSince(workspace, cursor = 0, filters = {}) {
-    return this.withTransaction((tx) => boardEventsSince(tx, { workspace, cursor, filters }));
+    return this.read((tx) => boardEventsSince(tx, { workspace, cursor, filters }));
   }
 
   async apply(workspace, expectedRevision, idempotencyKey, actor, role, command) {

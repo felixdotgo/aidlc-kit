@@ -21,6 +21,7 @@ export const createSqliteFleetTx = (db) => {
     ensureFleet: async (workspace, initial) => {
       db.prepare("INSERT OR IGNORE INTO fleet_workspaces VALUES (?,0,?,?)").run(workspace, encode(initial.fleet), initial.updatedAt);
     },
+    hasFleet: async (workspace) => db.prepare("SELECT 1 FROM fleet_workspaces WHERE workspace=?").get(workspace) !== undefined,
     readFleetView,
     lockFleetView: readFleetView,
     getIdempotent: async (workspace, key) => {

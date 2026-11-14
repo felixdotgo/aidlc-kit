@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
  * Admin process (`npm run migrate`): applies the pending schema migrations to the configured database and exits.
- * Takes the same environment as the service; prints `{ "applied": [versions] }` on stdout.
+ * Reads only the database settings of the service environment (no bind address or token needed); prints `{ "applied": [versions] }` on stdout.
  */
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createRepository } from "./repository.mjs";
-import { ConfigError, loadConfig } from "./config.mjs";
+import { ConfigError, loadMigrationConfig } from "./config.mjs";
 
 const FAILURE_EXIT_CODE = 1;
 
@@ -22,7 +22,7 @@ export const runMigrations = async (config) => {
 
 const runCli = async () => {
   try {
-    const applied = await runMigrations(loadConfig(process.env));
+    const applied = await runMigrations(loadMigrationConfig(process.env));
     process.stdout.write(JSON.stringify({ applied }) + "\n");
   } catch (error) {
     const problems = error instanceof ConfigError ? error.problems : [error instanceof Error ? error.message : String(error)];

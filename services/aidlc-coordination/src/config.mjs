@@ -107,12 +107,30 @@ const fleetCredentialsOf = (settings) => {
   return { credentials, problems: invalid ? [FLEET_CREDENTIALS_MESSAGE] : [] };
 };
 
+/** Problems of the database settings, shared by the server and the migration entry. */
+const databaseProblems = (settings) =>
+  settings.database === DATABASE_BACKEND.POSTGRES && !settings.postgresUrl ? [`${ENV.MCP_STATE_POSTGRES_URL} is required for PostgreSQL`] : [];
+
+/** Problems of the bind address and authentication settings; only a process that listens needs them. */
+const bindProblems = (settings, fleetEnabled) =>
+  !fleetEnabled && !LOCAL_HOSTS.includes(settings.host) && !settings.token ? [BEYOND_LOCALHOST_MESSAGE] : [];
+
 /** Problems that depend on more than one setting. */
-const crossChecks = (settings, fleetEnabled) => {
-  const problems = [];
-  if (settings.database === DATABASE_BACKEND.POSTGRES && !settings.postgresUrl) problems.push(`${ENV.MCP_STATE_POSTGRES_URL} is required for PostgreSQL`);
-  if (!fleetEnabled && !LOCAL_HOSTS.includes(settings.host) && !settings.token) problems.push(BEYOND_LOCALHOST_MESSAGE);
-  return problems;
+const crossChecks = (settings, fleetEnabled) => [...databaseProblems(settings), ...bindProblems(settings, fleetEnabled)];
+
+const migrationSchema = settingsSchema.pick({ database: true, sqlitePath: true, postgresUrl: true });
+
+/**
+ * Read and validate only the settings the migration entry uses (database backend, SQLite path, PostgreSQL URL).
+ * It does not bind a socket or authenticate anyone, so host, port, tokens and fleet settings are neither read nor checked.
+ */
+export const loadMigrationConfig = (env) => {
+  const { database, sqlitePath, postgresUrl } = pickSettings(env);
+  const parsed = migrationSchema.safeParse({ database, sqlitePath, postgresUrl });
+  if (!parsed.success) throw new ConfigError(parsed.error.issues.map((issue) => issue.message));
+  const problems = databaseProblems(parsed.data);
+  if (problems.length > 0) throw new ConfigError(problems);
+  return Object.freeze({ ...parsed.data });
 };
 
 /**

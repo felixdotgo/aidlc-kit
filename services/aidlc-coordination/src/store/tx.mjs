@@ -4,6 +4,7 @@
  *
  * @typedef {(work: (tx: any) => Promise<any>) => Promise<any>} WithTransaction
  *   Run `work` with a port inside one database transaction: commit when it resolves, roll back when it rejects.
+ *   The runner may carry a `read` property of the same type: a read-only transaction (no SQLite write lock, PostgreSQL READ ONLY).
  *
  * @typedef {object} WorkspaceRow
  * @property {string} workspace
@@ -19,6 +20,7 @@
  * @property {(workspace: string) => Promise<object | undefined>} readFleet Fleet record without locking.
  * @property {(workspace: string, taskId: string) => Promise<boolean>} hasPendingGitOperation Tolerates missing fleet tables.
  * @property {(workspace: string, initial: {state: object, index: object, updatedAt: string}) => Promise<void>} ensureWorkspace
+ * @property {(workspace: string) => Promise<boolean>} hasWorkspace Whether the workspace row exists (no write).
  * @property {(workspace: string) => Promise<WorkspaceRow>} readWorkspace
  * @property {(workspace: string) => Promise<WorkspaceRow>} lockWorkspace Like readWorkspace, row-locked where supported.
  * @property {(current: object) => object} workspaceView Public shape of a workspace snapshot returned by get.
@@ -45,6 +47,7 @@
  * @typedef {object} FleetTx Fleet lease, job and Git operation port.
  * @property {() => Promise<number>} now Lease clock in epoch ms: the database clock (PostgreSQL) or the process clock (SQLite).
  * @property {(workspace: string, initial: {fleet: object, updatedAt: string}) => Promise<void>} ensureFleet
+ * @property {(workspace: string) => Promise<boolean>} hasFleet Whether the fleet row exists (no write).
  * @property {(workspace: string) => Promise<object>} readFleetView
  * @property {(workspace: string) => Promise<object | undefined>} lockFleetView Fleet view, row-locked where supported; undefined when absent.
  * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
@@ -63,6 +66,7 @@
  * @typedef {object} BoardTx Coordination board port.
  * @property {() => Promise<number>} now Board clock in epoch ms (the process clock on both databases).
  * @property {(workspace: string, initial: {board: object, updatedAt: string}) => Promise<void>} ensureBoard
+ * @property {(workspace: string) => Promise<boolean>} hasBoard Whether the board row exists (no write).
  * @property {(workspace: string) => Promise<{workspace: string, revision: number, board: object, updatedAt: string}>} readBoard
  * @property {(workspace: string) => Promise<{workspace: string, revision: number, board: object, updatedAt: string}>} lockBoard
  * @property {(current: object) => object} conflictSnapshot Snapshot carried by a revision conflict.

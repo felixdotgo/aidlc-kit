@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ConfigError, loadConfig } from "../src/config.mjs";
+import { ConfigError, loadConfig, loadMigrationConfig } from "../src/config.mjs";
 
 const LEAD = "l".repeat(32);
 const REVIEWER = "r".repeat(32);
@@ -111,4 +111,20 @@ test("every problem is reported together and provider credentials are passed dow
   });
   assert.deepEqual({ ...config.providers }, { jiraBaseUrl: "https://j", jiraToken: "jt", trelloKey: "k", trelloToken: "tt", githubToken: "gt" });
   assert.equal(config.version, "1.2.3");
+});
+
+test("migration config loads without the bind and authentication settings while the server config still refuses them", () => {
+  const env = { MCP_STATE_HOST: "0.0.0.0", MCP_STATE_DATABASE: "sqlite", MCP_STATE_SQLITE_PATH: "/data/mcp-state.db" };
+  const config = loadMigrationConfig(env);
+  assert.equal(config.database, "sqlite");
+  assert.equal(config.sqlitePath, "/data/mcp-state.db");
+  assert.ok(Object.isFrozen(config));
+  assert.deepEqual(problemsOf(env), ["MCP_STATE_AUTH_TOKEN is required when binding beyond localhost"]);
+});
+
+test("migration config still validates the database settings and ignores unrelated invalid ones", () => {
+  assert.throws(() => loadMigrationConfig({ MCP_STATE_DATABASE: "mysql" }), /MCP_STATE_DATABASE must be one of/);
+  assert.throws(() => loadMigrationConfig({ MCP_STATE_DATABASE: "postgres" }), /MCP_STATE_POSTGRES_URL is required for PostgreSQL/);
+  const postgres = loadMigrationConfig({ MCP_STATE_DATABASE: "postgres", MCP_STATE_POSTGRES_URL: "postgres://u:p@h:5432/d", MCP_STATE_PORT: "not-a-port" });
+  assert.equal(postgres.postgresUrl, "postgres://u:p@h:5432/d");
 });

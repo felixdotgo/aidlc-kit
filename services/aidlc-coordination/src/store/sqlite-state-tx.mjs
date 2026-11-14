@@ -49,6 +49,7 @@ export const createSqliteStateTx = (db) => {
         initial.updatedAt,
       );
     },
+    hasWorkspace: async (workspace) => db.prepare("SELECT 1 FROM state_workspaces WHERE workspace = ?").get(workspace) !== undefined,
     readWorkspace,
     lockWorkspace: readWorkspace,
     workspaceView: (current) => current,

@@ -13,6 +13,7 @@ export const createSqliteBoardTx = (db) => {
     ensureBoard: async (workspace, initial) => {
       db.prepare("INSERT OR IGNORE INTO coordination_workspaces VALUES (?, 0, ?, ?)").run(workspace, encode(initial.board), initial.updatedAt);
     },
+    hasBoard: async (workspace) => db.prepare("SELECT 1 FROM coordination_workspaces WHERE workspace = ?").get(workspace) !== undefined,
     readBoard,
     lockBoard: readBoard,
     conflictSnapshot: (current) => current,

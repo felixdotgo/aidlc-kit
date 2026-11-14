@@ -28,6 +28,7 @@ export const createPostgresFleetTx = (client) => {
     ensureFleet: async (workspace, initial) => {
       await client.query("INSERT INTO fleet_workspaces VALUES ($1,0,$2,$3) ON CONFLICT DO NOTHING", [workspace, initial.fleet, initial.updatedAt]);
     },
+    hasFleet: async (workspace) => (await client.query("SELECT 1 FROM fleet_workspaces WHERE workspace=$1", [workspace])).rows.length > 0,
     readFleetView: (workspace) => viewOf(workspace),
     lockFleetView: (workspace) => viewOf(workspace, " FOR UPDATE"),
     getIdempotent: async (workspace, key) =>

@@ -63,6 +63,7 @@ export const createPostgresStateTx = (client) => ({
       [workspace, initial.state, initial.index, initial.updatedAt],
     );
   },
+  hasWorkspace: async (workspace) => (await client.query("SELECT 1 FROM state_workspaces WHERE workspace = $1", [workspace])).rows.length > 0,
   readWorkspace: async (workspace) => workspaceRow((await client.query(SELECT_WORKSPACE, [workspace])).rows[0]),
   lockWorkspace: async (workspace) => workspaceRow((await client.query(`${SELECT_WORKSPACE} FOR UPDATE`, [workspace])).rows[0]),
   workspaceView: legacyWorkspaceView,

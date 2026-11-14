@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -17,6 +17,7 @@ import {
   STATE_POSTGRES_DDL,
   STATE_SQLITE_DDL,
 } from "../src/store/schema.mjs";
+import { loadConfig, loadMigrationConfig } from "../src/config.mjs";
 import { openSqliteDatabase } from "../src/store/db-helpers.mjs";
 import { SqliteStateRepository } from "../src/repository.mjs";
 import { PostgresStateRepository } from "../src/repository.mjs";
@@ -120,6 +121,62 @@ test("npm run migrate (src/migrate.mjs) applies once and reports the versions on
     assert.deepEqual(JSON.parse(runCli(env)), { applied: [] });
   } finally {
     cleanup();
+  }
+});
+
+/** Environment entries of one `ENV` instruction of the Dockerfile (KEY=value pairs). */
+const dockerfileEnv = () => {
+  const text = readFileSync(fileURLToPath(new URL("../Dockerfile", import.meta.url)), "utf8");
+  const pairs = text.split("\n").filter((line) => line.startsWith("ENV ")).flatMap((line) => line.slice("ENV ".length).split(/\s+/));
+  return Object.fromEntries(pairs.map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1).replaceAll("${APP_VERSION}", "")]));
+};
+
+/** `environment` entries of one compose service (the compose file is plain two-space YAML). */
+const composeServiceEnv = (service) => {
+  const lines = readFileSync(fileURLToPath(new URL("../compose.yaml", import.meta.url)), "utf8").split("\n");
+  const start = lines.findIndex((line) => line === `  ${service}:`);
+  const end = lines.findIndex((line, index) => index > start && /^  \S/.test(line));
+  const block = lines.slice(start, end === -1 ? undefined : end);
+  const env = block.findIndex((line) => line === "    environment:");
+  const entries = block.slice(env + 1).filter((line) => /^ {6}\S/.test(line));
+  return Object.fromEntries(entries.map((line) => [line.trim().split(":")[0], line.slice(line.indexOf(":") + 1).trim().replace(/^"(.*)"$/, "$1")]));
+};
+
+test("src/migrate.mjs exits 0 with the environment of the compose migrate container (Dockerfile ENV + compose environment)", () => {
+  const { file, cleanup } = tempDb();
+  try {
+    const compose = composeServiceEnv("migrate");
+    assert.equal(compose.MCP_STATE_DATABASE, "sqlite");
+    const image = dockerfileEnv();
+    assert.equal(image.MCP_STATE_HOST, "0.0.0.0");
+    // Exactly what the container sees; only the SQLite path moves from the /data volume to a temp directory.
+    const env = { PATH: process.env.PATH, ...image, ...compose, MCP_STATE_SQLITE_PATH: file };
+    assert.equal(env.MCP_STATE_AUTH_TOKEN, undefined);
+    const stdout = execFileSync(process.execPath, [MIGRATE_CLI], { env, encoding: "utf8" });
+    assert.deepEqual(JSON.parse(stdout), { applied: [1] });
+  } finally {
+    cleanup();
+  }
+});
+
+test("every compose service environment loads with the Dockerfile ENV (migrate services as migration config, app services as server config)", () => {
+  const image = dockerfileEnv();
+  const resolved = (service) =>
+    Object.fromEntries(
+      Object.entries({ ...image, ...composeServiceEnv(service) }).map(([key, value]) => [
+        key,
+        value.replace(/\$\{[A-Z_]+:\?[^}]*\}/g, "x".repeat(32)).replace("${MCP_POSTGRES_PASSWORD}", "x".repeat(32)),
+      ]),
+    );
+  for (const service of ["migrate", "migrate-fleet"]) loadMigrationConfig(resolved(service));
+  for (const service of ["aidlc-coordination", "fleet-coordination"]) {
+    const env = resolved(service);
+    if (service === "fleet-coordination") {
+      env.MCP_FLEET_LEAD_TOKEN = "l".repeat(32);
+      env.MCP_FLEET_REVIEWER_TOKEN = "r".repeat(32);
+      env.MCP_FLEET_WORKER_TOKENS = JSON.stringify({ w1: "w".repeat(32) });
+    }
+    assert.equal(loadConfig(env).migrateOnStart, false, service);
   }
 });
 

@@ -9,10 +9,10 @@ const MAIN = fileURLToPath(new URL("../src/main.mjs", import.meta.url));
 const LISTENING_PATTERN = /listening at http:\/\/[^:]+:(\d+)\/mcp/;
 const START_TIMEOUT_MS = 10000;
 
-/** Spawn the service on an ephemeral port with a SQLite file in a temp dir; `env` overrides the defaults. */
-export const startService = async (env = {}) => {
+/** Spawn the service (`entry` defaults to src/main.mjs) on an ephemeral port with a SQLite file in a temp dir; `env` overrides the defaults. */
+export const startService = async (env = {}, entry = MAIN) => {
   const dir = mkdtempSync(join(tmpdir(), "aidlc-svc-"));
-  const child = spawn(process.execPath, [MAIN], {
+  const child = spawn(process.execPath, [entry], {
     env: {
       ...process.env,
       MCP_STATE_DATABASE: "sqlite",

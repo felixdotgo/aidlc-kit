@@ -17,6 +17,7 @@ export const createPostgresBoardTx = (client) => ({
   ensureBoard: async (workspace, initial) => {
     await client.query("INSERT INTO coordination_workspaces VALUES ($1,0,$2,$3) ON CONFLICT DO NOTHING", [workspace, initial.board, initial.updatedAt]);
   },
+  hasBoard: async (workspace) => (await client.query("SELECT 1 FROM coordination_workspaces WHERE workspace = $1", [workspace])).rows.length > 0,
   readBoard: async (workspace) => boardRow(workspace, (await client.query(SELECT_BOARD_SQL, [workspace])).rows[0]),
   lockBoard: async (workspace) => boardRow(workspace, (await client.query(`${SELECT_BOARD_SQL} FOR UPDATE`, [workspace])).rows[0]),
   conflictSnapshot,
