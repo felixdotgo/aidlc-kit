@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ENV, MCP_HTTP_TIMEOUT_MS } from "./constants/index.mjs";
 
 const parseMessage = (body, contentType, id) => {
   if (contentType.includes("text/event-stream")) {
@@ -14,22 +15,22 @@ const parseMessage = (body, contentType, id) => {
 };
 
 export const remoteConfig = (env = process.env) => {
-  const url = env.AIDLC_FLEET_URL;
-  const workspace = env.AIDLC_FLEET_WORKSPACE;
-  const token = env.AIDLC_FLEET_TOKEN;
-  const projectRoot = env.AIDLC_FLEET_PROJECT_ROOT;
-  const leadEpoch = Number(env.AIDLC_FLEET_LEAD_EPOCH);
+  const url = env[ENV.AIDLC_FLEET_URL];
+  const workspace = env[ENV.AIDLC_FLEET_WORKSPACE];
+  const token = env[ENV.AIDLC_FLEET_TOKEN];
+  const projectRoot = env[ENV.AIDLC_FLEET_PROJECT_ROOT];
+  const leadEpoch = Number(env[ENV.AIDLC_FLEET_LEAD_EPOCH]);
   if (!url || !/^https?:\/\//.test(url) || !workspace || !token || !projectRoot?.startsWith("/") || !Number.isSafeInteger(leadEpoch) || leadEpoch < 1) {
     throw new Error("Remote state requires AIDLC_FLEET_URL, WORKSPACE, TOKEN, absolute PROJECT_ROOT, and positive LEAD_EPOCH");
   }
-  return { url, workspace, token, projectRoot, leadEpoch, leadOwnerToken: env.AIDLC_FLEET_LEAD_OWNER_TOKEN, integrationBranch: env.AIDLC_FLEET_INTEGRATION_BRANCH, gitRemote: env.AIDLC_FLEET_GIT_REMOTE ?? "origin" };
+  return { url, workspace, token, projectRoot, leadEpoch, leadOwnerToken: env[ENV.AIDLC_FLEET_LEAD_OWNER_TOKEN], integrationBranch: env[ENV.AIDLC_FLEET_INTEGRATION_BRANCH], gitRemote: env[ENV.AIDLC_FLEET_GIT_REMOTE] ?? "origin" };
 };
 
 export const featureConfig = (env = process.env) => {
-  const url = env.AIDLC_FLEET_URL;
-  const workspace = env.AIDLC_FLEET_WORKSPACE;
-  const token = env.AIDLC_FLEET_TOKEN;
-  const projectRoot = env.AIDLC_FLEET_PROJECT_ROOT;
+  const url = env[ENV.AIDLC_FLEET_URL];
+  const workspace = env[ENV.AIDLC_FLEET_WORKSPACE];
+  const token = env[ENV.AIDLC_FLEET_TOKEN];
+  const projectRoot = env[ENV.AIDLC_FLEET_PROJECT_ROOT];
   if (!url || !/^https?:\/\//.test(url) || !workspace || !token || !projectRoot?.startsWith("/")) {
     throw new Error("Remote feature commands require AIDLC_FLEET_URL, WORKSPACE, TOKEN, and absolute PROJECT_ROOT");
   }
@@ -37,14 +38,14 @@ export const featureConfig = (env = process.env) => {
 };
 
 export const reviewerConfig = (env = process.env) => {
-  const url = env.AIDLC_FLEET_URL;
-  const workspace = env.AIDLC_FLEET_WORKSPACE;
-  const token = env.AIDLC_FLEET_REVIEWER_TOKEN;
-  const projectRoot = env.AIDLC_FLEET_PROJECT_ROOT;
+  const url = env[ENV.AIDLC_FLEET_URL];
+  const workspace = env[ENV.AIDLC_FLEET_WORKSPACE];
+  const token = env[ENV.AIDLC_FLEET_REVIEWER_TOKEN];
+  const projectRoot = env[ENV.AIDLC_FLEET_PROJECT_ROOT];
   if (!url || !/^https?:\/\//.test(url) || !workspace || !token || !projectRoot?.startsWith("/")) {
     throw new Error("Remote review requires AIDLC_FLEET_URL, WORKSPACE, REVIEWER_TOKEN, and absolute PROJECT_ROOT");
   }
-  return { url, workspace, token, projectRoot, integrationBranch: env.AIDLC_FLEET_INTEGRATION_BRANCH, gitRemote: env.AIDLC_FLEET_GIT_REMOTE ?? "origin" };
+  return { url, workspace, token, projectRoot, integrationBranch: env[ENV.AIDLC_FLEET_INTEGRATION_BRANCH], gitRemote: env[ENV.AIDLC_FLEET_GIT_REMOTE] ?? "origin" };
 };
 
 export const callRemoteTool = async (config, name, args = {}, fetchImpl = fetch) => {
@@ -55,7 +56,7 @@ export const callRemoteTool = async (config, name, args = {}, fetchImpl = fetch)
       method: "POST",
       headers: { Authorization: `Bearer ${config.token}`, Accept: "application/json, text/event-stream", "Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18" },
       body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
-      signal: AbortSignal.timeout(20000)
+      signal: AbortSignal.timeout(MCP_HTTP_TIMEOUT_MS)
     });
   } catch (error) { throw new Error(`Remote coordination unavailable: ${error.message}`); }
   const body = await response.text();

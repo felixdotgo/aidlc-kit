@@ -17,6 +17,7 @@
  */
 import { copyFileSync, lstatSync, readdirSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { RUNTIME_MIGRATION_ACTION } from "./constants/index.mjs";
 import { ensureTaskRuntimeDir, isRegularFile, isTaskId, legacyTaskRuntimePath, MIGRATED_TASK_RUNTIME_FILES, taskRuntimePath } from "./task-runtime.mjs";
 
 const exists = (path) => { try { lstatSync(path); return true; } catch (error) { if (error?.code === "ENOENT") return false; throw error; } };
@@ -38,16 +39,16 @@ export function migrateTaskRuntime(root, taskId, { dryRun = false, names = MIGRA
   for (const name of names) {
     let from, to;
     try { from = legacyTaskRuntimePath(root, taskId, name); if (!exists(from)) continue; to = taskRuntimePath(root, taskId, name); }
-    catch (error) { entries.push({ taskId, name, from: from ?? null, to: to ?? null, action: "skipped", reason: error.message }); continue; }
+    catch (error) { entries.push({ taskId, name, from: from ?? null, to: to ?? null, action: RUNTIME_MIGRATION_ACTION.SKIPPED, reason: error.message }); continue; }
     const entry = { taskId, name, from, to };
-    if (!isRegularFile(from)) { entries.push({ ...entry, action: "skipped", reason: "source is not a regular file" }); continue; }
-    if (exists(to)) { entries.push({ ...entry, action: "skipped", reason: "destination already exists" }); continue; }
-    if (dryRun) { entries.push({ ...entry, action: "would-move" }); continue; }
+    if (!isRegularFile(from)) { entries.push({ ...entry, action: RUNTIME_MIGRATION_ACTION.SKIPPED, reason: "source is not a regular file" }); continue; }
+    if (exists(to)) { entries.push({ ...entry, action: RUNTIME_MIGRATION_ACTION.SKIPPED, reason: "destination already exists" }); continue; }
+    if (dryRun) { entries.push({ ...entry, action: RUNTIME_MIGRATION_ACTION.WOULD_MOVE }); continue; }
     try {
       ensureTaskRuntimeDir(root, taskId);
       move(from, to);
-      entries.push({ ...entry, action: "moved" });
-    } catch (error) { entries.push({ ...entry, action: "skipped", reason: error.message }); }
+      entries.push({ ...entry, action: RUNTIME_MIGRATION_ACTION.MOVED });
+    } catch (error) { entries.push({ ...entry, action: RUNTIME_MIGRATION_ACTION.SKIPPED, reason: error.message }); }
   }
   return entries;
 }
@@ -71,5 +72,5 @@ export function legacyTaskRuntimeIds(root) {
 export function migrateAllTaskRuntime(root, { dryRun = false } = {}) {
   const entries = [];
   for (const taskId of legacyTaskRuntimeIds(root)) entries.push(...migrateTaskRuntime(root, taskId, { dryRun }));
-  return { dryRun, entries, moved: entries.filter((entry) => entry.action === "moved").length, skipped: entries.filter((entry) => entry.action === "skipped").length };
+  return { dryRun, entries, moved: entries.filter((entry) => entry.action === RUNTIME_MIGRATION_ACTION.MOVED).length, skipped: entries.filter((entry) => entry.action === RUNTIME_MIGRATION_ACTION.SKIPPED).length };
 }

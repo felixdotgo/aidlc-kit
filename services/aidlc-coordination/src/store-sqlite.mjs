@@ -21,6 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 
 export const dbPathRelative = ".agents/data/state/aidlc.db";
 export const workspaceKey = "local";
+const BUSY_TIMEOUT_MS = 5000;
 
 export const sqliteDbPath = (root) => join(resolve(root), dbPathRelative);
 
@@ -63,7 +64,7 @@ export const openStateDb = (root) => {
   const db = new DatabaseSync(path);
   // busy_timeout must be set before any statement that can contend with other
   // processes (including journal_mode on a fresh or mid-checkpoint database).
-  db.exec("PRAGMA busy_timeout = 5000");
+  db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   db.exec("PRAGMA journal_mode = WAL");
   db.exec(schema);
   connections.set(path, db);

@@ -25,8 +25,7 @@
  */
 import { lstatSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-
-const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+import { ID_PATTERN } from "./constants/index.mjs";
 
 /** Runtime file names and where an older aidlc-kit kept each one (relative to `.agents/data`). */
 export const TASK_RUNTIME_FILES = Object.freeze({

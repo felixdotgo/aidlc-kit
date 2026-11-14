@@ -2,9 +2,9 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, readdirSync
 import { join } from "node:path";
 import { nextAction } from "./store.mjs";
 import { listFeaturesFromDb, loadFeatureFromDb, openStateDb, saveFeatureToDb } from "./store-sqlite.mjs";
+import { ID_PATTERN, NEXT_ACTION, TASK_STATUS } from "./constants/index.mjs";
 
-const idPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const checkedId = (id) => { if (!idPattern.test(id ?? "")) throw new Error(`Invalid feature/task id: ${id}`); return id; };
+const checkedId = (id) => { if (!ID_PATTERN.test(id ?? "")) throw new Error(`Invalid feature/task id: ${id}`); return id; };
 const directory = (root) => join(root, ".agents/data/features");
 const pathOf = (root, id) => join(directory(root), `${checkedId(id)}.json`);
 const safePath = (root, id) => {
@@ -20,10 +20,10 @@ const safePath = (root, id) => {
 };
 
 export const validateFeature = (feature, state) => {
-  if (!feature || feature.schemaVersion !== 1 || !idPattern.test(feature.id ?? "") || typeof feature.integrationBranch !== "string" || !feature.integrationBranch.trim() || !Array.isArray(feature.tasks)) throw new Error("Invalid feature manifest");
+  if (!feature || feature.schemaVersion !== 1 || !ID_PATTERN.test(feature.id ?? "") || typeof feature.integrationBranch !== "string" || !feature.integrationBranch.trim() || !Array.isArray(feature.tasks)) throw new Error("Invalid feature manifest");
   const byId = new Map();
   for (const item of feature.tasks) {
-    if (!idPattern.test(item?.id ?? "") || !Array.isArray(item.dependsOn) || new Set(item.dependsOn).size !== item.dependsOn.length || byId.has(item.id)) throw new Error(`Invalid feature task: ${item?.id}`);
+    if (!ID_PATTERN.test(item?.id ?? "") || !Array.isArray(item.dependsOn) || new Set(item.dependsOn).size !== item.dependsOn.length || byId.has(item.id)) throw new Error(`Invalid feature task: ${item?.id}`);
     if (!state.tasks[item.id] && !state.archive?.[item.id]) throw new Error(`Unknown feature task: ${item.id}`);
     byId.set(item.id, item);
   }
@@ -79,11 +79,11 @@ export const readyFeatureTasks = (feature, state) => {
   const ready = []; const blocked = [];
   for (const item of feature.tasks) {
     const task = state.tasks[item.id] ?? state.archive?.[item.id];
-    if (task.status === "done") continue;
-    if (task.status === "closed" || task.status === "superseded") { blocked.push({ id: item.id, waitingOn: [], reason: `Task is ${task.status}` }); continue; }
-    const waitingOn = item.dependsOn.filter((id) => (state.tasks[id] ?? state.archive?.[id])?.status !== "done");
+    if (task.status === TASK_STATUS.DONE) continue;
+    if (task.status === TASK_STATUS.CLOSED || task.status === TASK_STATUS.SUPERSEDED) { blocked.push({ id: item.id, waitingOn: [], reason: `Task is ${task.status}` }); continue; }
+    const waitingOn = item.dependsOn.filter((id) => (state.tasks[id] ?? state.archive?.[id])?.status !== TASK_STATUS.DONE);
     if (waitingOn.length) blocked.push({ id: item.id, waitingOn });
-    else ready.push({ id: item.id, nextAction: state.tasks[item.id] ? nextAction(state.tasks[item.id]) : { classification: "terminal", outcome: task.status } });
+    else ready.push({ id: item.id, nextAction: state.tasks[item.id] ? nextAction(state.tasks[item.id]) : { classification: NEXT_ACTION.TERMINAL, outcome: task.status } });
   }
   return { id: feature.id, ready, blocked };
 };

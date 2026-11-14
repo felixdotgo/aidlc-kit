@@ -6,6 +6,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { loadMemoryRegistry, nextAction, selectAgenticMemory } from "./store.mjs";
 import { resolveTaskRuntimeRead } from "./task-runtime.mjs";
+import { ITEM_STATUS, PHASE, PHASES, RISK_LEVEL, RISK_LEVELS } from "./constants/index.mjs";
 
 const separator = process.platform === "win32" ? "\\" : "/";
 
@@ -140,8 +141,8 @@ const loadConfig = (root) => {
   if (item.schemaVersion !== undefined && ![1, 2, 3].includes(item.schemaVersion)) throw new Error("Unsupported project config schema");
   const risk = object(item.risk ?? {}, "config.risk");
   const context = object(item.context ?? {}, "config.context");
-  const riskDefault = String(risk.default ?? "normal");
-  if (!["low", "normal", "high", "regulated"].includes(riskDefault)) throw new Error("Unsupported project risk level");
+  const riskDefault = String(risk.default ?? RISK_LEVEL.NORMAL);
+  if (!RISK_LEVELS.includes(riskDefault)) throw new Error("Unsupported project risk level");
   const maxChars = Number(context.maxChars ?? 16000);
   if (!Number.isInteger(maxChars) || maxChars < 4000 || maxChars > 128000) throw new Error("context.maxChars must be an integer from 4000 to 128000");
   return {
@@ -216,19 +217,19 @@ const requiredEvidence = (task) => task.evidence.filter((item, index, entries) =
 
 /** Compiles a phase context packet (task state, rules, memory, spec traceability). */
 export const compileContext = (root, task, phase = task.phase, options = {}) => {
-  if (!["clarify", "plan", "build", "wrap", "done"].includes(phase)) throw new Error(`Unsupported phase: ${phase}`);
+  if (!PHASES.includes(phase)) throw new Error(`Unsupported phase: ${phase}`);
   const config = loadConfig(root);
   const effective = resolveEffectiveConfig(root, config);
   const profiles = effective.profiles;
   const rules = includedRuleFiles(root, effective.rules.include);
   if (options.itemId && !task.tasks.some((item) => item.id === options.itemId)) throw new Error(`Unknown task item: ${options.itemId}`);
   const compact = JSON.stringify({ id: task.id, title: task.title, type: task.type, phase: task.phase, gate: task.gate, status: task.status, risk: task.risk, areas: task.areas, handoff: task.handoff, closure: task.closure, predecessorTaskId: task.predecessorTaskId, successorTaskId: task.successorTaskId, decisions: task.decisions.map(({ id, label, status }) => ({ id, label, status })), tasks: options.itemId ? task.tasks.filter((item) => item.id === options.itemId) : task.tasks, evidence: requiredEvidence(task), lessonDisposition: task.lessonDisposition, artifacts: task.artifacts }, null, 2);
-  const actionableItems = options.itemId ? task.tasks.filter((item) => item.status === "in_progress" || item.status === "todo").map((item) => item.id) : [];
+  const actionableItems = options.itemId ? task.tasks.filter((item) => item.status === ITEM_STATUS.IN_PROGRESS || item.status === ITEM_STATUS.TODO).map((item) => item.id) : [];
   const invariants = [options.itemId ? `- Focused item context does not narrow the workplan: actionable items are ${actionableItems.join(", ") || "none"}; after this item, execute nextAction immediately.` : "", "- Continue after a non-terminal transition or item/evidence mutation; yield only at a human gate, real blocker, or completion.", "- Item completion is progress for commentary, never a final response while nextAction is run_phase.", "- Never omit approved decisions, spec anchors, safety constraints, or applicable verification evidence.", "- Agents may run configured build/test/lint commands, but workflow installation and upgrades remain human-only npm/npx operations."].filter(Boolean).join("\n");
-  const phasePath = join(resolve(root), ".agents/aidlc", phase === "done" ? "phase-wrap.md" : `phase-${phase}.md`);
+  const phasePath = join(resolve(root), ".agents/aidlc", phase === PHASE.DONE ? "phase-wrap.md" : `phase-${phase}.md`);
   const phaseContract = readFileSync(phasePath, "utf8");
   let intake = "";
-  if (phase === "clarify") {
+  if (phase === PHASE.CLARIFY) {
     // The intake requirement (runtime/requirement.md, or the pre-runtime task-root copy); symlinked components are refused by the resolver.
     let cursor;
     try { cursor = resolveTaskRuntimeRead(root, task.id, "requirement.md"); } catch { throw new Error("Unsafe requirement path"); }
@@ -244,7 +245,7 @@ export const compileContext = (root, task, phase = task.phase, options = {}) => 
     else omittedRules.push(relative);
   }
   try {
-    const memory = selectAgenticMemory(loadMemoryRegistry(root), task.areas, phase === "done" ? "wrap" : phase, config.context.maxChars - content.length - "\n\n## Advisory project memory\n".length);
+    const memory = selectAgenticMemory(loadMemoryRegistry(root), task.areas, phase === PHASE.DONE ? PHASE.WRAP : phase, config.context.maxChars - content.length - "\n\n## Advisory project memory\n".length);
     if (memory.length) content += `\n\n## Advisory project memory\n${memory.map((entry) => `- ${entry.id} — ${entry.summary} — guidance: ${entry.guidance} — source: ${entry.sourceTaskId}/${entry.sourceLessonId}`).join("\n")}`;
   } catch (error) { omittedRules.push(`memory:unavailable:${error instanceof Error ? error.message : String(error)}`); }
   return { content, chars: content.length, estimatedTokens: Math.ceil(content.length / 4), omittedRules };

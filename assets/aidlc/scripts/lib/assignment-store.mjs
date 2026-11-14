@@ -5,10 +5,15 @@ import { dirname, join } from "node:path";
 import { acquireHolder, describeHolder } from "./loop-holder.mjs";
 import { resolveTaskRuntimeRead, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
+import { CLAIM_STATUS, CLAIM_STATUSES, ID_PATTERN, ITEM_STATUS, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
-const idPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const states = new Set(["leased", "reported", "uncertain", "integrated", "released"]);
-const safeId = (value, label) => { if (typeof value !== "string" || !idPattern.test(value)) throw new Error(`Invalid ${label}`); return value; };
+const states = new Set(CLAIM_STATUSES);
+const EFFECTIVE_STATE_EXPIRED = "expired";
+const LEASE_MS_MIN = 1000;
+const LEASE_MS_MAX = 3600000;
+const LEASE_MS_DEFAULT = 300000;
+const CANONICAL_TIMEOUT_MS = 30000;
+const safeId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`); return value; };
 const iso = () => new Date().toISOString();
 
 /** Write location of the task's assignment records
@@ -34,7 +39,7 @@ function read(root, taskId) {
   }
   if (value?.schemaVersion !== 1 || value.taskId !== taskId || !Array.isArray(value.assignments)) throw new Error(`Corrupt local assignments for ${taskId}`);
   for (const item of value.assignments) {
-    if (!item || typeof item.id !== "string" || !item.id || !idPattern.test(item.itemId) || !idPattern.test(item.workerId) || !states.has(item.state) || !Number.isSafeInteger(item.attempt) || item.attempt < 1 || !Array.isArray(item.ownedPaths) || item.ownedPaths.length > 64 || !item.ownedPaths.every(safeOwnedPath) || typeof item.leaseExpiresAt !== "string" || Number.isNaN(Date.parse(item.leaseExpiresAt))) throw new Error(`Corrupt local assignments for ${taskId}`);
+    if (!item || typeof item.id !== "string" || !item.id || !ID_PATTERN.test(item.itemId) || !ID_PATTERN.test(item.workerId) || !states.has(item.state) || !Number.isSafeInteger(item.attempt) || item.attempt < 1 || !Array.isArray(item.ownedPaths) || item.ownedPaths.length > 64 || !item.ownedPaths.every(safeOwnedPath) || typeof item.leaseExpiresAt !== "string" || Number.isNaN(Date.parse(item.leaseExpiresAt))) throw new Error(`Corrupt local assignments for ${taskId}`);
   }
   return value;
 }
@@ -81,18 +86,18 @@ function locked(root, taskId, action) {
 
 /** User-facing labels for the persisted assignment (claim) states. */
 export const ASSIGNMENT_STATE_LABELS = Object.freeze({
-  leased: "claim held",
-  expired: "claim expired; needs reconcile",
-  uncertain: "expired or outcome unknown; needs reconcile",
-  reported: "worker reported; awaiting integration",
-  integrated: "integrated",
-  released: "released",
+  [CLAIM_STATUS.LEASED]: "claim held",
+  [EFFECTIVE_STATE_EXPIRED]: "claim expired; needs reconcile",
+  [CLAIM_STATUS.UNCERTAIN]: "expired or outcome unknown; needs reconcile",
+  [CLAIM_STATUS.REPORTED]: "worker reported; awaiting integration",
+  [CLAIM_STATUS.INTEGRATED]: "integrated",
+  [CLAIM_STATUS.RELEASED]: "released",
 });
 
 /** Display state computed at read time: a `leased` claim past its
  * leaseExpiresAt shows as `expired` (mutations persist it as `uncertain`). */
 export function effectiveAssignmentState(assignment, now = Date.now()) {
-  return assignment.state === "leased" && Date.parse(assignment.leaseExpiresAt) <= now ? "expired" : assignment.state;
+  return assignment.state === CLAIM_STATUS.LEASED && Date.parse(assignment.leaseExpiresAt) <= now ? EFFECTIVE_STATE_EXPIRED : assignment.state;
 }
 
 const reconcileCommand = (taskId) => `node .agents/aidlc/scripts/assignment.mjs reconcile ${taskId}`;
@@ -108,8 +113,8 @@ export function describeAssignment(assignment, now = Date.now()) {
 export function assignmentRemedy(taskId, assignment, now = Date.now()) {
   const release = `${releaseCommand(taskId, assignment.id)} to drop the claim (discards the worker's unintegrated result)`;
   const state = effectiveAssignmentState(assignment, now);
-  if (state === "leased") return `wait for the worker to report or for the claim to expire; if the worker is gone, run ${release}`;
-  if (state === "expired" || state === "uncertain") return `the claim expired or its outcome is unknown: run ${reconcileCommand(taskId)} (marks it integrated if the item is done); if the item is not done and the worker is gone, run ${release}`;
+  if (state === CLAIM_STATUS.LEASED) return `wait for the worker to report or for the claim to expire; if the worker is gone, run ${release}`;
+  if (state === EFFECTIVE_STATE_EXPIRED || state === CLAIM_STATUS.UNCERTAIN) return `the claim expired or its outcome is unknown: run ${reconcileCommand(taskId)} (marks it integrated if the item is done); if the item is not done and the worker is gone, run ${release}`;
   return `run ${reconcileCommand(taskId)} once the item is done in canonical state; or run ${release}`;
 }
 
@@ -121,15 +126,15 @@ function notLeased(taskId, assignmentId, item, suffix = "") {
 }
 
 function canonical(root, taskId) {
-  const raw = execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/state.mjs"), "task", "show", taskId, "--root", root], { cwd: root, encoding: "utf8", timeout: 30000, maxBuffer: 2 * 1024 * 1024 });
+  const raw = execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/state.mjs"), "task", "show", taskId, "--root", root], { cwd: root, encoding: "utf8", timeout: CANONICAL_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 });
   const result = JSON.parse(raw);
   if (result?.ok !== true || result.result?.id !== taskId) throw new Error(`Unknown canonical task: ${taskId}`);
   return result.result;
 }
 
 function expire(value, now) {
-  for (const assignment of value.assignments) if (assignment.state === "leased" && Date.parse(assignment.leaseExpiresAt) <= now) {
-    assignment.state = "uncertain";
+  for (const assignment of value.assignments) if (assignment.state === CLAIM_STATUS.LEASED && Date.parse(assignment.leaseExpiresAt) <= now) {
+    assignment.state = CLAIM_STATUS.UNCERTAIN;
     assignment.updatedAt = iso();
   }
 }
@@ -142,36 +147,36 @@ export function showLocalAssignments(root, taskId) {
   return { ...value, assignments: value.assignments.map((assignment) => { const effectiveState = effectiveAssignmentState(assignment, now); return { ...assignment, effectiveState, stateLabel: ASSIGNMENT_STATE_LABELS[effectiveState] ?? effectiveState }; }) };
 }
 
-export function claimLocalAssignment(root, { taskId, itemId, workerId, ownedPaths, leaseMs = 300000, baseCommit = null, branch = null, sessionId = null }) {
+export function claimLocalAssignment(root, { taskId, itemId, workerId, ownedPaths, leaseMs = LEASE_MS_DEFAULT, baseCommit = null, branch = null, sessionId = null }) {
   safeId(taskId, "task id"); safeId(itemId, "item id"); safeId(workerId, "worker id");
   if (!Array.isArray(ownedPaths) || ownedPaths.length < 1 || ownedPaths.length > 64 || !ownedPaths.every(safeOwnedPath)) throw new Error("ownedPaths must contain safe relative paths");
-  if (!Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 3600000) throw new Error("leaseMs must be 1000..3600000");
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < LEASE_MS_MIN || leaseMs > LEASE_MS_MAX) throw new Error("leaseMs must be 1000..3600000");
   if (sessionId !== null && (typeof sessionId !== "string" || !sessionId || sessionId.length > 300)) throw new Error("Invalid sessionId");
   const task = canonical(root, taskId);
   const item = task.tasks?.find((entry) => entry.id === itemId);
-  if (!item || !["todo", "in_progress"].includes(item.status) || task.phase !== "build" || task.status !== "active") throw new Error(`Canonical item is not dispatchable: ${taskId}/${itemId}`);
-  for (const prerequisite of item.dependsOn ?? []) if (task.tasks.find((entry) => entry.id === prerequisite)?.status !== "done") throw new Error(`Item prerequisite is not done: ${prerequisite}`);
+  if (!item || ![ITEM_STATUS.TODO, ITEM_STATUS.IN_PROGRESS].includes(item.status) || task.phase !== PHASE.BUILD || task.status !== TASK_STATUS.ACTIVE) throw new Error(`Canonical item is not dispatchable: ${taskId}/${itemId}`);
+  for (const prerequisite of item.dependsOn ?? []) if (task.tasks.find((entry) => entry.id === prerequisite)?.status !== ITEM_STATUS.DONE) throw new Error(`Item prerequisite is not done: ${prerequisite}`);
   return locked(root, taskId, () => {
     const value = read(root, taskId); expire(value, Date.now());
-    const active = value.assignments.filter((entry) => ["leased", "reported", "uncertain"].includes(entry.state));
-    const leased = active.find((entry) => entry.itemId === itemId && entry.state === "leased");
+    const active = value.assignments.filter((entry) => [CLAIM_STATUS.LEASED, CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN].includes(entry.state));
+    const leased = active.find((entry) => entry.itemId === itemId && entry.state === CLAIM_STATUS.LEASED);
     if (leased) throw new Error(`Item already leased: ${itemId}: claimed by ${blockedBy(taskId, leased)}`);
-    const unresolved = value.assignments.find((entry) => entry.itemId === itemId && ["reported", "uncertain"].includes(entry.state));
+    const unresolved = value.assignments.find((entry) => entry.itemId === itemId && [CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN].includes(entry.state));
     if (unresolved) throw new Error(`Item has unresolved assignment; reconcile before retry: ${itemId}: ${blockedBy(taskId, unresolved)}`);
     for (const other of active) for (const path of ownedPaths) for (const prior of other.ownedPaths) if (path === prior || path.startsWith(`${prior}/`) || prior.startsWith(`${path}/`)) throw new Error(`Owned path overlaps active assignment: ${path}: held by ${blockedBy(taskId, other)}`);
     const attempt = 1 + Math.max(0, ...value.assignments.filter((entry) => entry.itemId === itemId).map((entry) => entry.attempt));
-    const assignment = { id: randomUUID(), taskId, itemId, workerId, ownedPaths, attempt, baseCommit, branch, sessionId, checkpoint: null, state: "leased", leaseExpiresAt: new Date(Date.now() + leaseMs).toISOString(), idempotencyKey: randomUUID(), createdAt: iso(), updatedAt: iso() };
+    const assignment = { id: randomUUID(), taskId, itemId, workerId, ownedPaths, attempt, baseCommit, branch, sessionId, checkpoint: null, state: CLAIM_STATUS.LEASED, leaseExpiresAt: new Date(Date.now() + leaseMs).toISOString(), idempotencyKey: randomUUID(), createdAt: iso(), updatedAt: iso() };
     value.assignments.push(assignment); write(root, taskId, value);
     return assignment;
   });
 }
 
-export function heartbeatLocalAssignment(root, taskId, assignmentId, leaseMs = 300000, sessionId) {
-  if (!Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 3600000) throw new Error("leaseMs must be 1000..3600000");
+export function heartbeatLocalAssignment(root, taskId, assignmentId, leaseMs = LEASE_MS_DEFAULT, sessionId) {
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < LEASE_MS_MIN || leaseMs > LEASE_MS_MAX) throw new Error("leaseMs must be 1000..3600000");
   return locked(root, taskId, () => {
     const value = read(root, taskId); expire(value, Date.now());
     const item = value.assignments.find((entry) => entry.id === assignmentId);
-    if (!item || item.state !== "leased") throw notLeased(taskId, assignmentId, item);
+    if (!item || item.state !== CLAIM_STATUS.LEASED) throw notLeased(taskId, assignmentId, item);
     if (sessionId !== undefined) { if (typeof sessionId !== "string" || !sessionId || sessionId.length > 300) throw new Error("Invalid sessionId"); item.sessionId = sessionId; }
     item.leaseExpiresAt = new Date(Date.now() + leaseMs).toISOString(); item.updatedAt = iso(); write(root, taskId, value); return item;
   });
@@ -184,9 +189,9 @@ export function reportLocalAssignment(root, taskId, assignmentId, { checkpoint =
   return locked(root, taskId, () => {
     const value = read(root, taskId); expire(value, Date.now());
     const item = value.assignments.find((entry) => entry.id === assignmentId);
-    if (!item || item.state !== "leased") throw notLeased(taskId, assignmentId, item, "; reconcile before reporting");
+    if (!item || item.state !== CLAIM_STATUS.LEASED) throw notLeased(taskId, assignmentId, item, "; reconcile before reporting");
     for (const path of changedPaths) if (!item.ownedPaths.some((owned) => path === owned || path.startsWith(`${owned}/`))) throw new Error(`Changed path is outside assignment scope: ${path}`);
-    item.state = "reported"; item.checkpoint = checkpoint; item.commit = commit; item.changedPaths = changedPaths; item.updatedAt = iso(); write(root, taskId, value); return item;
+    item.state = CLAIM_STATUS.REPORTED; item.checkpoint = checkpoint; item.commit = commit; item.changedPaths = changedPaths; item.updatedAt = iso(); write(root, taskId, value); return item;
   });
 }
 
@@ -199,7 +204,7 @@ export function recordLocalIntegration(root, taskId, assignmentId, integrationCo
   return locked(root, taskId, () => {
     const value = read(root, taskId);
     const item = value.assignments.find((entry) => entry.id === assignmentId);
-    if (!item || !["reported", "integrated"].includes(item.state)) throw new Error("Only a reported or integrated assignment can record its integration commit");
+    if (!item || ![CLAIM_STATUS.REPORTED, CLAIM_STATUS.INTEGRATED].includes(item.state)) throw new Error("Only a reported or integrated assignment can record its integration commit");
     item.integrationCommit = integrationCommit; item.updatedAt = iso(); write(root, taskId, value); return item;
   });
 }
@@ -210,8 +215,8 @@ export function reconcileLocalAssignments(root, taskId) {
     const value = read(root, taskId); expire(value, Date.now());
     for (const item of value.assignments) {
       const canonicalItem = task.tasks?.find((entry) => entry.id === item.itemId);
-      if (canonicalItem?.status === "done" && item.state !== "integrated") { item.state = "integrated"; item.updatedAt = iso(); }
-      else if (!canonicalItem && item.state === "leased") { item.state = "uncertain"; item.updatedAt = iso(); }
+      if (canonicalItem?.status === ITEM_STATUS.DONE && item.state !== CLAIM_STATUS.INTEGRATED) { item.state = CLAIM_STATUS.INTEGRATED; item.updatedAt = iso(); }
+      else if (!canonicalItem && item.state === CLAIM_STATUS.LEASED) { item.state = CLAIM_STATUS.UNCERTAIN; item.updatedAt = iso(); }
     }
     write(root, taskId, value);
     return value;
@@ -221,7 +226,7 @@ export function reconcileLocalAssignments(root, taskId) {
 export function releaseLocalAssignment(root, taskId, assignmentId) {
   return locked(root, taskId, () => {
     const value = read(root, taskId); const item = value.assignments.find((entry) => entry.id === assignmentId);
-    if (!item || !["leased", "reported", "uncertain"].includes(item.state)) throw new Error("Assignment cannot be released");
-    item.state = "released"; item.updatedAt = iso(); write(root, taskId, value); return item;
+    if (!item || ![CLAIM_STATUS.LEASED, CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN].includes(item.state)) throw new Error("Assignment cannot be released");
+    item.state = CLAIM_STATUS.RELEASED; item.updatedAt = iso(); write(root, taskId, value); return item;
   });
 }
