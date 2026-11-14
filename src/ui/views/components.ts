@@ -2,7 +2,9 @@
  * Presentation helpers shared by the dashboard, task pages, and live regions:
  * labels, pills, phase stepper, relative time, and the structured gate view.
  */
+import { GATE_LABELS, gateLabel, PHASE_GATE } from "../gate-info.js";
 import { escapeHtml } from "../http.js";
+import { isWaitingAtGate } from "../task-state.js";
 import { DECISION_STATUS, DIAGNOSTIC_LEVEL, EVIDENCE_RESULT, GATE, ITEM_STATUS, PHASE, RISK_LEVEL, TASK_STATUS } from "../../model.js";
 
 export const PHASES = [PHASE.CLARIFY, PHASE.PLAN, PHASE.BUILD, PHASE.WRAP, PHASE.DONE] as const;
@@ -14,12 +16,7 @@ export const summarize = (counts: Record<string, number> | undefined): string =>
  * Colour is never the only signal; every pill carries a text label.
  * ------------------------------------------------------------------------- */
 
-export const GATE_LABELS: Record<string, string> = {
-  [GATE.G0_CONFIRM]: "Confirm requirements",
-  [GATE.G1_REVIEW]: "Approve plan",
-  [GATE.G2_CODEREVIEW]: "Review implementation",
-};
-export const PHASE_GATE: Record<string, string> = { [PHASE.CLARIFY]: GATE.G0_CONFIRM, [PHASE.PLAN]: GATE.G1_REVIEW, [PHASE.BUILD]: GATE.G2_CODEREVIEW };
+export { GATE_LABELS, gateLabel, PHASE_GATE };
 export const STATUS_META: Record<string, { label: string; tone: string }> = {
   [TASK_STATUS.ACTIVE]: { label: "Active", tone: "is-info" },
   [TASK_STATUS.BLOCKED_ON_USER]: { label: "Needs review", tone: "is-warning" },
@@ -32,8 +29,6 @@ export const RISK_TONE: Record<string, string> = { [RISK_LEVEL.LOW]: "is-success
 export const RESULT_TONE: Record<string, string> = { [EVIDENCE_RESULT.PASS]: "is-success", [EVIDENCE_RESULT.FAIL]: "is-danger", [EVIDENCE_RESULT.SKIP]: "is-warning" };
 export const DECISION_TONE: Record<string, string> = { [DECISION_STATUS.APPROVED]: "is-success", [DECISION_STATUS.CHANGED]: "is-info", [DECISION_STATUS.DROPPED]: "is-ghost", [DECISION_STATUS.UNRESOLVED]: "is-warning" };
 export const ITEM_TONE: Record<string, string> = { [ITEM_STATUS.DONE]: "is-success", [ITEM_STATUS.IN_PROGRESS]: "is-info", [ITEM_STATUS.TODO]: "", [ITEM_STATUS.DEFERRED]: "is-warning" };
-
-export const gateLabel = (gate: string): string => GATE_LABELS[gate] ?? gate;
 
 export const pill = (label: string, tone = "", title = "", dot = true): string =>
   `<span class="ad-pill ${tone}"${title ? ` title="${escapeHtml(title)}"` : ""}>${dot ? '<span class="ad-dot"></span>' : ""}${escapeHtml(label)}</span>`;
@@ -84,7 +79,7 @@ export const phaseStepper = (phase: string, gate: string, status: string, stalle
     const complete = phase === PHASE.DONE || index < current;
     const isCurrent = !complete && index === current;
     const phaseGate = PHASE_GATE[name];
-    const note = isCurrent && status === TASK_STATUS.BLOCKED_ON_USER && gate !== GATE.NONE
+    const note = isCurrent && isWaitingAtGate({ status, gate })
       ? `waiting at ${gateLabel(gate)}`
       : phaseGate ? `gate · ${gateLabel(phaseGate)}` : name === PHASE.DONE ? "complete" : "no gate";
     return `<li class="${complete ? "is-complete" : isCurrent ? "is-current" : ""}"${isCurrent ? ' aria-current="step"' : ""}><span class="ad-stepper-marker">${isCurrent ? pulse : ""}${complete ? "✓" : index + 1}</span><span class="ad-stepper-text"><strong>${escapeHtml(name)}</strong><small>${escapeHtml(note)}</small></span></li>`;

@@ -3,11 +3,12 @@
  * wrappers, header (daemon pill, review bell), dialogs, and client script tags.
  */
 import { createHash } from "node:crypto";
-import { GATE, LOOP_MODE, TASK_STATUS, UI_BODY_LIMIT_BYTES, type WorkflowState } from "../../model.js";
+import { LOOP_MODE, UI_BODY_LIMIT_BYTES, type WorkflowState } from "../../model.js";
 import { scriptTag, stylesheetTag, type ClientScript } from "../assets.js";
 import { daemonHealth, daemonStatus, type DaemonError } from "../daemon.js";
 import { pendingFeedback } from "../data.js";
 import { escapeHtml } from "../http.js";
+import { isWaitingAtGate } from "../task-state.js";
 import type { UiAuthorityMode } from "../options.js";
 import { CLIENT_SCRIPT, LIVE_REGION, LOG_FILTER, OPEN_CARDS, STORAGE_KEY, THEME, VIEW_MODE } from "../ui-constants.js";
 import { feedbackPill, gateLabel, pill, relativeTime } from "./components.js";
@@ -69,7 +70,7 @@ export interface ReviewItem { id: string; title: string; gate: string; updatedAt
  * handoff actions instead, and terminal (archived) tasks never wait at a gate. */
 export const reviewQueue = (state: WorkflowState): ReviewItem[] =>
   Object.values(state.tasks)
-    .filter((task) => task.status === TASK_STATUS.BLOCKED_ON_USER && task.gate !== GATE.NONE && !task.handoff)
+    .filter((task) => isWaitingAtGate(task) && !task.handoff)
     .map((task) => ({ id: task.id, title: task.title, gate: task.gate, updatedAt: task.updatedAt, feedbackPending: pendingFeedback(task).length }))
     .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
 

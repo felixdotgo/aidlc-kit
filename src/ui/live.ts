@@ -5,7 +5,7 @@ import { LIVE_REGION } from "./ui-constants.js";
 import { renderBoard } from "./views/board.js";
 import { gateLabel } from "./views/components.js";
 import { LIVE_REGIONS, notifyLimit, regionHash, renderDaemonPill, renderNotifications, reviewQueue, type LiveRegion } from "./views/layout.js";
-import { drawerNotFound, renderTaskBody, taskNotFound } from "./views/task.js";
+import { drawerNotFound, renderTaskDetailBody, taskNotFound } from "./views/task.js";
 
 
 /** `/api/live`: re-renders the regions the client lists in `known` (name:hash)
@@ -28,8 +28,8 @@ export const livePayload = async (options: UiOptions, url: URL): Promise<unknown
       case LIVE_REGION.NOTIFY: return renderNotifications(reviews, task, notifyLimit(url.searchParams.get("notify")));
       case LIVE_REGION.DAEMON: return renderDaemonPill(options.root);
       case LIVE_REGION.BOARD: return renderBoard(state);
-      case LIVE_REGION.DETAIL: return task ? (await renderTaskBody(options, state, task, false, maxAgeMs))?.html ?? taskNotFound(options, task) : undefined;
-      case LIVE_REGION.DRAWER: return drawer ? (await renderTaskBody(options, state, drawer, true, maxAgeMs))?.html ?? drawerNotFound(drawer) : undefined;
+      case LIVE_REGION.DETAIL: return task ? (await renderTaskDetailBody(options, state, task, false, maxAgeMs))?.html ?? taskNotFound(options, task) : undefined;
+      case LIVE_REGION.DRAWER: return drawer ? (await renderTaskDetailBody(options, state, drawer, true, maxAgeMs))?.html ?? drawerNotFound(drawer) : undefined;
       default: return undefined;
     }
   };

@@ -90,27 +90,24 @@ const runGit = (root: string, args: string[], maxBuffer = STATS_MAX_BUFFER): Pro
     });
   });
 
-/** Full SHA of a recorded commit, or undefined when the value is not a SHA or the object is missing. */
-const resolveCommit = async (root: string, sha: string): Promise<string | undefined> => {
-  if (!SHA_PATTERN.test(sha)) return undefined;
-  const result = await runGit(root, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`], GIT_REV_PARSE_MAX_BUFFER);
+/** Full SHA `rev-parse --verify` resolves `revision` to, or undefined when git cannot resolve it. */
+const verifyRevision = async (root: string, revision: string): Promise<string | undefined> => {
+  const result = await runGit(root, ["rev-parse", "--verify", "--quiet", revision], GIT_REV_PARSE_MAX_BUFFER);
   const full = result.ok ? result.stdout.toString("utf8").trim() : "";
   return SHA_PATTERN.test(full) ? full : undefined;
 };
 
-/** Full SHA of HEAD (the only fixed revision used; validated like any recorded value), or undefined without commits. */
-const resolveHead = async (root: string): Promise<string | undefined> => {
-  const resolved = await runGit(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], GIT_REV_PARSE_MAX_BUFFER);
-  const sha = resolved.ok ? resolved.stdout.toString("utf8").trim() : "";
-  return SHA_PATTERN.test(sha) ? sha : undefined;
+/** Full SHA of a recorded commit, or undefined when the value is not a SHA or the object is missing. */
+const resolveCommit = async (root: string, sha: string): Promise<string | undefined> => {
+  if (!SHA_PATTERN.test(sha)) return undefined;
+  return verifyRevision(root, `${sha}^{commit}`);
 };
 
+/** Full SHA of HEAD (the only fixed revision used; validated like any recorded value), or undefined without commits. */
+const resolveHead = (root: string): Promise<string | undefined> => verifyRevision(root, "HEAD^{commit}");
+
 /** First parent of a resolved commit (undefined for a root commit). */
-const firstParent = async (root: string, full: string): Promise<string | undefined> => {
-  const result = await runGit(root, ["rev-parse", "--verify", "--quiet", `${full}^1`], GIT_REV_PARSE_MAX_BUFFER);
-  const parent = result.ok ? result.stdout.toString("utf8").trim() : "";
-  return SHA_PATTERN.test(parent) ? parent : undefined;
-};
+const firstParent = (root: string, full: string): Promise<string | undefined> => verifyRevision(root, `${full}^1`);
 
 /* ---------------------------------------------------------------------------
  * Parsing `-z` output

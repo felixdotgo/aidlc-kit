@@ -4,13 +4,15 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ARTIFACTS, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, LOOP_MODE, STATE_SCHEMA_VERSION, TASK_STATUS } from "../model.js";
+import { ARTIFACTS, EVIDENCE_KIND, EVIDENCE_RESULT, LOOP_MODE, STATE_SCHEMA_VERSION } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
 import { assertTaskArtifactPath, checkGate, gateView, loadState, loadTask } from "../state.js";
 import { runNode } from "./daemon.js";
+import { HUMAN_GATES } from "./gate-info.js";
 import { loopArgs, uiMode, type UiOptions } from "./options.js";
+import { isWaitingAtGate } from "./task-state.js";
 
-const FEEDBACK_DETAIL = /^Cancelled gate wait at (G0_confirm|G1_review|G2_codereview): /;
+const FEEDBACK_DETAIL = new RegExp(`^Cancelled gate wait at (${HUMAN_GATES.join("|")}): `);
 
 /** Feedback entries not yet followed by a passing approval of that gate
  * (mirrors `pendingFeedback` in the installed `loop-runtime.mjs`). */
@@ -64,7 +66,7 @@ export const taskGatePayload = async (options: UiOptions, id: string, known?: Wo
   const state = known ?? await readUiState(options, maxAgeMs);
   const task = readUiTask(options, id, state);
   if (!task) return { ok: false, error: `Task not found: ${id}` };
-  if (task.status !== TASK_STATUS.BLOCKED_ON_USER || task.gate === GATE.NONE) return { ok: false, error: "Task is not waiting at a human gate" };
+  if (!isWaitingAtGate(task)) return { ok: false, error: "Task is not waiting at a human gate" };
   if (uiMode(options) === LOOP_MODE.FLEET) {
     const gate = await fleetGate(options, id, maxAgeMs);
     return gate.snapshot ? { ok: true, gate: task.gate, snapshot: gate.snapshot } : { ok: false, error: "No current review snapshot for this gate yet" };
