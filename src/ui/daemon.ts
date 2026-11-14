@@ -8,6 +8,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { COMMAND_TIMEOUT_MS, LOOP_EVENT, TASK_STATUS, TRANSITION_MODE } from "../model.js";
 import { readRange } from "./files.js";
+import { logIgnored } from "./log.js";
 import { daemonLockPath, daemonLogPath, eventsLogPath, loopArgs, loopDataDir, scrubbedEnv, stateScriptPath } from "./options.js";
 
 /** Runs an installed workflow script with the current Node binary without
@@ -53,7 +54,8 @@ export const daemonStatus = (root: string): DaemonStatus => {
     const local = !host || host === hostname();
     const running = pid !== null && !expired && (local ? pidAlive(pid) : true);
     return { running, pid, startedAt: typeof lock.startedAt === "string" ? lock.startedAt : null, ...(host ? { host } : {}) };
-  } catch {
+  } catch (error) {
+    logIgnored("ui.daemon.status_unreadable", error);
     return { running: false, pid: null, startedAt: null };
   }
 };
@@ -84,7 +86,7 @@ export const daemonHealth = (root: string): DaemonError[] => {
     const start = Math.max(0, size - HEALTH_TAIL_BYTES);
     text = readRange(path, start, size).toString("utf8");
     if (start > 0) text = text.slice(text.indexOf("\n") + 1);
-  } catch { return []; }
+  } catch (error) { logIgnored("ui.daemon.health_unreadable", error); return []; }
   const turnErrors = new Map<string, DaemonError>();
   let pollError: DaemonError | null = null;
   for (const line of text.split("\n")) {
@@ -137,7 +139,7 @@ export const ensureDaemon = (root: string, extraEnv: Record<string, string> = {}
     });
     // Without a listener a spawn failure would be an unhandled 'error' event and
     // crash the UI server; the daemon's own start-up errors go to daemon.log.
-    child.on("error", () => { /* reported via daemon status on the next render */ });
+    child.on("error", (error) => { logIgnored("ui.daemon.spawn_failed", error); /* also reported via daemon status on the next render */ });
     child.unref();
     return { pid: child.pid ?? null, started: true };
   } finally { closeSync(log); }
@@ -154,7 +156,7 @@ const requestedStage = (root: string, status: DaemonStatus): number => {
   try {
     const marker = JSON.parse(readFileSync(stopMarkerPath(root), "utf8")) as { pid?: unknown; startedAt?: unknown; stage?: unknown };
     return marker.pid === status.pid && marker.startedAt === status.startedAt && typeof marker.stage === "number" ? marker.stage : 0;
-  } catch { return 0; }
+  } catch (error) { logIgnored("ui.daemon.stop_marker_unreadable", error); return 0; }
 };
 
 /**
@@ -171,7 +173,7 @@ export const stopDaemon = async (root: string, { now = false, timeoutMs = STOP_T
   const pid = status.pid;
   const target = now ? 2 : 1;
   for (let stage = requestedStage(root, status); stage < target; stage += 1) {
-    try { process.kill(pid, "SIGTERM"); } catch { break; /* already exited */ }
+    try { process.kill(pid, "SIGTERM"); } catch (error) { logIgnored("ui.daemon.signal_failed", error); break; /* already exited */ }
     writeFileSync(stopMarkerPath(root), `${JSON.stringify({ pid, startedAt: status.startedAt, stage: stage + 1, at: new Date().toISOString() })}\n`);
     if (stage + 1 < target) await new Promise((resolveWait) => setTimeout(resolveWait, STOP_STAGE_DELAY_MS));
   }

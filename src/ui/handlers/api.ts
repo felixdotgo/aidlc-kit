@@ -7,6 +7,7 @@ import { childError, loopStatusJson } from "../daemon.js";
 import { artifactPayload, readUiState, readUiTask, taskGatePayload } from "../data.js";
 import { HTTP_STATUS, sendJson } from "../http.js";
 import { livePayload } from "../live.js";
+import { noteResponseError } from "../log.js";
 import { markdownToHtml } from "../markdown.js";
 import { fieldsOf, itemParam, tailParam, TEXT_BODY_LIMIT } from "../request.js";
 import type { RouteContext } from "../routing.js";
@@ -84,6 +85,7 @@ export const loopStatus = async ({ options, res, url }: RouteContext): Promise<v
   try {
     sendJson(res, HTTP_STATUS.OK, { ok: true, result: await loopStatusJson(options.root, taskId) });
   } catch (error) {
+    noteResponseError(res, error);
     sendJson(res, HTTP_STATUS.BAD_GATEWAY, { ok: false, error: childError(error) });
   }
 };

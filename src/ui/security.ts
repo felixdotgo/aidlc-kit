@@ -9,7 +9,8 @@
  *   rejected before any route runs. A wildcard bind cannot be pinned to one name, so it
  *   accepts only IP-literal or `localhost` Hosts (rebinding needs a DNS name) and otherwise
  *   relies on the remaining checks (the launcher warns when exposing it).
- * - **Origin** must be present and equal to `http://<Host>` on every state-changing request.
+ * - **Origin** must be present and equal to `http://<Host>` (or one of the exact origins configured
+ *   through `AIDLC_UI_ALLOWED_ORIGINS`, e.g. an https URL in front of a TLS proxy) on every state-changing request.
  *   Browsers always attach `Origin` to cross-site `POST`s (forms and `fetch` alike), so a
  *   foreign page can never make it match; a missing `Origin` is treated as foreign too.
  *   **Sec-Fetch-Site**, when the browser sends it, must say `same-origin` (or `none` for a
@@ -33,7 +34,7 @@ const ADDRESS_HOST = /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]|localhost):\d{
 export const REQUEST_HEADER = "x-aidlc-request";
 
 /** DNS-rebinding guard plus the request-shape CSRF guards described in the module doc. */
-export const requestAllowed = (options: Pick<UiOptions, "host">, req: IncomingMessage): { ok: true } | { ok: false; error: string } => {
+export const requestAllowed = (options: Pick<UiOptions, "host" | "allowedOrigins">, req: IncomingMessage): { ok: true } | { ok: false; error: string } => {
   const host = String(req.headers.host ?? "").toLowerCase();
   const port = req.socket?.localPort;
   const bind = (options.host || "127.0.0.1").toLowerCase();
@@ -51,7 +52,8 @@ export const requestAllowed = (options: Pick<UiOptions, "host">, req: IncomingMe
   const method = (req.method ?? "GET").toUpperCase();
   if (READ_METHODS.has(method)) return { ok: true };
   const origin = req.headers.origin;
-  if (typeof origin !== "string" || origin.toLowerCase() !== `http://${host}`) return { ok: false, error: "Cross-origin request rejected: Origin must match this dashboard" };
+  const sameOrigin = typeof origin === "string" && (origin.toLowerCase() === `http://${host}` || (options.allowedOrigins ?? []).includes(origin.toLowerCase()));
+  if (!sameOrigin) return { ok: false, error: "Cross-origin request rejected: Origin must match this dashboard" };
   const site = req.headers["sec-fetch-site"];
   if (typeof site === "string" && site !== "same-origin" && site !== "none") return { ok: false, error: "Cross-site request rejected" };
   if (req.headers[REQUEST_HEADER] === undefined) return { ok: false, error: `Request rejected: missing ${REQUEST_HEADER} header` };

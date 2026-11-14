@@ -12,11 +12,12 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ARG_POLICY, argSpec, parseArgs, type ArgSpec } from "./argv.js";
-import { DEFAULT_HOST, DEFAULT_UI_PORT, ENV, LOOP_MODE } from "../model.js";
+import { ENV, LOOP_MODE } from "../model.js";
 import { packageVersion } from "../workflow.js";
 import { daemonHealth, daemonStatus, ensureDaemon, pidAlive, stopDaemon } from "../ui/daemon.js";
-import { daemonLogPath, loopDataDir, loopEntryPath, openBrowser, readCredentialFile, scrubbedEnv } from "../ui/options.js";
-import { startUiServer } from "../ui/server.js";
+import { daemonLogPath, loopDataDir, loopEntryPath, openBrowser, readCredentialFile, resolveUiSettings, scrubbedEnv } from "../ui/options.js";
+import { logEvent, LOG_LEVEL } from "../ui/log.js";
+import { closeUiServer, startUiServer } from "../ui/server.js";
 
 const DEFAULT_ENV_FILE_NAME = "loop.env";
 const DASHBOARD_PROBE_TIMEOUT_MS = 3000;
@@ -117,13 +118,15 @@ export const dashboardReachable = async (record: { url: string; instance?: strin
 /** A URL this machine can reach for a wildcard bind (0.0.0.0 / ::), else the bound host. */
 const recordHost = (host: string): string => host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host;
 
-const validPort = (raw: string | undefined): number => {
-  const port = Number(raw ?? DEFAULT_UI_PORT);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be an integer between 1 and 65535");
-  return port;
-};
-
-export interface ServeOptions { root: string; host: string; port: number; open: boolean; reviewerTokenFile?: string; record?: boolean }
+export interface ServeOptions {
+  root: string;
+  host: string;
+  port: number;
+  open: boolean;
+  reviewerTokenFile?: string;
+  record?: boolean;
+  allowedOrigins?: string[];
+}
 
 /** Loopback binds are reachable only from this machine; anything else exposes the dashboard. */
 const LOOPBACK_BINDS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -133,11 +136,10 @@ export const EXPOSED_WARNING = "Warning: the dashboard has no authentication; ex
 
 /** Serves the dashboard until SIGINT/SIGTERM. `record` writes ui.json so `loop down`/`up` can find it. */
 export const serveDashboard = async (options: ServeOptions): Promise<void> => {
-  const { root, host } = options;
-  const port = validPort(String(options.port));
+  const { root, host, port } = options;
   const reviewerToken = options.reviewerTokenFile ? readCredentialFile(root, options.reviewerTokenFile, { create: false }) : undefined;
   const instance = randomUUID();
-  const { server, port: boundPort } = await startUiServer({ root, host, port, instance, ...(reviewerToken ? { reviewerToken } : {}) });
+  const { server, port: boundPort } = await startUiServer({ root, host, port, instance, ...(options.allowedOrigins ? { allowedOrigins: options.allowedOrigins } : {}), ...(reviewerToken ? { reviewerToken } : {}) });
   const base = `http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${boundPort}`;
   console.log(`Loop (AI-DLC UI) listening on ${base} (Ctrl-C to stop)`);
   console.log(`Open: ${base}`);
@@ -150,9 +152,12 @@ export const serveDashboard = async (options: ServeOptions): Promise<void> => {
   }
   if (options.open) openBrowser(base);
   await new Promise<void>((resolveClose) => {
-    const close = (): void => { server.close(() => resolveClose()); server.closeAllConnections?.(); };
-    process.once("SIGINT", close);
-    process.once("SIGTERM", close);
+    const close = (signal: string) => (): void => {
+      logEvent(LOG_LEVEL.INFO, "ui.shutdown", { signal });
+      void closeUiServer(server).then(resolveClose);
+    };
+    process.once("SIGINT", close("SIGINT"));
+    process.once("SIGTERM", close("SIGTERM"));
   });
   if (options.record && readUiRecord(root)?.pid === process.pid) rmSync(uiStatePath(root), { force: true });
 };
@@ -198,7 +203,7 @@ export const loopUp = async (args: string[]): Promise<void> => {
   const parsed = parseLauncherArgs(args, LOOP_UP_SPEC);
   const { root } = parsed;
   requireLocalLoop(root);
-  const port = validPort(parsed.values.get("--port"));
+  const settings = resolveUiSettings({ port: parsed.values.get("--port"), host: parsed.values.get("--host") });
   const overlay = envOverlay(parsed);
   if (envReport(root, overlay).status !== 0) { console.error("\nFix the errors above, then run loop up again."); process.exitCode = 1; return; }
   console.log("");
@@ -212,7 +217,7 @@ export const loopUp = async (args: string[]): Promise<void> => {
   // A daemon the dashboard starts later (New task after loop stop) loads the same env file.
   if (overlay[ENV.AIDLC_ENV_FILE]) process.env[ENV.AIDLC_ENV_FILE] = overlay[ENV.AIDLC_ENV_FILE];
   await serveDashboard({
-    root, host: parsed.values.get("--host") ?? DEFAULT_HOST, port, open: parsed.switches.has("--open"), record: true,
+    root, host: settings.host, port: settings.port, allowedOrigins: settings.allowedOrigins, open: parsed.switches.has("--open"), record: true,
     ...(parsed.values.has("--reviewer-token-file") ? { reviewerTokenFile: parsed.values.get("--reviewer-token-file") } : {}),
   });
   console.log("Dashboard stopped. The loop daemon keeps running; stop it with: loop down");

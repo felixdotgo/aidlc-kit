@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { ENV, ID_PATTERN, LOOP_MODE, UI_CREDENTIAL_LENGTH } from "../model.js";
+import { DEFAULT_HOST, DEFAULT_UI_PORT, ENV, ID_PATTERN, LOOP_MODE, UI_CREDENTIAL_LENGTH } from "../model.js";
+import { errorFields, LOG_LEVEL, logEventLimited } from "./log.js";
 import type { UiAuthority, UiAuthorityMode } from "./authority.js";
 
 export type { UiAuthorityMode } from "./authority.js";
@@ -19,6 +20,8 @@ export interface UiOptions {
   /** Random id of this dashboard process, served at `/api/instance` so `loop down` signals
    * only the dashboard it recorded (not whatever now answers on the same port). */
   instance?: string;
+  /** Extra exact `Origin` values (beyond `http://<Host>`) accepted on state-changing requests; see `parseAllowedOrigins`. */
+  allowedOrigins?: string[];
   /** The chosen authority implementation (set once by `startUiServer`; direct callers get one chosen on first use). */
   authority?: UiAuthority;
 }
@@ -58,8 +61,14 @@ export const readCredentialFile = (root: string, path: string, { create }: { cre
 /** Best-effort browser launch for `aidlc-kit ui --open`; failures are ignored (the URL is printed anyway). */
 export const openBrowser = (url: string): void => {
   const [command, args] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
-  try { const child = spawn(command as string, args as string[], { detached: true, stdio: "ignore" }); child.on("error", () => { /* no browser launcher */ }); child.unref(); }
-  catch { /* no browser launcher */ }
+  const warn = (error: unknown): void => logEventLimited(LOG_LEVEL.WARN, "ui.browser.launch_failed", errorFields(error));
+  try {
+    const child = spawn(command as string, args as string[], { detached: true, stdio: "ignore" });
+    child.on("error", warn);
+    child.unref();
+  } catch (error) {
+    warn(error);
+  }
 };
 
 /** The configured loop authority: `fleet` only when `loop.mode` says so; everything else reads local state. */
@@ -87,3 +96,47 @@ export const legacyTaskEventsLogPath = (root: string, taskId: string): string =>
 export const daemonLockPath = (root: string): string => join(loopDataDir(root), "daemon.lock");
 export const daemonLogPath = (root: string): string => join(loopDataDir(root), "daemon.log");
 export const loopArgs = (root: string, action: string, taskId = ""): string[] => [loopEntryPath(root), action, taskId, root, "", "", "", ""];
+
+const MIN_PORT = 1;
+const MAX_PORT = 65535;
+/** `http(s)://host[:port]` only: no credentials, path, query, fragment or wildcard. */
+const ORIGIN_PATTERN = /^https?:\/\/(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::(\d{1,5}))?$/i;
+const ORIGIN_SEPARATOR = ",";
+
+const portInRange = (port: number): boolean => Number.isInteger(port) && port >= MIN_PORT && port <= MAX_PORT;
+
+/**
+ * Parses `AIDLC_UI_ALLOWED_ORIGINS`: a comma-separated list of exact origins (`https://dash.example.com`).
+ * Entries are lower-cased (scheme and host are case-insensitive); an invalid entry throws. Empty/unset gives `[]`.
+ */
+export const parseAllowedOrigins = (raw: string | undefined): string[] => {
+  const origins: string[] = [];
+  for (const entry of (raw ?? "").split(ORIGIN_SEPARATOR).map((part) => part.trim()).filter((part) => part.length > 0)) {
+    const match = ORIGIN_PATTERN.exec(entry);
+    if (!match || (match[1] !== undefined && !portInRange(Number(match[1])))) {
+      throw new Error(`${ENV.AIDLC_UI_ALLOWED_ORIGINS} entry "${entry}" must be http(s)://host[:port] with no path, query, wildcard or credentials`);
+    }
+    origins.push(entry.toLowerCase());
+  }
+  return origins;
+};
+
+export interface UiSettings { host: string; port: number; allowedOrigins: string[] }
+
+/**
+ * The dashboard's port, host and allowed origins, resolved in one place for `ui` and `loop up`:
+ * flag, then environment (`AIDLC_UI_PORT`, `AIDLC_UI_HOST`), then the built-in default. An empty
+ * environment value counts as unset. Throws on an invalid port or origin list.
+ */
+export const resolveUiSettings = (flags: { port?: string | undefined; host?: string | undefined }, env: NodeJS.ProcessEnv = process.env): UiSettings => {
+  let port = DEFAULT_UI_PORT;
+  if (flags.port !== undefined) {
+    port = Number(flags.port);
+    if (!portInRange(port)) throw new Error(`--port must be an integer between ${MIN_PORT} and ${MAX_PORT}`);
+  } else if (env[ENV.AIDLC_UI_PORT]) {
+    port = Number(env[ENV.AIDLC_UI_PORT]);
+    if (!portInRange(port)) throw new Error(`${ENV.AIDLC_UI_PORT} must be an integer between ${MIN_PORT} and ${MAX_PORT}`);
+  }
+  const host = flags.host ?? (env[ENV.AIDLC_UI_HOST] || DEFAULT_HOST);
+  return { host, port, allowedOrigins: parseAllowedOrigins(env[ENV.AIDLC_UI_ALLOWED_ORIGINS]) };
+};

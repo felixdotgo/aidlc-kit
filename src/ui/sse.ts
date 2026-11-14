@@ -3,6 +3,7 @@ import { lstatSync, statSync, type Stats } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readRange, SAFE_PATH_STATUS, safeTaskPath } from "./files.js";
 import { HTTP_STATUS, sendJson } from "./http.js";
+import { logIgnored } from "./log.js";
 import { eventsLogPath, legacyTaskEventsDir, legacyTaskEventsLogPath, loopDataDir, TASK_ID_PATTERN, taskEventsLogPath, type UiOptions } from "./options.js";
 
 /** On a fresh connection the SSE stream replays at most this many lines. */
@@ -214,7 +215,7 @@ export const streamEvents = (options: UiOptions, res: ServerResponse, req: Incom
     ? taskLogTicker(options.root, taskId, lastEventId, send, () => res.write("event: reset\ndata: replay\n\n"))
     : globalLogTicker(options.root, taskId, lastEventId, send);
   const emit = (): void => {
-    try { tick(); } catch { /* transient read errors are ignored until the next poll */ }
+    try { tick(); } catch (error) { logIgnored("ui.sse.read_failed", error); /* transient read errors are ignored until the next poll */ }
   };
   let idleTicks = 0;
   emit();

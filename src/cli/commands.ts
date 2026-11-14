@@ -6,11 +6,12 @@
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLI_ACTION, DEFAULT_HOST, DEFAULT_UI_PORT, DIAGNOSTIC_LEVEL, ENV, LOOP_ACTION, LOOP_RESUME_REMOVED_MESSAGE, PROBLEM_LEVEL } from "../model.js";
+import { CLI_ACTION, DIAGNOSTIC_LEVEL, ENV, LOOP_ACTION, LOOP_RESUME_REMOVED_MESSAGE, PROBLEM_LEVEL } from "../model.js";
 import { doctor, doctorData, status, statusData } from "../installer.js";
 import { applyMcpSetup, planMcpSetup, type McpSetupOptions } from "../mcp-setup.js";
 import { loadProjectConfig, resolveProfiles } from "../profiles.js";
 import { ARG_POLICY, argSpec, parseArgs, type ParsedArgs } from "./argv.js";
+import { resolveUiSettings } from "../ui/options.js";
 import { loopDown, loopEnv, loopOverview, loopStop, loopUp, serveDashboard } from "./loop-launcher.js";
 import { confirmPlan, mcpSetupSelections } from "./prompt.js";
 
@@ -78,10 +79,9 @@ const UI_SPEC = argSpec({ values: ["--port", "--host", "--reviewer-token-file"],
 export const runUi = async (args: string[]): Promise<void> => {
   const parsed = parseArgs(args, UI_SPEC, ARG_POLICY.legacy);
   const reviewerTokenFile = parsed.values.get("--reviewer-token-file");
-  const port = Number(parsed.values.get("--port") ?? DEFAULT_UI_PORT);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be an integer between 1 and 65535");
+  const settings = resolveUiSettings({ port: parsed.values.get("--port"), host: parsed.values.get("--host") });
   await serveDashboard({
-    root: resolve(parsed.positionals[0] ?? "."), host: parsed.values.get("--host") ?? DEFAULT_HOST, port, open: parsed.switches.has("--open"),
+    root: resolve(parsed.positionals[0] ?? "."), host: settings.host, port: settings.port, allowedOrigins: settings.allowedOrigins, open: parsed.switches.has("--open"),
     ...(reviewerTokenFile ? { reviewerTokenFile } : {}),
   });
 };

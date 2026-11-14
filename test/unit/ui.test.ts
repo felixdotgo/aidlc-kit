@@ -77,8 +77,9 @@ test("usage documents the ui command", async () => {
   assert.match(usage, /aidlc-kit ui \[path\] \[--port 4173\] \[--host 127\.0\.0\.1\]/);
 });
 
-test("runUi rejects a non-integer --port", () => {
-  assert.match(source("src/cli/commands.ts"), /--port must be an integer between 1 and 65535/);
+test("runUi rejects a non-integer --port", async () => {
+  const { runUi } = await import("../../src/cli/commands.js");
+  await assert.rejects(runUi(["--port", "abc"]), /--port must be an integer between 1 and 65535/);
 });
 
 test("dashboard keeps archived done tasks after a reload, alongside active tasks", async () => {

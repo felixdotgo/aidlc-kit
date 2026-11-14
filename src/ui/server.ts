@@ -13,6 +13,7 @@ import {
 import { assetPage, changesPage, dashboardPage, docsPage, matchAsset, matchDocs, taskFragment, taskPage } from "./handlers/pages.js";
 import { createUiAuthority } from "./authority-factory.js";
 import { BadRequest, HTTP_STATUS, sendJson } from "./http.js";
+import { errorFields, LOG_LEVEL, logEvent, logServerError, noteResponseError } from "./log.js";
 import { resolveUiMode, type UiOptions } from "./options.js";
 import { artifactSubpath, containerLogSubpath, exact, gateSubpath, prefixed, taskSubpath, type Route } from "./routing.js";
 import { requestAllowed } from "./security.js";
@@ -56,6 +57,7 @@ export const createUiHandler = (options: UiOptions): (req: IncomingMessage, res:
     const url = new URL(req.url ?? "/", `http://${options.host || "localhost"}`);
     const method = req.method ?? "GET";
     const path = url.pathname;
+    res.on("finish", () => { if (res.statusCode >= HTTP_STATUS.INTERNAL_ERROR) logServerError(res, method, path); });
     const guard = requestAllowed(options, req);
     if (!guard.ok) return sendJson(res, HTTP_STATUS.FORBIDDEN, { ok: false, error: guard.error });
 
@@ -70,8 +72,12 @@ export const createUiHandler = (options: UiOptions): (req: IncomingMessage, res:
         }
         return sendJson(res, HTTP_STATUS.NOT_FOUND, { ok: false, error: `Not found: ${method} ${path}` });
       } catch (error) {
-        if (res.headersSent || res.destroyed) return;
+        if (res.headersSent || res.destroyed) {
+          logEvent(LOG_LEVEL.ERROR, "ui.request.aborted", { method, path, ...errorFields(error) });
+          return;
+        }
         if (error instanceof BadRequest || error instanceof URIError) return sendJson(res, HTTP_STATUS.BAD_REQUEST, { ok: false, error: error.message });
+        noteResponseError(res, error);
         sendJson(res, HTTP_STATUS.INTERNAL_ERROR, { ok: false, error: error instanceof Error ? error.message : String(error) });
       }
     })();
@@ -91,4 +97,25 @@ export const startUiServer = (options: UiOptions): Promise<{ server: Server; por
       const port = typeof address === "object" && address !== null ? address.port : options.port;
       resolveServer({ server, port });
     });
+  });
+
+/** After SIGINT/SIGTERM the process exits anyway once this much time has passed with connections still open. */
+export const SHUTDOWN_FORCE_MS = 5000;
+
+/**
+ * Stops the listener and ends every open connection (SSE streams included); resolves when the server is closed.
+ * If that has not happened within `forceMs` (a stuck connection), `onForce` runs (default: exit 0).
+ */
+export const closeUiServer = (server: Server, { forceMs = SHUTDOWN_FORCE_MS, onForce = () => process.exit(0) }: { forceMs?: number; onForce?: () => void } = {}): Promise<void> =>
+  new Promise((resolveClose) => {
+    const timer = setTimeout(() => {
+      logEvent(LOG_LEVEL.WARN, "ui.shutdown.forced", { afterMs: forceMs });
+      onForce();
+    }, forceMs);
+    timer.unref();
+    server.close(() => {
+      clearTimeout(timer);
+      resolveClose();
+    });
+    server.closeAllConnections?.();
   });
