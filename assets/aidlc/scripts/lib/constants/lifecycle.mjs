@@ -1,0 +1,180 @@
+/**
+ * Lifecycle domain constants: the single source of truth for phases, gates, statuses, and related enums.
+ */
+
+/** Task lifecycle phases, in order. */
+export const PHASE = Object.freeze(/** @type {const} */ ({
+  CLARIFY: "clarify",
+  PLAN: "plan",
+  BUILD: "build",
+  WRAP: "wrap",
+  DONE: "done",
+}));
+export const PHASES = Object.freeze(Object.values(PHASE));
+
+/** Human approval gates. */
+export const GATE = Object.freeze(/** @type {const} */ ({
+  NONE: "none",
+  G0_CONFIRM: "G0_confirm",
+  G1_REVIEW: "G1_review",
+  G2_CODEREVIEW: "G2_codereview",
+}));
+export const GATES = Object.freeze(Object.values(GATE));
+
+/** The gate guarding each phase. */
+export const PHASE_GATE = Object.freeze(/** @type {const} */ ({
+  [PHASE.CLARIFY]: GATE.G0_CONFIRM,
+  [PHASE.PLAN]: GATE.G1_REVIEW,
+  [PHASE.BUILD]: GATE.G2_CODEREVIEW,
+  [PHASE.WRAP]: GATE.NONE,
+  [PHASE.DONE]: GATE.NONE,
+}));
+
+/** Task statuses. */
+export const TASK_STATUS = Object.freeze(/** @type {const} */ ({
+  ACTIVE: "active",
+  BLOCKED_ON_USER: "blocked_on_user",
+  PAUSED: "paused",
+  DONE: "done",
+  CLOSED: "closed",
+  SUPERSEDED: "superseded",
+}));
+export const TASK_STATUSES = Object.freeze(Object.values(TASK_STATUS));
+
+/** Statuses after which a task no longer advances. */
+export const TERMINAL_TASK_STATUSES = Object.freeze([TASK_STATUS.DONE, TASK_STATUS.CLOSED, TASK_STATUS.SUPERSEDED]);
+/** Terminal statuses that end a task without successful completion. */
+export const CLOSED_TASK_STATUSES = Object.freeze([TASK_STATUS.CLOSED, TASK_STATUS.SUPERSEDED]);
+
+/** Build item (execution task) statuses. */
+export const ITEM_STATUS = Object.freeze(/** @type {const} */ ({
+  TODO: "todo",
+  IN_PROGRESS: "in_progress",
+  DONE: "done",
+  DEFERRED: "deferred",
+}));
+export const ITEM_STATUSES = Object.freeze(Object.values(ITEM_STATUS));
+
+/** Clarification decision statuses. */
+export const DECISION_STATUS = Object.freeze(/** @type {const} */ ({
+  UNRESOLVED: "unresolved",
+  APPROVED: "approved",
+  CHANGED: "changed",
+  DROPPED: "dropped",
+}));
+export const DECISION_STATUSES = Object.freeze(Object.values(DECISION_STATUS));
+
+/** Evidence record kinds. */
+export const EVIDENCE_KIND = Object.freeze(/** @type {const} */ ({
+  APPROVAL: "approval",
+  SPEC: "spec",
+  TEST: "test",
+  LINT: "lint",
+  REVIEW: "review",
+  DIAGNOSTIC: "diagnostic",
+}));
+export const EVIDENCE_KINDS = Object.freeze(Object.values(EVIDENCE_KIND));
+
+/** Evidence record results. */
+export const EVIDENCE_RESULT = Object.freeze(/** @type {const} */ ({
+  PASS: "pass",
+  FAIL: "fail",
+  SKIP: "skip",
+}));
+export const EVIDENCE_RESULTS = Object.freeze(Object.values(EVIDENCE_RESULT));
+
+/** Task types. */
+export const TASK_TYPE = Object.freeze(/** @type {const} */ ({
+  FEATURE: "feature",
+  BUG: "bug",
+  REFACTOR: "refactor",
+  INFRA: "infra",
+}));
+export const TASK_TYPES = Object.freeze(Object.values(TASK_TYPE));
+
+/** Task risk levels. */
+export const RISK_LEVEL = Object.freeze(/** @type {const} */ ({
+  LOW: "low",
+  NORMAL: "normal",
+  HIGH: "high",
+  REGULATED: "regulated",
+}));
+export const RISK_LEVELS = Object.freeze(Object.values(RISK_LEVEL));
+
+/** Task artifact languages. */
+export const LANGUAGE = Object.freeze(/** @type {const} */ ({
+  VI: "vi",
+  EN: "en",
+}));
+export const LANGUAGES = Object.freeze(Object.values(LANGUAGE));
+
+/** Durable handoff kinds. */
+export const HANDOFF_KIND = Object.freeze(/** @type {const} */ ({
+  REPAIR_EXHAUSTED: "repair_exhausted",
+  REVIEW_EXHAUSTED: "review_exhausted",
+  G2_FAILED: "g2_failed",
+  RELEASE_FAILED: "release_failed",
+  STRUCTURAL_CHANGE: "structural_change",
+  OTHER: "other",
+}));
+export const HANDOFF_KINDS = Object.freeze(Object.values(HANDOFF_KIND));
+
+/** Lesson disposition statuses. */
+export const LESSON_DISPOSITION = Object.freeze(/** @type {const} */ ({
+  CAPTURED: "captured",
+  NONE: "none",
+}));
+export const LESSON_DISPOSITIONS = Object.freeze(Object.values(LESSON_DISPOSITION));
+
+/** Diagnostic severity levels. */
+export const DIAGNOSTIC_LEVEL = Object.freeze(/** @type {const} */ ({
+  ERROR: "ERROR",
+  WARN: "WARN",
+  INFO: "INFO",
+}));
+export const DIAGNOSTIC_LEVELS = Object.freeze(Object.values(DIAGNOSTIC_LEVEL));
+
+/** Diagnostic codes compared across modules. */
+export const DIAGNOSTIC_CODE = Object.freeze(/** @type {const} */ ({
+  UNRESOLVED_DECISION: "UNRESOLVED_DECISION",
+  CONTINUATION_REQUIRED: "CONTINUATION_REQUIRED",
+}));
+export const DIAGNOSTIC_CODES = Object.freeze(Object.values(DIAGNOSTIC_CODE));
+
+/** `nextAction` classifications. */
+export const NEXT_ACTION = Object.freeze(/** @type {const} */ ({
+  AWAIT_USER: "await_user",
+  RUN_PHASE: "run_phase",
+  BLOCKED: "blocked",
+  TERMINAL: "terminal",
+  COMPLETE: "complete",
+}));
+export const NEXT_ACTIONS = Object.freeze(Object.values(NEXT_ACTION));
+
+/** How a client mutates lifecycle state. */
+export const STATE_MUTATION_MODE = Object.freeze(/** @type {const} */ ({
+  NATIVE: "native",
+  SCRIPTED: "scripted",
+}));
+export const STATE_MUTATION_MODES = Object.freeze(Object.values(STATE_MUTATION_MODE));
+
+/** Task fields holding a git commit id. */
+export const TASK_COMMIT_FIELD = Object.freeze(/** @type {const} */ ({
+  BASECOMMIT: "baseCommit",
+  FINALCOMMIT: "finalCommit",
+}));
+export const TASK_COMMIT_FIELDS = Object.freeze(Object.values(TASK_COMMIT_FIELD));
+
+/** Gate view and context packet output formats. */
+export const OUTPUT_FORMAT = Object.freeze(/** @type {const} */ ({
+  MARKDOWN: "markdown",
+  PLAIN: "plain",
+  JSON: "json",
+}));
+export const OUTPUT_FORMATS = Object.freeze(Object.values(OUTPUT_FORMAT));
+
+/** Lifecycle mutation modes accepted by the state CLI. */
+export const TRANSITION_MODE = Object.freeze(/** @type {const} */ ({
+  AUDITED: "audited",
+}));
+export const TRANSITION_MODES = Object.freeze(Object.values(TRANSITION_MODE));

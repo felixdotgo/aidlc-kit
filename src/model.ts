@@ -9,3 +9,4 @@ export { LOOP_PROVIDERS } from "./model/loop.js";
 export type { CommandSpec, Profile, ProjectConfig, McpConfig, TrackerConfig } from "./model/config-contracts.js";
 export type { TaskDecision, Evidence, LessonRecord, LessonDisposition, TaskState, WorkflowState, ArchivedTaskSummary, LessonIndexEntry, LessonIndex, AgenticMemoryEntry, AgenticMemoryRegistry } from "./model/records.js";
 export type { ManifestInventoryItem, WorkflowManifest } from "./model/manifest.js";
+export * from "./model/constants.js";

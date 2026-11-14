@@ -1,5 +1,4 @@
-import { cpSync } from "node:fs";
+import { copyCore } from "./core-manifest.mjs";
 
-cpSync("assets/aidlc/scripts/lib/store.mjs", "services/aidlc-coordination/src/lifecycle-core.mjs");
-cpSync("assets/aidlc/scripts/lib/store-sqlite.mjs", "services/aidlc-coordination/src/store-sqlite.mjs");
+copyCore();
 console.log("synced lifecycle core");

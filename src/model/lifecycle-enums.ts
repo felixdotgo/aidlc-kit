@@ -1,16 +1,18 @@
-/* Domain enumerations for the task lifecycle. */
+/* Domain enumerations for the task lifecycle, derived from the shared constants. */
+import type { DECISION_STATUS, DIAGNOSTIC_LEVEL, GATE, HANDOFF_KIND, PHASE, RISK_LEVEL, STATE_MUTATION_MODE, TASK_STATUS } from "./constants.js";
+
 export type AgentId = string;
-export type StateMutationMode = "native" | "scripted";
-export type Phase = "clarify" | "plan" | "build" | "wrap" | "done";
-export type Gate = "none" | "G0_confirm" | "G1_review" | "G2_codereview";
-export type TaskStatus = "active" | "blocked_on_user" | "paused" | "done" | "closed" | "superseded";
-export type RiskLevel = "low" | "normal" | "high" | "regulated";
-export type DecisionStatus = "unresolved" | "approved" | "changed" | "dropped";
-export type HandoffKind = "repair_exhausted" | "review_exhausted" | "g2_failed" | "release_failed" | "structural_change" | "other";
+export type StateMutationMode = (typeof STATE_MUTATION_MODE)[keyof typeof STATE_MUTATION_MODE];
+export type Phase = (typeof PHASE)[keyof typeof PHASE];
+export type Gate = (typeof GATE)[keyof typeof GATE];
+export type TaskStatus = (typeof TASK_STATUS)[keyof typeof TASK_STATUS];
+export type RiskLevel = (typeof RISK_LEVEL)[keyof typeof RISK_LEVEL];
+export type DecisionStatus = (typeof DECISION_STATUS)[keyof typeof DECISION_STATUS];
+export type HandoffKind = (typeof HANDOFF_KIND)[keyof typeof HANDOFF_KIND];
 
 /* Shared diagnostic vocabulary emitted by gate and transition checks. */
 export interface Diagnostic {
-  level: "ERROR" | "WARN" | "INFO";
+  level: (typeof DIAGNOSTIC_LEVEL)[keyof typeof DIAGNOSTIC_LEVEL];
   code: string;
   message: string;
 }

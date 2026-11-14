@@ -1,6 +1,8 @@
 /* Agent-loop coordination contracts: loop modes, the provider roster, and loop configuration. */
-export type LoopMode = "off" | "local" | "fleet";
-export const LOOP_PROVIDERS = Object.freeze(["codex", "claude", "opencode"] as const);
+import { LOOP_MODE, PROVIDERS } from "./constants.js";
+
+export type LoopMode = (typeof LOOP_MODE)[keyof typeof LOOP_MODE];
+export const LOOP_PROVIDERS = PROVIDERS;
 export type LoopAgent = (typeof LOOP_PROVIDERS)[number];
 /** The lead or one worker: its provider and an optional model override.
  *  Without `model` it keeps the provider's own default (opencode falls back

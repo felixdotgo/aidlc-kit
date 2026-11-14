@@ -6,14 +6,18 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { clientConstantsScript } from "./client-constants.js";
 
 const CSS = "text/css; charset=utf-8";
 const JS = "text/javascript; charset=utf-8";
 
 /** Client scripts, loaded as classic scripts in this order: `common` first, page scripts after. */
-export type ClientScript = "common" | "dashboard" | "detail" | "live-log" | "changes";
+export type ClientScript = "common" | "dashboard" | "detail" | "live-log" | "changes" | "constants";
+
+const CONSTANTS_ROUTE = "/assets/constants.js";
 
 const ASSETS = new Map<string, { file: string; contentType: string }>([
+  [CONSTANTS_ROUTE, { file: "constants.js", contentType: JS }],
   ["/assets/bulma.css", { file: "bulma.min.css", contentType: CSS }],
   ["/assets/dashboard.css", { file: "dashboard.css", contentType: CSS }],
   ...(["common", "dashboard", "detail", "live-log", "changes"] satisfies ClientScript[]).map((name) => [`/assets/${name}.js`, { file: `${name}.js`, contentType: JS }] as const),
@@ -24,8 +28,12 @@ const load = (route: string, file: string): { body: string; version: string } =>
   const cached = cache.get(route);
   if (cached) return cached;
   let body = "";
-  try { body = readFileSync(fileURLToPath(new URL(`../../assets/ui/${file}`, import.meta.url)), "utf8"); }
-  catch { /* serve an empty asset rather than failing the page */ }
+  if (route === CONSTANTS_ROUTE) {
+    body = clientConstantsScript();
+  } else {
+    try { body = readFileSync(fileURLToPath(new URL(`../../assets/ui/${file}`, import.meta.url)), "utf8"); }
+    catch { /* serve an empty asset rather than failing the page */ }
+  }
   const entry = { body, version: createHash("sha256").update(body).digest("hex").slice(0, 12) };
   cache.set(route, entry);
   return entry;

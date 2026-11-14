@@ -4,8 +4,9 @@
  * source of lifecycle logic shared by the installed scripts, the coordination
  * service, and this TypeScript side; every export here delegates to it.
  */
-// @ts-expect-error canonical ESM module ships without type declarations
-import * as canonical from "../../assets/aidlc/scripts/lib/store.mjs";
+import * as canonicalModule from "../../assets/aidlc/scripts/lib/store.mjs";
+// allowJs infers types from the JS source; this facade owns the typing, so treat the module as untyped.
+const canonical: any = canonicalModule;
 import type { AgenticMemoryEntry, AgenticMemoryRegistry, ArchivedTaskSummary, Diagnostic, Evidence, Gate, HandoffKind, LessonIndex, LessonIndexEntry, LessonRecord, Phase, TaskState, WorkflowState } from "../model.js";
 
 export interface StateLockOptions { timeoutMs?: number; retryMs?: number; staleMs?: number; }
