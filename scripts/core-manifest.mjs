@@ -11,6 +11,7 @@ export const CORE_COPIES = Object.freeze([
   Object.freeze({ from: "assets/aidlc/scripts/lib/fs-safe.mjs", to: "services/aidlc-coordination/src/fs-safe.mjs" }),
   Object.freeze({ from: "assets/aidlc/scripts/lib/util.mjs", to: "services/aidlc-coordination/src/util.mjs" }),
   Object.freeze({ from: "assets/aidlc/scripts/lib/store-sqlite.mjs", to: "services/aidlc-coordination/src/store-sqlite.mjs" }),
+  Object.freeze({ from: "assets/aidlc/scripts/lib/mcp-client.mjs", to: "services/aidlc-coordination/src/mcp-client.mjs" }),
   Object.freeze({ from: "assets/aidlc/scripts/lib/constants", to: "services/aidlc-coordination/src/constants" })
 ]);
 
