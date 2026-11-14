@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 const hash = (data) => createHash("sha256").update(data).digest("hex");
@@ -37,27 +37,4 @@ export async function recoverLeadArtifact({ root, taskId, task, assertOwned }) {
   // intent was not committed; discard the temp so the original can be retried.
   try { safeFile(temp); unlinkSync(temp); } catch (error) { if (error.code !== "ENOENT") throw error; }
   unlinkSync(journal); syncDir(dir);
-}
-/** Compare the reviewed artifact digest, stage a durable intent, then rename.
- * Recovery never guesses when the target was changed by another writer. */
-export async function writeLeadArtifact({ root, taskId, task, operation: op, assertOwned }) {
-  const dir = directory(root, taskId);
-  if (task.artifacts?.[op.name] !== `.agents/data/tasks/${taskId}/${op.name}.md`) throw new Error("Canonical artifact path is not the expected task path");
-  await recoverLeadArtifact({ root, taskId, task, assertOwned });
-  const target = join(dir, `${op.name}.md`), before = digest(target);
-  if (before !== op.expectedDigest) throw new Error("Stale lead artifact digest");
-  const after = hash(Buffer.from(op.content)), name = `.lead-artifact-${randomUUID()}.tmp`, temp = join(dir, name), journal = join(dir, ".lead-artifact-journal.json");
-  let fd, journaled = false;
-  try {
-    fd = openSync(temp, "wx", 0o600); writeFileSync(fd, op.content, "utf8"); fsyncSync(fd); closeSync(fd); fd = undefined;
-    await assertOwned();
-    fd = openSync(journal, "wx", 0o600); writeFileSync(fd, JSON.stringify({ version: 1, name: op.name, before, after, temp: name }), "utf8"); fsyncSync(fd); closeSync(fd); fd = undefined; journaled = true; syncDir(dir);
-    await assertOwned();
-    if (digest(target) !== before) throw new Error("Lead artifact changed during commit");
-    renameSync(temp, target); syncDir(dir);
-    await assertOwned(); unlinkSync(journal); syncDir(dir);
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-    if (!journaled && existsSync(temp)) unlinkSync(temp);
-  }
 }

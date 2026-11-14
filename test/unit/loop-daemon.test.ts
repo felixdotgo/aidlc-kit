@@ -7,37 +7,7 @@ import { applyPlan, planInit } from "../../src/installer.js";
 
 const load = async (): Promise<any> => import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-daemon.mjs"));
 
-const task = (id: string, phase: string, status: string, gate: string, updatedAt: string) => ({
-  id, title: id, phase, status, gate, updatedAt,
-});
-
-test("actionableTasks selects only run_phase tasks and skips wait/blocked/terminal/complete", async () => {
-  const { actionableTasks } = await load();
-  const state = {
-    tasks: {
-      "active-clarify": task("active-clarify", "clarify", "active", "G0_confirm", "2026-01-01T00:00:00.000Z"),
-      "active-plan": task("active-plan", "plan", "active", "G1_review", "2026-01-01T00:00:01.000Z"),
-      "waiting": task("waiting", "clarify", "blocked_on_user", "G0_confirm", "2026-01-02T00:00:00.000Z"),
-      "paused": task("paused", "clarify", "paused", "G0_confirm", "2026-01-03T00:00:00.000Z"),
-      "done": task("done", "done", "active", "none", "2026-01-04T00:00:00.000Z"),
-      "closed": task("closed", "clarify", "closed", "G0_confirm", "2026-01-05T00:00:00.000Z"),
-    },
-  };
-  const result = actionableTasks(state, ".", { isOwned: () => true });
-  // Sorted by updatedAt then id: active-clarify before active-plan.
-  assert.deepEqual(result.map((entry: any) => entry.id), ["active-clarify", "active-plan"]);
-});
-
-test("actionableTasks returns an empty list when nothing is actionable", async () => {
-  const { actionableTasks } = await load();
-  const state = {
-    tasks: {
-      "waiting": task("waiting", "clarify", "blocked_on_user", "G0_confirm", "2026-01-02T00:00:00.000Z"),
-      "closed": task("closed", "clarify", "closed", "G0_confirm", "2026-01-05T00:00:00.000Z"),
-    },
-  };
-  assert.deepEqual(actionableTasks(state, ".", { isOwned: () => true }), []);
-});
+const loadAuthority = async (): Promise<any> => import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-authority.mjs"));
 
 test("validateDaemonPollMs enforces the 1000..300000 bound", async () => {
   const { validateDaemonPollMs, DEFAULT_DAEMON_POLL_MS } = await load();
@@ -49,15 +19,18 @@ test("validateDaemonPollMs enforces the 1000..300000 bound", async () => {
   assert.throws(() => validateDaemonPollMs(undefined), /pollMs/);
 });
 
-test("runLocalDaemon stops immediately on an aborted signal", async () => {
-  const { runLocalDaemon } = await load();
+test("runLoopDaemon stops immediately on an aborted signal and releases the lock", async () => {
+  const { runLoopDaemon, daemonLockPath } = await load();
+  const { existsSync } = await import("node:fs");
   const root = mkdtempSync(join(tmpdir(), "aidlc-daemon-"));
   try {
     applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false }));
     const controller = new AbortController();
     controller.abort();
-    const result = await runLocalDaemon({ root, agent: "codex", workers: { "worker-a": "codex" }, signal: controller.signal });
+    const authority = { mode: "local", listActionable: async () => [], runTask: async () => ({ status: "stopped" }) };
+    const result = await runLoopDaemon({ root, authority, signal: controller.signal });
     assert.equal(result.status, "stopped");
+    assert.equal(existsSync(daemonLockPath(root)), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -120,20 +93,21 @@ test("daemon lock is a v2 lease with pid/startedAt top-level; an expired lease i
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("runLocalDaemon refuses to start while another live daemon holds the lock", async () => {
-  const { runLocalDaemon, acquireDaemonLock } = await load();
+test("runLoopDaemon refuses to start while another live daemon holds the lock", async () => {
+  const { runLoopDaemon, acquireDaemonLock } = await load();
   const root = mkdtempSync(join(tmpdir(), "aidlc-daemon-single-"));
   try {
     applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false }));
     const release = acquireDaemonLock(root);
     try {
-      await assert.rejects(() => runLocalDaemon({ root, agent: "codex", workers: { "worker-a": "codex" } }), /already running/);
+      const authority = { mode: "local", listActionable: async () => [], runTask: async () => ({ status: "stopped" }) };
+      await assert.rejects(() => runLoopDaemon({ root, authority }), /already running/);
     } finally { release(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("actionableTasks only picks loop-owned tasks (intake marker or loop record) by default", async () => {
-  const { actionableTasks, isLoopOwned } = await load();
+test("isLocalLoopOwned accepts tasks with an intake record (including the legacy layout) or a loop record", async () => {
+  const { isLocalLoopOwned } = await loadAuthority();
   const { writeFileSync, mkdirSync } = await import("node:fs");
   const root = mkdtempSync(join(tmpdir(), "aidlc-daemon-owned-"));
   try {
@@ -141,14 +115,9 @@ test("actionableTasks only picks loop-owned tasks (intake marker or loop record)
     // An intake record from a version before the runtime/ layout still marks the task loop-owned.
     mkdirSync(join(root, ".agents/data/tasks/from-intake"), { recursive: true });
     writeFileSync(join(root, ".agents/data/tasks/from-intake/loop-intake.json"), "{}");
-    const state = { tasks: {
-      "from-intake": task("from-intake", "clarify", "active", "G0_confirm", "2026-01-01T00:00:00.000Z"),
-      "interactive": task("interactive", "clarify", "active", "G0_confirm", "2026-01-01T00:00:01.000Z"),
-    } };
-    assert.equal(isLoopOwned(root, "from-intake"), true);
-    assert.equal(isLoopOwned(root, "interactive"), false);
-    assert.equal(isLoopOwned(root, "../escape"), false);
-    assert.deepEqual(actionableTasks(state, root).map((entry: any) => entry.id), ["from-intake"]);
+    assert.equal(isLocalLoopOwned(root, "from-intake"), true);
+    assert.equal(isLocalLoopOwned(root, "interactive"), false);
+    assert.equal(isLocalLoopOwned(root, "../escape"), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -164,43 +133,37 @@ test("backoffDelay doubles from the poll interval and caps at 10 minutes", async
 
 test("daemonLoop backs off a failing task, stamps task ids on run events, and forwards stop signals", async () => {
   const { daemonLoop } = await load();
-  const { execFileSync } = await import("node:child_process");
-  const root = mkdtempSync(join(tmpdir(), "aidlc-daemon-loop-"));
-  try {
-    applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false }));
-    execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/state.mjs"), "task", "create", "t1", "--title", "T1", "--root", root]);
-    const stop = new AbortController();
-    const cancel = new AbortController();
-    let clock = 0;
-    let polls = 0;
-    const calls: any[] = [];
-    const events: any[] = [];
-    const turn = async (input: any) => {
-      calls.push(input);
-      input.onEvent({ type: "agent_text", text: "working" });
-      if (calls.length === 1) throw new Error("transient failure");
-      return { status: "gate", gate: "G0_confirm" };
-    };
-    const onEvent = (event: any) => { events.push(event); };
-    // `daemon_poll` is emitted only on change, so count polls at the ownership probe (once per poll for t1).
-    const isOwned = () => {
-      polls += 1;
-      if (polls === 3) clock = 1000; // past the 10ms backoff window
-      if (polls === 4) stop.abort();
-      return true;
-    };
-    const result = await daemonLoop({ root, agent: "codex", workers: { w: "codex" }, poll: 10, signal: stop.signal, cancelSignal: cancel.signal, onEvent, now: () => clock, turn, isOwned });
-    assert.equal(result.status, "stopped");
-    // poll 1: fails; poll 2: skipped (backing off); poll 3: retried and succeeds.
-    assert.equal(calls.length, 2);
-    assert.equal(calls[0].signal, stop.signal);
-    assert.equal(calls[0].cancelSignal, cancel.signal);
-    const error = events.find((event) => event.type === "daemon_turn_error");
-    assert.deepEqual({ taskId: error.taskId, failures: error.failures, retryInMs: error.retryInMs }, { taskId: "t1", failures: 1, retryInMs: 10 });
-    assert.deepEqual(events.filter((event) => event.type === "daemon_poll")[1].backingOff, ["t1"]);
-    assert.ok(events.filter((event) => event.type === "agent_text").every((event) => event.taskId === "t1"));
-    assert.ok(events.some((event) => event.type === "daemon_turn" && event.status === "gate" && event.taskId === "t1"));
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  const stop = new AbortController();
+  const cancel = new AbortController();
+  let clock = 0;
+  let polls = 0;
+  const calls: any[] = [];
+  const events: any[] = [];
+  const turn = async (input: any) => {
+    calls.push(input);
+    input.onEvent({ type: "agent_text", text: "working" });
+    if (calls.length === 1) throw new Error("transient failure");
+    return { status: "gate", gate: "G0_confirm" };
+  };
+  const onEvent = (event: any) => { events.push(event); };
+  // `daemon_poll` is emitted only on change, so count polls at the actionable listing (once per poll for t1).
+  const listActionable = async () => {
+    polls += 1;
+    if (polls === 3) clock = 1000; // past the 10ms backoff window
+    if (polls === 4) stop.abort();
+    return [{ id: "t1" }];
+  };
+  const result = await daemonLoop({ poll: 10, signal: stop.signal, cancelSignal: cancel.signal, onEvent, now: () => clock, turn, listActionable });
+  assert.equal(result.status, "stopped");
+  // poll 1: fails; poll 2: skipped (backing off); poll 3: retried and succeeds.
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].signal, stop.signal);
+  assert.equal(calls[0].cancelSignal, cancel.signal);
+  const error = events.find((event) => event.type === "daemon_turn_error");
+  assert.deepEqual({ taskId: error.taskId, failures: error.failures, retryInMs: error.retryInMs }, { taskId: "t1", failures: 1, retryInMs: 10 });
+  assert.deepEqual(events.filter((event) => event.type === "daemon_poll")[1].backingOff, ["t1"]);
+  assert.ok(events.filter((event) => event.type === "agent_text").every((event) => event.taskId === "t1"));
+  assert.ok(events.some((event) => event.type === "daemon_turn" && event.status === "gate" && event.taskId === "t1"));
 });
 
 /** Mirror of the dashboard's `daemonHealth` reduction (src/task-ui.ts): a turn
@@ -266,8 +229,6 @@ test("daemonLoop emits daemon_poll only on change and keeps the dashboard health
     assert.deepEqual(health(events), [], "the first poll after the error is emitted even with an unchanged set");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
-
-const loadAuthority = async (): Promise<any> => import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-authority.mjs"));
 
 test("runLoopDaemon drives any loop authority: shared lock, gate-event dedupe, backoff on blocked runs, and poll errors", async () => {
   const { runLoopDaemon, daemonLockPath } = await load();

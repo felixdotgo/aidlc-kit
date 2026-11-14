@@ -67,7 +67,7 @@ test("shared domains added for the file-local consolidation keep their derived l
   const pairs: [Record<string, unknown>, readonly unknown[]][] = [
     [constants.HOLDER_KIND, constants.HOLDER_KINDS], [constants.HOLDER_ERROR_CODE, constants.HOLDER_ERROR_CODES],
     [constants.LOOP_RUN_MODE, constants.LOOP_RUN_MODES], [constants.LOOP_RESULT_STATUS, constants.LOOP_RESULT_STATUSES],
-    [constants.GATE_VERDICT, constants.GATE_VERDICTS], [constants.LEGACY_FLEET_ACTION, constants.LEGACY_FLEET_ACTIONS],
+    [constants.GATE_VERDICT, constants.GATE_VERDICTS],
     [constants.LOOP_EVENT, constants.LOOP_EVENTS], [constants.ENV_SOURCE, constants.ENV_SOURCES],
     [constants.PROBLEM_LEVEL, constants.PROBLEM_LEVELS], [constants.CLAIM_EFFECTIVE_STATE, constants.CLAIM_EFFECTIVE_STATES],
     [constants.LEASE_ENTRY_KIND, constants.LEASE_ENTRY_KINDS], [constants.LEASE_ENTRY_CATEGORY, constants.LEASE_ENTRY_CATEGORIES],

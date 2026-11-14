@@ -70,8 +70,8 @@ test("Docker invocation renders validated labels right after the container name"
   assert.throws(() => workerDockerInvocation({ ...opts, labels: ["aidlc.task=x"] as any }), /Invalid container labels/);
 });
 
-test("isolated lead rejects OpenCode while the Docker worker path accepts it with an XDG redirect", async (t) => {
-  const { source, target, parent } = fixture(t);
+test("the Docker worker path accepts OpenCode with an XDG redirect and its own provider key", async (t) => {
+  const { target } = fixture(t);
   const { workerDockerInvocation, OPENCODE_CONTAINER_ERROR } = await import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-worker-docker.mjs"));
   const message = "OpenCode workers require file-based credentials and are not available in isolated containers yet";
   assert.equal(OPENCODE_CONTAINER_ERROR, message);
@@ -82,8 +82,6 @@ test("isolated lead rejects OpenCode while the Docker worker path accepts it wit
   for (const flag of ["XDG_DATA_HOME=/home/worker/.local/share", "XDG_CONFIG_HOME=/home/worker/.config", "OPENCODE_DB=/home/worker/.local/share/opencode/opencode.db", "OPENCODE_CONFIG_CONTENT={}"]) assert.ok(call.args.includes(flag), `missing OpenCode env flag: ${flag}`);
   // OpenAI/Anthropic-backed OpenCode models still pass their own key.
   assert.equal(workerDockerInvocation({ ...opts, credentialEnv: ["OPENAI_API_KEY"], hostEnv: { PATH: "/bin", OPENAI_API_KEY: "openai-secret" } }).env.OPENAI_API_KEY, "openai-secret");
-  const { runIsolatedLeadTurn } = await import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-lead-sandbox.mjs"));
-  await assert.rejects(runIsolatedLeadTurn({ root: source, snapshotsRoot: parent, image: "trusted:tag", agent: "opencode", prompt: "propose", assertOwned: async () => {} }), (error: unknown) => error instanceof Error && error.message === message);
 });
 
 test("worker credential keys follow the provider and the OpenCode model prefix", async () => {

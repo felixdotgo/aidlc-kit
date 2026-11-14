@@ -43,26 +43,6 @@ test("feature manifest rejects missing/cyclic links and derives ready tasks", as
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("planner dispatches independent ready items and reconciles claims", async () => {
-  const plannerPath = new URL("../../assets/.agents/aidlc/scripts/lib/loop-planner.mjs", import.meta.url).href;
-  const { planLoop } = await import(plannerPath);
-  const current = task("one");
-  current.tasks = [
-    { id: "A", label: "A", status: "todo", ownedPaths: ["src/a.ts"] },
-    { id: "B", label: "B", status: "todo", ownedPaths: ["src/b.ts"] },
-    { id: "C", label: "C", status: "todo", dependsOn: ["A", "B"] }
-  ];
-  const first = planLoop({ task: current });
-  assert.equal(first.classification, "dispatch");
-  assert.deepEqual(first.readyItems, ["A", "B"]);
-  const busy = planLoop({ task: current, assignments: [
-    { taskId: "one", itemId: "A", state: "leased" },
-    { taskId: "one", itemId: "B", state: "uncertain" }
-  ] });
-  assert.equal(busy.classification, "reconcile");
-  assert.deepEqual(busy.readyItems, []);
-});
-
 test("installed CLI creates a feature and reports dependency-ready items", () => {
   const root = mkdtempSync(join(tmpdir(), "aidlc-feature-cli-"));
   const script = fileURLToPath(new URL("../../assets/.agents/aidlc/scripts/state.mjs", import.meta.url));

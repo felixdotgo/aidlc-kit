@@ -102,14 +102,6 @@ export const GATE_CHECKPOINT_STATUS = Object.freeze(/** @type {const} */ ({
 }));
 export const GATE_CHECKPOINT_STATUSES = Object.freeze(Object.values(GATE_CHECKPOINT_STATUS));
 
-/** Operation kinds a lead proposes through the broker. */
-export const LEAD_OPERATION_KIND = Object.freeze(/** @type {const} */ ({
-  ARTIFACT: "artifact",
-  DECISION: "decision",
-  ITEM: "item",
-}));
-export const LEAD_OPERATION_KINDS = Object.freeze(Object.values(LEAD_OPERATION_KIND));
-
 /** Task runtime migration entry actions. */
 export const RUNTIME_MIGRATION_ACTION = Object.freeze(/** @type {const} */ ({
   MOVED: "moved",
@@ -203,13 +195,6 @@ export const GATE_VERDICT = Object.freeze(/** @type {const} */ ({
   RESUME: "resume",
 }));
 export const GATE_VERDICTS = Object.freeze(Object.values(GATE_VERDICT));
-
-/** Planner and fleet action classifications that are not in NEXT_ACTION. */
-export const LEGACY_FLEET_ACTION = Object.freeze(/** @type {const} */ ({
-  DISPATCH: "dispatch",
-  RECONCILE: "reconcile",
-}));
-export const LEGACY_FLEET_ACTIONS = Object.freeze(Object.values(LEGACY_FLEET_ACTION));
 
 /** Event `type` values written to the loop event log. */
 export const LOOP_EVENT = Object.freeze(/** @type {const} */ ({

@@ -86,10 +86,3 @@ export function acquireTaskLease(root, taskId, { activity = HOLDER_ACTIVITY.WAIT
 export function heldTaskLease(root, taskId) {
   return held.get(heldKey(root, taskId)) ?? null;
 }
-
-/** Compatibility wrapper: acquire the task lease for a loop run (activity
- * "turn") and return its release function. */
-export function acquireLoopLease(root, taskId, runId) {
-  const handle = acquireTaskLease(root, taskId, { activity: HOLDER_ACTIVITY.TURN, label: "loop runner", purpose: `loop run ${runId}` });
-  return () => handle.release();
-}

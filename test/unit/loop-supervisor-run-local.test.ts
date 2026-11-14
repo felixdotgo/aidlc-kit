@@ -18,12 +18,12 @@ const fixture = async () => {
   return { root, store };
 };
 
-test("local facade uses verified preconditions, waits for human approval, and then resumes", async () => {
+test("isolated local facade uses verified preconditions, waits for human approval, and then resumes", async () => {
   const { root, store } = await fixture();
   try {
-    const { createLocalLoopSupervisor } = await load();
+    const { createIsolatedLocalSupervisor } = await load();
     const calls: any[] = [], events: string[] = [];
-    const instance = createLocalLoopSupervisor({ root, taskId: "task-a", agent: "codex", pollMs: 1, preflight: false,
+    const instance = createIsolatedLocalSupervisor({ root, taskId: "task-a", agent: "codex", workers: { "worker-a": "codex" }, pollMs: 1, preflight: false,
       runner: async (args: any) => {
         calls.push(args);
         if (calls.length === 1) { const state = store.loadState(root); state.tasks["task-a"].status = "blocked_on_user"; store.saveState(root, state); return { status: "gate", taskId: "task-a", nextAction: { gate: "G0_confirm" }, gateView: "review" }; }
@@ -43,15 +43,15 @@ test("local facade uses verified preconditions, waits for human approval, and th
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("facade rejects remote authority and resume without an existing record", async () => {
+test("isolated local facade rejects remote authority and resume without an existing record", async () => {
   const { root } = await fixture();
   const prior = process.env.AIDLC_FLEET_URL;
   try {
-    const { createLocalLoopSupervisor } = await load();
+    const { createIsolatedLocalSupervisor } = await load();
     process.env.AIDLC_FLEET_URL = "https://example.invalid/mcp";
-    assert.throws(() => createLocalLoopSupervisor({ root, taskId: "task-a", agent: "codex" }), /Fleet authority/);
+    assert.throws(() => createIsolatedLocalSupervisor({ root, taskId: "task-a", agent: "codex", workers: { "worker-a": "codex" } }), /Fleet authority/);
     delete process.env.AIDLC_FLEET_URL;
-    const instance = createLocalLoopSupervisor({ root, taskId: "task-a", agent: "codex" });
+    const instance = createIsolatedLocalSupervisor({ root, taskId: "task-a", agent: "codex", workers: { "worker-a": "codex" } });
     await assert.rejects(instance.resume(), /record missing/);
   } finally { if (prior === undefined) delete process.env.AIDLC_FLEET_URL; else process.env.AIDLC_FLEET_URL = prior; rmSync(root, { recursive: true, force: true }); }
 });

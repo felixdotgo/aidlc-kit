@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readyTaskItems, formatGateView, pathsOverlap } from "./store.mjs";
 import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { explainFleetConflict, LEASES_COMMAND } from "./loop-holder.mjs";
-import { COMPLETION_MARKER, FLEET_LIMIT_BOUNDS, FLEET_LIMIT_DEFAULTS, GATE, ID_PATTERN, ITEM_STATUS, JOB_STATUS, LEGACY_FLEET_ACTION, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE } from "./constants/index.mjs";
+import { COMPLETION_MARKER, FLEET_LIMIT_BOUNDS, FLEET_LIMIT_DEFAULTS, GATE, ID_PATTERN, ITEM_STATUS, JOB_STATUS, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE } from "./constants/index.mjs";
 
 /** Extra milliseconds a stale worker turn gets to quiesce beyond its turn timeout and heartbeat. */
 const QUIESCE_MARGIN_MS = 1000;
@@ -18,7 +18,7 @@ const digest = (value) => createHash("sha256").update(JSON.stringify(value)).dig
 const integer = (value, name, max) => { if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new Error(`${name} must be an integer from 1 to ${max}`); return value; };
 const required = (object, method) => { if (typeof object?.[method] !== "function") throw new Error(`Fleet adapter requires ${method}()`); return object[method].bind(object); };
 const assertId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`); return value; };
-const actionKind = (action) => { if (![NEXT_ACTION.RUN_PHASE, LEGACY_FLEET_ACTION.DISPATCH, NEXT_ACTION.AWAIT_USER, LEGACY_FLEET_ACTION.RECONCILE, NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(action?.classification)) throw new Error(`Invalid canonical nextAction: ${action?.classification}`); return action.classification; };
+const actionKind = (action) => { if (![NEXT_ACTION.RUN_PHASE, NEXT_ACTION.AWAIT_USER, NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(action?.classification)) throw new Error(`Invalid canonical nextAction: ${action?.classification}`); return action.classification; };
 
 export function validateFleetLimits(input = {}) {
   const value = { ...FLEET_LIMITS, ...input };
@@ -169,7 +169,7 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
         if (kind === NEXT_ACTION.AWAIT_USER) {
           const reconciled = await reconcileFleetJobs({ repository, taskId, leadEpoch: epoch, snapshot, handoff, allowCodeOnlyRetry, quiesceMs: limits.turnTimeoutMs + limits.heartbeatMs + QUIESCE_MARGIN_MS });
           if (reconciled.pending.length && reconciled.pending.every((entry) => entry.waitUntil)) { await wait(pollMs, signal, stopSignal); continue; }
-          if (reconciled.pending.length) return { status: LEGACY_FLEET_ACTION.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
+          if (reconciled.pending.length) return { status: LOOP_RESULT_STATUS.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
           const gate = snapshot.nextAction.gate;
           const baseReview = await (gateView ?? ((value) => formatGateView(value.task, [], "markdown")))(snapshot);
           if (typeof baseReview !== "string" || !baseReview.trim()) throw new Error("Empty gate review snapshot");
@@ -182,7 +182,7 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
         if ([NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(kind)) return { status: kind, taskId, revision: snapshot.revision, nextAction: snapshot.nextAction };
         if (turns >= limits.maxTurns) return { status: LOOP_RUN_STATE.PAUSED, taskId, reason: "turn limit reached", revision: snapshot.revision };
         const before = digest({ revision: snapshot.revision, action: snapshot.nextAction });
-        if (kind === LEGACY_FLEET_ACTION.DISPATCH || (kind === NEXT_ACTION.RUN_PHASE && snapshot.task.phase === PHASE.BUILD)) {
+        if (kind === NEXT_ACTION.RUN_PHASE && snapshot.task.phase === PHASE.BUILD) {
           const reconciled = await reconcileFleetJobs({ repository, taskId, leadEpoch: epoch, snapshot, handoff, allowCodeOnlyRetry, quiesceMs: limits.turnTimeoutMs + limits.heartbeatMs + QUIESCE_MARGIN_MS });
           if (reconciled.pending.length && reconciled.pending.every((entry) => entry.waitUntil)) { await wait(pollMs, signal, stopSignal); continue; }
           if (reconciled.pending.length) {
@@ -200,7 +200,7 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
               }
               continue;
             }
-            return { status: LEGACY_FLEET_ACTION.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
+            return { status: LOOP_RESULT_STATUS.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
           }
           const jobs = reconciled.jobs;
           const active = jobs.filter((job) => ACTIVE_JOB_STATES.includes(job.state));
@@ -237,7 +237,6 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
             continue;
           }
         }
-        if (kind === LEGACY_FLEET_ACTION.RECONCILE) return { status: LEGACY_FLEET_ACTION.RECONCILE, taskId, revision: snapshot.revision, nextAction: snapshot.nextAction };
         if (typeof packet !== "function" || typeof driver !== "function") throw new Error("Fleet lead requires packet and driver adapters");
         const prompt = await packet(snapshot, epoch);
         if (typeof prompt !== "string" || !prompt) throw new Error("Empty fleet lead packet");

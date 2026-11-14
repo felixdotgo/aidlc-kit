@@ -10,6 +10,12 @@ const scripts = resolve("dist/assets/.agents/aidlc/scripts");
 const runtime = await import(pathToFileURL(join(scripts, "lib/loop-runtime.mjs")).href);
 const lease = await import(pathToFileURL(join(scripts, "lib/loop-lease.mjs")).href);
 
+// A manual loop runner: holds the task lease in the "turn" activity and returns its release function.
+const acquireTurnLease = (root: string, taskId: string, runId: string) => {
+  const handle = lease.acquireTaskLease(root, taskId, { activity: "turn", label: "loop runner", purpose: `loop run ${runId}` });
+  return () => handle.release();
+};
+
 function fixture(status = "active") {
   const root = mkdtempSync(join(tmpdir(), "aidlc-loop-"));
   cpSync(resolve("dist/assets/.agents/aidlc"), join(root, ".agents/aidlc"), { recursive: true });
@@ -62,14 +68,14 @@ test("two no-progress turns create an audited resumable pause", async () => {
 test("live lease blocks a duplicate runner and dead owner can be reclaimed", () => {
   const { root, taskId } = fixture();
   try {
-    const release = lease.acquireLoopLease(root, taskId, "run-a");
+    const release = acquireTurnLease(root, taskId, "run-a");
     assert.equal(lease.readLiveLease(root, taskId).purpose, "loop run run-a");
     assert.equal(lease.readLiveLease(root, taskId).activity, "turn");
-    assert.throws(() => lease.acquireLoopLease(root, taskId, "run-b"), /live loop runner/);
+    assert.throws(() => acquireTurnLease(root, taskId, "run-b"), /live loop runner/);
     release();
     const path = lease.loopLeasePath(root, taskId);
     writeFileSync(path, JSON.stringify({ schemaVersion: 1, taskId, runId: "dead", pid: 2147483647, token: "dead", createdAt: new Date().toISOString() }));
-    const releaseReclaimed = lease.acquireLoopLease(root, taskId, "run-c");
+    const releaseReclaimed = acquireTurnLease(root, taskId, "run-c");
     assert.equal(lease.readLiveLease(root, taskId).purpose, "loop run run-c");
     assert.equal(JSON.parse(readFileSync(path, "utf8")).schemaVersion, 2);
     releaseReclaimed();
@@ -88,7 +94,7 @@ test("task lease activity gates approval: waiting allows it, turn (supervised or
     assert.notEqual(result.status, 0);
     assert.match(result.stdout + result.stderr, /Gate approval is unavailable while loop runner owns loop-test; .*task lease held by pid \d+ on .*activity turn.*loop-entry\.mjs leases loop-test/);
     supervisor.release();
-    const manual = lease.acquireLoopLease(root, taskId, "manual");
+    const manual = acquireTurnLease(root, taskId, "manual");
     result = approve();
     assert.notEqual(result.status, 0);
     assert.match(result.stdout + result.stderr, /loop runner owns/);

@@ -19,54 +19,6 @@ const COMMAND_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-/**
- * Bind the canonical local store, distinct supervisor lease and the existing
- * leased runner. The caller owns process supervision and human gate approval.
- * `signal` stops polling and asks runLoop to stop at its next turn boundary;
- * `cancelSignal` also cancels the in-flight agent turn. Both end as `stopped`.
- */
-export function createLocalLoopSupervisor({ root: rootInput, taskId, agent, limits, driver = runAgentTurn, preflight = true, pollMs, signal, cancelSignal, untilStop = false, onEvent = () => {}, runner = runLoop } = {}) {
-  requireLocalAuthority();
-  const root = validateRoot(rootInput);
-  if (!isLoopProvider(agent)) throw new Error(`local lead agent must be ${LOOP_PROVIDER_LIST}`);
-  if (typeof driver !== "function" || typeof runner !== "function" || typeof onEvent !== "function") throw new Error("invalid local supervisor callbacks");
-  const adapter = createLocalSupervisorAdapter({ root, taskId, onWarning: onEvent });
-  const getRecord = () => readLoopRecord(root, taskId);
-  const execute = async (mode) => {
-    requireLocalAuthority();
-    const record = getRecord();
-    if (mode === LOOP_RUN_MODE.RUN && record) throw new Error("Local loop record already exists; use resume");
-    if (mode === LOOP_RUN_MODE.RESUME && !record) throw new Error("Local loop record missing; use start");
-    if (record && record.agent !== agent) throw new Error("Resume must use the recorded lead agent");
-    let nextMode = mode;
-    return runSupervisor({ taskId, authority: LOOP_MODE.LOCAL, ...adapter, pollMs, signal, untilStop, onEvent,
-      runTurn: async ({ precondition }) => {
-        if (signal?.aborted) return { status: LOOP_RUN_STATE.STOPPED, taskId };
-        requireLocalAuthority();
-        let expected = precondition;
-        if (!expected) {
-          const snapshot = await adapter.readTask({ taskId });
-          if (snapshot.task.status !== TASK_STATUS.ACTIVE || snapshot.nextAction.classification !== NEXT_ACTION.RUN_PHASE) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: "Canonical state changed before runner acquired lease" };
-          expected = { taskId, phase: snapshot.task.phase, taskHash: digest(snapshot.task), evidenceHash: digest(snapshot.task.evidence), evidenceCount: snapshot.task.evidence.length };
-        }
-        const result = await runner({ root, taskId, agent, mode: nextMode, limits, driver, preflight, precondition: expected, onEvent, signal, cancelSignal });
-        nextMode = LOOP_RUN_MODE.RESUME;
-        return result;
-      }
-    });
-  };
-  return {
-    start: () => execute(LOOP_RUN_MODE.RUN),
-    resume: () => execute(LOOP_RUN_MODE.RESUME),
-    async status() {
-      requireLocalAuthority();
-      const snapshot = await adapter.readTask({ taskId });
-      return { taskId, authority: LOOP_MODE.LOCAL, record: getRecord(), nextAction: snapshot.nextAction };
-    }
-  };
-}
-
-
 const itemPrompt = (root, taskId, itemId) => {
   const packet = JSON.parse(execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/context.mjs"), taskId, "--phase", PHASE.BUILD, "--item", itemId, "--format", "json", "--root", root], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: COMMAND_MAX_BUFFER_BYTES }));
   if (typeof packet?.content !== "string" || !packet.content.trim()) throw new Error(`Context packet for ${itemId} was empty or invalid`);

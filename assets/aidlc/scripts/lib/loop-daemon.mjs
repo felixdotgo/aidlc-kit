@@ -1,17 +1,9 @@
-import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { requireLocalAuthority } from "./authority.mjs";
-import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { acquireHolder, describeHolder, LEASE_TTL_MS, readHolder } from "./loop-holder.mjs";
-import { validateLimits, validateRoot, readLoopRecord } from "./loop-runtime.mjs";
-import { createIsolatedLocalSupervisor } from "./loop-supervisor-run-local.mjs";
-import { loadState, nextAction } from "./store.mjs";
-import { resolveTaskRuntimeRead } from "./task-runtime.mjs";
+import { validateRoot } from "./loop-runtime.mjs";
 import { migrateAllTaskRuntime } from "./task-runtime-migrate.mjs";
-import { HOLDER_KIND, ID_PATTERN, LEASE_STATE, LOOP_EVENT, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION } from "./constants/index.mjs";
-
-const ID = ID_PATTERN;
+import { HOLDER_KIND, LEASE_STATE, LOOP_EVENT, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE } from "./constants/index.mjs";
 
 export const DAEMON_POLL_MIN = LOOP_POLL_MS.MIN;
 export const DAEMON_POLL_MAX = LOOP_POLL_MS.MAX;
@@ -21,17 +13,6 @@ export function validateDaemonPollMs(value) {
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n < DAEMON_POLL_MIN || n > DAEMON_POLL_MAX) throw new Error(`daemon pollMs must be an integer from ${DAEMON_POLL_MIN} to ${DAEMON_POLL_MAX}`);
   return n;
-}
-
-/** A task is loop-owned when it was created through loop intake (CLI or web
- * dashboard: `.agents/data/tasks/<id>/runtime/intake.json`) or already has a loop
- * run record. Tasks created by an interactive lead are not loop-owned, so the
- * daemon never runs them concurrently with that lead. */
-export function isLoopOwned(root, taskId) {
-  if (!ID.test(taskId ?? "")) return false;
-  try { if (lstatSync(resolveTaskRuntimeRead(root, taskId, "intake.json")).isFile()) return true; }
-  catch (error) { if (error?.code !== "ENOENT") throw error; }
-  return readLoopRecord(root, taskId) !== null;
 }
 
 /** Path of the singleton daemon lock (one local daemon per project root). */
@@ -62,19 +43,6 @@ export function acquireDaemonLock(root, { onWarning = () => {}, onLost } = {}) {
   return () => handle.release();
 }
 
-/** Enumerate actionable, loop-owned tasks from canonical state in a
- * deterministic order: every task whose derived nextAction classification is
- * `run_phase` and that `isOwned` accepts, sorted by updatedAt then id so a task
- * that just ran moves to the back of the queue. A loop record that cannot be
- * read counts as owned so its error surfaces through the turn (and backoff)
- * instead of being silently skipped. */
-export function actionableTasks(state, root, { isOwned = (id) => isLoopOwned(root, id) } = {}) {
-  const owned = (id) => { try { return isOwned(id); } catch { return true; } };
-  return Object.values(state.tasks)
-    .filter((task) => nextAction(task, root).classification === NEXT_ACTION.RUN_PHASE && owned(task.id))
-    .sort((a, b) => String(a.updatedAt ?? "").localeCompare(String(b.updatedAt ?? "")) || a.id.localeCompare(b.id));
-}
-
 /** Move pre-runtime per-task files under `runtime/` once at daemon start; one
  * diagnostic summarises the result, nothing when there was nothing to move. */
 function migrateTaskRuntimeOnStart(root, onEvent) {
@@ -93,27 +61,6 @@ export function backoffDelay(pollMs, failures) {
   return Math.min(pollMs * 2 ** Math.min(failures - 1, 30), DAEMON_BACKOFF_MAX_MS);
 }
 
-/** Run one supervised lead run for an existing task (no requirement intake):
- * a single runLoop invocation that continues until the next gate, block,
- * pause, completion, or stop — bounded by the per-run `maxTurns`. A task with a
- * loop run record is resumed; a freshly intaken task has none and starts. */
-async function runTaskTurn({ root, taskId, agent, workers, workerImages, limits, pollMs, signal, cancelSignal, onEvent }) {
-  const supervisor = createIsolatedLocalSupervisor({ root, taskId, agent, workers, workerImages, limits, pollMs, signal, cancelSignal, untilStop: true, onEvent });
-  const record = readLoopRecord(root, taskId);
-  return record ? supervisor.resume() : supervisor.start();
-}
-
-/**
- * Local multi-task daemon: a foreground long-running loop (one per project,
- * enforced by the singleton lock) that polls canonical state and, for every
- * actionable loop-owned task, runs one supervised lead run via the isolated
- * local supervisor. Tasks are served one at a time in updatedAt order, so a
- * long run delays the others until it reaches its next stop. A task that
- * reaches a gate, blocks, completes, or terminates stops being actionable and
- * is skipped on the next poll; a task whose run throws is retried with
- * exponential backoff. Gate approval stays human-only. `signal` stops after the
- * current turn; `cancelSignal` also cancels the in-flight agent turn.
- */
 /**
  * Shared loop daemon (local and fleet): the same singleton lock, round-robin,
  * backoff, two-stage shutdown, and taskId-stamped events over a loop authority
@@ -129,38 +76,21 @@ export async function runLoopDaemon({ root: rootInput, authority, pollMs = DEFAU
   try {
     onEvent({ type: LOOP_EVENT.DAEMON_START, authority: authority.mode ?? "unknown", pid: process.pid });
     migrateTaskRuntimeOnStart(root, onEvent);
-    return await daemonLoop({ root, poll, signal: signal ? AbortSignal.any([signal, lost.signal]) : lost.signal, cancelSignal, onEvent, now, listActionable: () => authority.listActionable(), turn: ({ taskId, signal: runSignal, cancelSignal: runCancel, onEvent: runEvent }) => authority.runTask({ taskId, signal: runSignal, cancelSignal: runCancel, onEvent: runEvent }) });
-  } finally { releaseLock(); }
-}
-
-export async function runLocalDaemon({ root: rootInput, agent, workers = {}, workerImages = {}, limits, pollMs = DEFAULT_DAEMON_POLL_MS, signal, cancelSignal, onEvent = () => {}, now = Date.now } = {}) {
-  requireLocalAuthority();
-  const root = validateRoot(rootInput);
-  if (!isLoopProvider(agent)) throw new Error(`local lead agent must be ${LOOP_PROVIDER_LIST}`);
-  if (!workers || typeof workers !== "object" || Array.isArray(workers) || !Object.keys(workers).length) throw new Error("Loop requires a configured lead and worker providers");
-  for (const [id, provider] of Object.entries(workers)) if (!ID.test(id) || !isLoopProvider(provider)) throw new Error(`invalid local worker: ${id}`);
-  const poll = validateDaemonPollMs(pollMs);
-  // Fail fast on a bad config.loop.limits instead of failing every task turn.
-  if (limits !== undefined) validateLimits(limits);
-  const lost = new AbortController();
-  const releaseLock = acquireDaemonLock(root, { onWarning: onEvent, onLost: (reason) => { onEvent({ type: LOOP_EVENT.DAEMON_LEASE_LOST, message: `Daemon lease lost; stopping after the current turn: ${reason}` }); lost.abort(); } });
-  try {
-    migrateTaskRuntimeOnStart(root, onEvent);
-    return await daemonLoop({ root, agent, workers, workerImages, limits, poll, signal: signal ? AbortSignal.any([signal, lost.signal]) : lost.signal, cancelSignal, onEvent, now, turn: runTaskTurn });
+    return await daemonLoop({ poll, signal: signal ? AbortSignal.any([signal, lost.signal]) : lost.signal, cancelSignal, onEvent, now, listActionable: () => authority.listActionable(), turn: ({ taskId, signal: runSignal, cancelSignal: runCancel, onEvent: runEvent }) => authority.runTask({ taskId, signal: runSignal, cancelSignal: runCancel, onEvent: runEvent }) });
   } finally { releaseLock(); }
 }
 
 /** Run results that leave the task actionable without progress; retried with backoff like errors. */
 const RETRY_STATUSES = new Set([LOOP_RUN_STATE.BLOCKED, LOOP_RESULT_STATUS.RECONCILE]);
 
-/** Poll/run loop. Exported for tests (inject `turn`, `now`, and optionally `listActionable`). */
-export async function daemonLoop({ root, agent, workers, workerImages, limits, poll, signal, cancelSignal, onEvent, now = Date.now, turn = runTaskTurn, isOwned, listActionable }) {
+/** Poll/run loop over an authority's `listActionable` and `turn`. Exported for tests (inject `now`). */
+export async function daemonLoop({ poll, signal, cancelSignal, onEvent, now = Date.now, turn, listActionable }) {
   const backoff = new Map();
   let lastPollKey = null; // null forces the next successful poll to be emitted
   for (;;) {
     if (signal?.aborted) return { status: LOOP_RUN_STATE.STOPPED };
     let actionable;
-    try { actionable = listActionable ? await listActionable() : actionableTasks(loadState(root), root, isOwned ? { isOwned } : {}); }
+    try { actionable = await listActionable(); }
     catch (error) {
       lastPollKey = null;
       // An unreachable authority (e.g. the fleet service) must not stop the daemon.
@@ -186,7 +116,7 @@ export async function daemonLoop({ root, agent, workers, workerImages, limits, p
       // Stamp every event of this run with its task id so the UI can filter.
       const taskEvent = (event) => onEvent(event && typeof event === "object" && !event.taskId ? { ...event, taskId: task.id } : event);
       try {
-        const result = await turn({ root, taskId: task.id, agent, workers, workerImages, limits, pollMs: poll, signal, cancelSignal, onEvent: taskEvent });
+        const result = await turn({ taskId: task.id, signal, cancelSignal, onEvent: taskEvent });
         if (result?.status === LOOP_RUN_STATE.GATE && !result.gateEmitted) onEvent({ type: LOOP_EVENT.GATE, taskId: task.id, gate: result.gate, gateView: result.gateView });
         onEvent({ type: LOOP_EVENT.DAEMON_TURN, taskId: task.id, status: result?.status ?? "unknown", ...(result?.gate ? { gate: result.gate } : {}), ...(result?.reason ? { reason: result.reason } : {}) });
         if (RETRY_STATUSES.has(result?.status)) {
