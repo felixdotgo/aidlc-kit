@@ -5,6 +5,7 @@ import { providerPreflight } from "../src/providers.mjs";
 import { RevisionConflict } from "../src/repository.mjs";
 import { SERVICE_ERROR_CODE, WORK_ITEM_PROVIDER } from "../src/constants/index.mjs";
 import { startService } from "./service-process.mjs";
+import { readFileSync } from "node:fs";
 
 const failingRepository = {
   get: async () => {
@@ -49,6 +50,14 @@ test("a successful tool call logs nothing", async () => {
   const server = buildServer(repository, {}, null, null, { log: (entry) => lines.push(entry) });
   await call(server, "state_get", { workspace: "w" });
   assert.deepEqual(lines, []);
+});
+
+test("buildServer falls back to the package version when the configured version is null or absent", () => {
+  const packageVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version ?? "0.0.0-dev";
+  for (const options of [{ version: null, log: () => {} }, { log: () => {} }]) {
+    const server = buildServer({}, {}, null, null, options);
+    assert.equal(server.server._serverInfo.version, packageVersion);
+  }
 });
 
 test("buildServer reports the injected version and passes provider credentials to preflights", async () => {

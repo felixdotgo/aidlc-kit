@@ -132,8 +132,9 @@ const FLEET_TASK_SCOPED_COMMANDS = [STATE_COMMAND.UPSERT_TASK, STATE_COMMAND.REM
  * `options` is { providers, version, requestId, log }: provider credentials, reported version, request id for logs, log-line sink.
  */
 export const buildServer = (repository, coordination, fleet, identity = null, options = {}) => {
-  const { providers = {}, version = readServiceVersion(), requestId, log = writeStderrLine } = options;
-  const server = new McpServer({ name: SERVICE_NAME, version });
+  const { providers = {}, version, requestId, log = writeStderrLine } = options;
+  // The config reports an unset version as null, so fall back for null as well as undefined.
+  const server = new McpServer({ name: SERVICE_NAME, version: version ?? readServiceVersion() });
   const requireRole = (...allowed) => {
     if (identity && !allowed.includes(identity.role)) throw new Error("credential role is not authorized for this operation");
   };
