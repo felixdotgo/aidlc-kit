@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { adapters, findAdapter, resolvedAdapters } from "./adapters.js";
-import { CORE_OWNER, FILE_STRATEGY, INSTALL_FLOW, MANAGED_BY, MANIFEST_READ_STATUS, MANIFEST_SOURCE, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
+import { CORE_OWNER, DIAGNOSTIC_LEVEL, FILE_STRATEGY, INSTALL_FLOW, MANAGED_BY, MANIFEST_READ_STATUS, MANIFEST_SOURCE, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { AgentId, FileSpec, InitOptions, ManifestInventoryItem, PlannedWrite, WorkflowManifest } from "./model.js";
 import { loadProjectConfig } from "./profiles.js";
 import { loadState } from "./state.js";
@@ -200,12 +200,19 @@ export const doctor = (root: string, strict = false): string => {
   if (!manifest) return strict ? "ERROR: legacy manifest requires an explicit user-run npm/npx upgrade." : "WARN: legacy manifest detected; no registry check was performed.";
   try { loadProjectConfig(root); loadState(root); } catch (error) { return `ERROR: local config/state is invalid: ${error instanceof Error ? error.message : String(error)}`; }
   const modified = modifiedManagedPaths(root, manifest);
-  if (modified.length) return `${strict ? "ERROR" : "WARN"}: managed integrity differs: ${modified.join(", ")}`;
+  if (modified.length) return `${strict ? DIAGNOSTIC_LEVEL.ERROR : DIAGNOSTIC_LEVEL.WARN}: managed integrity differs: ${modified.join(", ")}`;
   return `OK: local workflow ${manifest.packageVersion} is valid; remote updates are disabled.`;
 };
 
+/** Severity of a doctor report as shown to the dashboard. */
+const DOCTOR_LEVEL = Object.freeze({ OK: "ok", WARN: "warn", ERROR: "error" } as const);
+
 export const doctorData = (root: string, strict = false): { level: "ok" | "warn" | "error"; message: string; strict: boolean } => {
   const message = doctor(root, strict);
-  const level = message.startsWith("ERROR:") ? "error" : message.startsWith("WARN:") ? "warn" : "ok";
+  const level = message.startsWith(`${DIAGNOSTIC_LEVEL.ERROR}:`)
+    ? DOCTOR_LEVEL.ERROR
+    : message.startsWith(`${DIAGNOSTIC_LEVEL.WARN}:`)
+      ? DOCTOR_LEVEL.WARN
+      : DOCTOR_LEVEL.OK;
   return { level, message, strict };
 };

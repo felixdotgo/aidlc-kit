@@ -66,7 +66,7 @@ export const validWorkerImageTag = (tag) => typeof tag === "string" && IMAGE_TAG
 /** Resolve the shipped Dockerfile for a provider inside an installed project. */
 export const workerDockerfilePath = (root, provider) => join(root, ".agents", "aidlc", "docker", `Dockerfile.${provider}`);
 
-const dockerEnv = (env = process.env) => ({ PATH: env.PATH ?? "/usr/bin:/bin" });
+const dockerEnv = (env = process.env) => ({ PATH: env[ENV.PATH] ?? "/usr/bin:/bin" });
 
 /** True when a local image with that tag already exists in the Docker daemon. */
 export function dockerImageExists(image, env = process.env, exec = execFileSync) {

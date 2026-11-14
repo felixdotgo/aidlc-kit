@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { workerDockerInvocation } from "./loop-worker-docker.mjs";
-import { COMMAND_TIMEOUT_MS } from "./constants/index.mjs";
+import { COMMAND_TIMEOUT_MS, ENV } from "./constants/index.mjs";
 
 /** Name prefix of local worker containers. */
 export const CONTAINER_PREFIX = "aidlc-worker-";
@@ -29,7 +29,7 @@ export function cleanupUncertain(message) {
 
 /** A minimal docker CLI with a scrubbed environment: `run(...args)` discards output, `output(...args)` returns stdout. */
 export function createDockerCli() {
-  const env = { PATH: process.env.PATH ?? DEFAULT_PATH };
+  const env = { PATH: process.env[ENV.PATH] ?? DEFAULT_PATH };
   return {
     run: (...args) => execFileSync("docker", args, { env, stdio: "ignore", timeout: COMMAND_TIMEOUT_MS }),
     output: (...args) => execFileSync("docker", args, { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: COMMAND_TIMEOUT_MS }),

@@ -148,6 +148,6 @@ export function fleetConfigFromEnv(env, argv) {
   const allowCodeOnlyRetry = codeOnlyRetryFromEnv(env);
   const specific = role === FLEET_PROCESS_ROLE.WORKER ? workerSettings(env) : leadSettings(env);
   const workerId = specific.workerId ?? env[ENV.AIDLC_FLEET_WORKER_ID];
-  const hostPath = env.PATH;
+  const hostPath = env[ENV.PATH];
   return Object.freeze({ role, targetId, once, root, url, token, workspace, remote, limits, pollMs, allowCodeOnlyRetry, hostPath, ...specific, workerId });
 }

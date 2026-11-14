@@ -1,5 +1,6 @@
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { ARTIFACTS } from "./constants/index.mjs";
 import { sha256 } from "./util.mjs";
 
 const digest = (path) => {
@@ -18,7 +19,7 @@ function directory(root, id) {
 }
 /** Read the expected digest for a phase packet while holding the same lock. */
 export function leadArtifactDigest({ root, taskId, task, name }) {
-  if (!["intent", "design", "workplan"].includes(name) || task.artifacts?.[name] !== `.agents/data/tasks/${taskId}/${name}.md`) throw new Error("Invalid canonical artifact path");
+  if (!ARTIFACTS.includes(name) || task.artifacts?.[name] !== `.agents/data/tasks/${taskId}/${name}.md`) throw new Error("Invalid canonical artifact path");
   return digest(join(directory(root, taskId), `${name}.md`));
 }
 /** Must be called while holding the canonical state lock and supervisor fence. */
@@ -28,7 +29,7 @@ export async function recoverLeadArtifact({ root, taskId, task, assertOwned }) {
   const journal = join(dir, ".lead-artifact-journal.json");
   try { safeFile(journal); } catch (error) { if (error.code === "ENOENT") return; throw error; }
   let entry; try { entry = JSON.parse(readFileSync(journal, "utf8")); } catch { throw new Error("Invalid lead artifact journal"); }
-  if (!entry || entry.version !== 1 || !["intent", "design", "workplan"].includes(entry.name) || !hexOrNull(entry.before) || typeof entry.after !== "string" || !/^[a-f0-9]{64}$/.test(entry.after) || typeof entry.temp !== "string" || !/^\.lead-artifact-[0-9a-f-]{36}\.tmp$/.test(entry.temp) || task.artifacts?.[entry.name] !== `.agents/data/tasks/${taskId}/${entry.name}.md`) throw new Error("Invalid lead artifact journal");
+  if (!entry || entry.version !== 1 || !ARTIFACTS.includes(entry.name) || !hexOrNull(entry.before) || typeof entry.after !== "string" || !/^[a-f0-9]{64}$/.test(entry.after) || typeof entry.temp !== "string" || !/^\.lead-artifact-[0-9a-f-]{36}\.tmp$/.test(entry.temp) || task.artifacts?.[entry.name] !== `.agents/data/tasks/${taskId}/${entry.name}.md`) throw new Error("Invalid lead artifact journal");
   const target = join(dir, `${entry.name}.md`), temp = join(dir, entry.temp), current = digest(target);
   if (current !== entry.before && current !== entry.after) throw new Error("Lead artifact journal conflicts with current file; reconcile manually");
   await assertOwned();

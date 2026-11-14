@@ -63,7 +63,7 @@ export function registerAgentAdapter(name, adapter) {
 export async function preflightAgentAdapter(name, { env = process.env, root } = {}) {
   const adapter = adapters.get(name);
   if (!adapter) throw new Error(`Unknown agent adapter: ${name}`);
-  const paths = (env.PATH ?? process.env.PATH ?? "").split(delimiter);
+  const paths = (env[ENV.PATH] ?? process.env[ENV.PATH] ?? "").split(delimiter);
   if (!paths.some((entry) => { try { accessSync(join(entry || ".", adapter.command), constants.X_OK); return true; } catch { return false; } /* intentional: missing/unreadable executable is treated as unavailable */ })) throw new Error(`Worker provider CLI is unavailable: ${name}`);
   if (adapter.preflight) await adapter.preflight({ env, root });
 }

@@ -7,7 +7,7 @@ import { writeAtomic } from "./fs-safe.mjs";
 import { acquireHolder, describeHolder } from "./loop-holder.mjs";
 import { resolveTaskRuntimeRead, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
-import { CLAIM_EFFECTIVE_STATE, CLAIM_LEASE_MS, CLAIM_STATUS, CLAIM_STATUSES, COMMAND_TIMEOUT_MS, ID_PATTERN, ITEM_STATUS, PHASE, TASK_STATUS } from "./constants/index.mjs";
+import { CLAIM_EFFECTIVE_STATE, CLAIM_LEASE_MS, CLAIM_STATUS, CLAIM_STATUSES, COMMAND_TIMEOUT_MS, HOLDER_KIND, ID_PATTERN, ITEM_STATUS, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
 const ASSIGNMENT_FILE_MODE = 0o600;
 const states = new Set(CLAIM_STATUSES);
@@ -58,7 +58,7 @@ function locked(root, taskId, action) {
   migrateTaskRuntime(root, taskId, { names: ["assignments.json"] });
   const path = assignmentPath(root, taskId, ".lock");
   const handle = acquireHolder({
-    path, kind: "lock", scope: `assignments:${taskId}`, purpose: "assignment read-modify-write", waitMs: 5000,
+    path, kind: HOLDER_KIND.LOCK, scope: `assignments:${taskId}`, purpose: "assignment read-modify-write", waitMs: 5000,
     busyMessage: (entry) => `Timed out waiting for assignment lock: ${taskId}: ${describeHolder(entry)}`,
   });
   try { return action(); }

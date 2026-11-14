@@ -19,6 +19,9 @@ import { basename, dirname } from "node:path";
 import { writeAtomic } from "./fs-safe.mjs";
 import { HOLDER_ERROR_CODE, HOLDER_KIND, LEASE_STATE, LOOP_EVENT } from "./constants/index.mjs";
 
+/** Why a held lease or lock stopped being ours; the other loss reasons are free text built where the loss is detected. */
+const HOLDER_LOSS_REASON = Object.freeze({ RELEASED: "released" });
+
 /** Mode of holder files and their temp files. */
 const HOLDER_FILE_MODE = 0o600;
 export const LEASE_TTL_MS = 60000;
@@ -294,7 +297,7 @@ export function acquireHolder({
     const first = lost === null;
     lost ??= reason;
     if (timer) { clearInterval(timer); timer = null; }
-    if (first && reason !== "released") { try { onLost(reason); } catch (error) { onWarning({ type: LOOP_EVENT.HOLDER_LOST_CALLBACK_FAILED, path, error: error.message }); } }
+    if (first && reason !== HOLDER_LOSS_REASON.RELEASED) { try { onLost(reason); } catch (error) { onWarning({ type: LOOP_EVENT.HOLDER_LOST_CALLBACK_FAILED, path, error: error.message }); } }
   };
   const renew = (patch) => withHolderGuard(path, () => {
     const onDisk = readOwnToken(path);
@@ -336,12 +339,12 @@ export function acquireHolder({
     },
     release() {
       if (timer) { clearInterval(timer); timer = null; }
-      if (lost === "released") return;
+      if (lost === HOLDER_LOSS_REASON.RELEASED) return;
       try {
         withHolderGuard(path, () => {
           if (readOwnToken(path)?.token === token) ignoreMissing(() => unlinkSync(path));
         });
-      } finally { lost = "released"; }
+      } finally { lost = HOLDER_LOSS_REASON.RELEASED; }
     },
   };
   if (heartbeatMs > 0) {

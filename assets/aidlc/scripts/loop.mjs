@@ -5,7 +5,7 @@ import { LOOP_PROVIDERS, runAgentTurn } from "./lib/loop-drivers.mjs";
 import { streamLog } from "./lib/loop-stream.mjs";
 import { EXIT_CODE, FAIL_FORMAT, fail } from "./lib/cli.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
-import { LOOP_ACTION, LOOP_RUN_STATE } from "./lib/constants/index.mjs";
+import { LOOP_ACTION, LOOP_EVENT, LOOP_RUN_STATE } from "./lib/constants/index.mjs";
 
 function parse(argv) {
   const [command, taskId, ...tail] = argv;
@@ -30,7 +30,7 @@ function parse(argv) {
 try {
   requireLocalAuthority();
   const options = parse(process.argv.slice(2));
-  const result = options.command === LOOP_ACTION.STATUS ? loopStatus(options.root, options.taskId) : await runLoop({ root: options.root, taskId: options.taskId, agent: options.agent, mode: options.command, limits: options.limits, driver: runAgentTurn, preflight: true, onEvent: (event) => { streamLog(event); if (event?.type === "diagnostic") console.error(event.message); if (event?.type === "resume" || event?.type === "context_changed") console.error(JSON.stringify(event)); } });
+  const result = options.command === LOOP_ACTION.STATUS ? loopStatus(options.root, options.taskId) : await runLoop({ root: options.root, taskId: options.taskId, agent: options.agent, mode: options.command, limits: options.limits, driver: runAgentTurn, preflight: true, onEvent: (event) => { streamLog(event); if (event?.type === LOOP_EVENT.DIAGNOSTIC) console.error(event.message); if (event?.type === LOOP_EVENT.RESUME || event?.type === LOOP_EVENT.CONTEXT_CHANGED) console.error(JSON.stringify(event)); } });
   console.log(JSON.stringify({ ok: true, result }, null, 2));
   if (result.status && ![LOOP_RUN_STATE.COMPLETE, LOOP_RUN_STATE.GATE].includes(result.status)) process.exitCode = EXIT_CODE.CONTINUATION_REQUIRED;
 } catch (error) {

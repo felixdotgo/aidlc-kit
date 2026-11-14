@@ -14,6 +14,9 @@ import { leadArtifactDigest } from "./lib/loop-lead-artifacts.mjs";
 import { readLocalGateCheckpoint, writeLocalGateReceipt } from "./lib/loop-local-gate-receipt.mjs";
 import { ARTIFACTS, COMMAND_TIMEOUT_MS, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, ID_PATTERN, OUTPUT_FORMAT, TASK_STATUS } from "./lib/constants/index.mjs";
 
+/** The word typed at the terminal prompt to approve the exact review shown; anything else is feedback. */
+const APPROVAL_ANSWER = "approve";
+
 const LOOP_GATE_PREFIX = "loop-gate: ";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -54,7 +57,7 @@ async function main() {
     if (digest({ ...fresh, view: undefined }) !== digest({ ...review, view: undefined })) throw new Error("Review changed while waiting for approval; inspect the new review");
     const task = state.tasks[taskId];
     const reviewHash = digest({ ...review, view: undefined });
-    if (trimmed === "approve") {
+    if (trimmed === APPROVAL_ANSWER) {
       const checkpoint = readLocalGateCheckpoint(root, task);
       const outcome = approveAndAdvance(root, state, taskId, review.gate, `Trusted host terminal: approve (${reviewHash})`);
       saveState(root, state);
