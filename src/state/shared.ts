@@ -7,7 +7,7 @@
 import * as canonicalModule from "../../assets/aidlc/scripts/lib/store.mjs";
 // allowJs infers types from the JS source; this facade owns the typing, so treat the module as untyped.
 const canonical: any = canonicalModule;
-import type { NEXT_ACTION, OUTPUT_FORMAT, PHASE, SUMMARY_SOURCE, TASK_STATUS } from "../model.js";
+import type { NEXT_ACTION, PHASE, SUMMARY_SOURCE, TASK_STATUS } from "../model.js";
 import type { AgenticMemoryEntry, AgenticMemoryRegistry, ArchivedTaskSummary, Diagnostic, Evidence, Gate, HandoffKind, LessonIndex, LessonIndexEntry, LessonRecord, Phase, TaskState, WorkflowState } from "../model.js";
 
 type ValueOf<T> = T[keyof T];
@@ -15,8 +15,6 @@ type ValueOf<T> = T[keyof T];
 export interface StateLockOptions { timeoutMs?: number; retryMs?: number; staleMs?: number; }
 export interface TaskSummary { id: string; title: string; phase: Phase; gate: Gate; status: TaskState["status"]; risk: TaskState["risk"]; areas: string[]; updatedAt: string; source: (typeof SUMMARY_SOURCE)[keyof typeof SUMMARY_SOURCE] }
 export interface RepairBounds { verifyFailures: Record<string, number>; reviewFailures: number; exhaustedAreas: string[]; verifyExhausted: boolean; reviewExhausted: boolean; }
-/** Logical follow-up commands `nextAction` describes as data (see `lib/core/commands.mjs`). */
-export const LIFECYCLE_COMMAND: Readonly<Record<"PHASE_CONTEXT" | "GATE_APPROVE" | "TASK_STATUS" | "TASK_REOPEN" | "TASK_CREATE" | "TASK_SUPERSEDE" | "TASK_CLOSE" | "TASK_HANDOFF", string>> = canonical.LIFECYCLE_COMMAND;
 export type LifecycleCommandOp = string;
 export interface CommandDescriptor { op: LifecycleCommandOp; taskId: string; args: Record<string, string> }
 export type NextActionActions = Array<{ id: "reopen_g1" | "create_successor" | "supersede" | "close" | "record_handoff" | "resume"; command: string; action?: CommandDescriptor }>;
@@ -34,7 +32,6 @@ export interface NextAction {
   reason: string;
 }
 type Item = TaskState["tasks"][number];
-export type GateViewFormat = ValueOf<typeof OUTPUT_FORMAT>;
 export interface GateView {
   schemaVersion: number;
   gate: Gate;
@@ -127,28 +124,4 @@ export const renderViews = (root: string, state?: WorkflowState, selected?: Task
 /* Gate checks and views */
 export const checkGate = (root: string, state: WorkflowState, taskId: string, gate: Gate): Diagnostic[] => canonical.checkGate(root, state, taskId, gate);
 export const approveAndAdvance = (root: string, state: WorkflowState, taskId: string, gate: Gate, source: string, recordedAt?: string): { task: TaskState; nextAction: NextAction; idempotent: boolean } => canonical.approveAndAdvance(root, state, taskId, gate, source, recordedAt);
-export const formatDiagnostics = (diagnostics: Diagnostic[]): string => canonical.formatDiagnostics(diagnostics);
 export const gateView = (task: TaskState, diagnostics: Diagnostic[]): GateView => canonical.gateView(task, diagnostics);
-export const formatGateView = (task: TaskState, diagnostics: Diagnostic[], format?: GateViewFormat): string => canonical.formatGateView(task, diagnostics, format);
-/* Task mutations */
-export interface CreateTaskInput {
-  id: string; title: string; type?: string; language?: string; risk?: string; areas?: string[]; featureId?: string;
-  featureExists?: boolean; baseCommit?: string; switchFrom?: string[];
-}
-export interface SetTaskStatusInput { status: string; mode?: string; reason?: string; source?: string; root?: string }
-export interface SetItemInput { status: string; label?: string; dependsOn?: string[]; ownedPaths?: string[] }
-export interface CompleteItemInput { integrationCommit?: string; commitSha?: string; assignmentId?: string }
-export interface SetDecisionInput { status: string; label?: string; resolution?: string }
-export interface AddEvidenceInput { kind: string; result: string; gate?: string; area?: string; source: string; detail?: string }
-export interface FeatureManifest { schemaVersion?: number; id: string; integrationBranch?: string; tasks: Array<{ id: string; dependsOn: string[] }> }
-export const splitCsv = (value: string | undefined): string[] | undefined => canonical.splitCsv(value);
-export const acknowledgeSwitch = (state: WorkflowState, tokens?: string[]): string[] => canonical.acknowledgeSwitch(state, tokens);
-export const createTask = (state: WorkflowState, input: CreateTaskInput, recordedAt?: string): { task: TaskState; acknowledged: TaskState[] } => canonical.createTask(state, input, recordedAt);
-export const setTaskStatus = (state: WorkflowState, id: string, input: SetTaskStatusInput, recordedAt?: string): TaskState => canonical.setTaskStatus(state, id, input, recordedAt);
-export const setItem = (task: TaskState | undefined, itemId: string | undefined, input: SetItemInput, recordedAt?: string): TaskState => canonical.setItem(task, itemId, input, recordedAt);
-export const completeItem = (task: TaskState, itemId: string, input: CompleteItemInput, recordedAt?: string): { task: TaskState; alreadyDone: boolean } => canonical.completeItem(task, itemId, input, recordedAt);
-export const setDecision = (task: TaskState | undefined, decisionId: string | undefined, input: SetDecisionInput, recordedAt?: string): TaskState => canonical.setDecision(task, decisionId, input, recordedAt);
-export const addEvidence = (task: TaskState | undefined, input: AddEvidenceInput, recordedAt?: string): TaskState => canonical.addEvidence(task, input, recordedAt);
-export const upsertFeatureMember = (feature: FeatureManifest, taskId: string, dependsOn: string[]): FeatureManifest => canonical.upsertFeatureMember(feature, taskId, dependsOn);
-export const linkFeatureTask = (feature: FeatureManifest | undefined, task: TaskState | undefined, listFeatures: () => FeatureManifest[], input: { featureId: string; taskId: string; dependsOn?: string[] }, recordedAt?: string): TaskState => canonical.linkFeatureTask(feature, task, listFeatures, input, recordedAt);
-export const assertFeaturePrerequisites = (state: WorkflowState, task: TaskState | undefined, feature: FeatureManifest | undefined): void => canonical.assertFeaturePrerequisites(state, task, feature);

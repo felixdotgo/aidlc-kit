@@ -34,7 +34,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node scripts/build-assets.mjs && tsc -p tsconfig.json",
+    "build": "node scripts/build-assets.mjs && tsc -p tsconfig.json && node scripts/finalize-dist.mjs",
     "sync-core": "node scripts/sync-core.mjs",
     "test": "npm run build && node --test dist/test/unit/*.test.js",
     "test:fast": "node --test dist/test/unit/*.test.js",

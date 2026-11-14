@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { TaskState, WorkflowState } from "../../src/model.js";
-import {
+import { validateState } from "../../src/state.js";
+// @ts-ignore -- dependency-free canonical implementation, typed here as untyped.
+import * as canonicalModule from "../../assets/aidlc/scripts/lib/store.mjs";
+
+const {
   acknowledgeSwitch, addEvidence, assertFeaturePrerequisites, completeItem, createTask, linkFeatureTask, setDecision, setItem, setTaskStatus, splitCsv,
-  upsertFeatureMember, validateState
-} from "../../src/state.js";
+  upsertFeatureMember
+}: any = canonicalModule;
 
 const AT = "2026-01-01T00:00:00.000Z";
 const LATER = "2026-01-02T00:00:00.000Z";
@@ -74,7 +78,7 @@ test("createTask records the switch diagnostic on every acknowledged task", () =
   const state = emptyState();
   created(state, "Alpha");
   const { task, acknowledged } = createTask(state, { id: "next", title: "T", switchFrom: ["alpha"] }, LATER);
-  assert.deepEqual(acknowledged.map((entry) => entry.id), ["Alpha"]);
+  assert.deepEqual(acknowledged.map((entry: TaskState) => entry.id), ["Alpha"]);
   const prior = state.tasks.Alpha!;
   assert.equal(prior.updatedAt, LATER);
   assert.deepEqual(prior.evidence.at(-1), {

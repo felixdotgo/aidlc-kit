@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkGate, formatGateView } from "../../src/state.js";
+import { checkGate } from "../../src/state.js";
+// @ts-ignore -- dependency-free canonical implementation, typed here as untyped.
+import { formatGateView } from "../../assets/aidlc/scripts/lib/store.mjs";
 import type { LessonRecord, TaskState, WorkflowState } from "../../src/model.js";
 import { lessonStateDigest, listTaskSummaries, loadTask, rebuildLessonIndex, renderViews, renderWorkplan, saveState, searchLessons } from "../../src/state.js";
 
