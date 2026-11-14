@@ -5,29 +5,32 @@
 import { randomUUID } from "node:crypto";
 import { readyTaskItems, formatGateView, pathsOverlap } from "./store.mjs";
 import { digestJson, sleep } from "./util.mjs";
+import { assertLimitSet, boundedInteger, runWithHeartbeat, workerInstructionFooter } from "./loop-shared.mjs";
 import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { explainFleetConflict, LEASES_COMMAND } from "./loop-holder.mjs";
-import { COMPLETION_MARKER, FLEET_LIMIT_BOUNDS, FLEET_LIMIT_DEFAULTS, GATE, ID_PATTERN, ITEM_STATUS, JOB_STATUS, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE } from "./constants/index.mjs";
+import { FLEET_LIMIT_BOUNDS, FLEET_LIMIT_DEFAULTS, GATE, ID_PATTERN, ITEM_STATUS, JOB_STATUS, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE } from "./constants/index.mjs";
 
 /** Extra milliseconds a stale worker turn gets to quiesce beyond its turn timeout and heartbeat. */
 const QUIESCE_MARGIN_MS = 1000;
+/** Instruction footer appended to every fleet worker prompt (the packet itself carries no commit instruction). */
+const WORKER_FOOTER = workerInstructionFooter({
+  scope: "Worker scope: modify only assigned paths.",
+  lifecycle: "Do not mutate AI-DLC lifecycle state or approve any gate.",
+  commitLeadIn: "When the scoped implementation is ready for commit, end the final answer with",
+});
 /** Job states that still occupy a worker slot or owned paths. */
 const ACTIVE_JOB_STATES = Object.freeze([JOB_STATUS.READY, JOB_STATUS.LEASED, JOB_STATUS.REPORTED, JOB_STATUS.UNCERTAIN]);
 
 export const FLEET_LIMITS = Object.freeze({ ...LOOP_LIMIT_DEFAULTS, ...FLEET_LIMIT_DEFAULTS });
-const integer = (value, name, max) => { if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new Error(`${name} must be an integer from 1 to ${max}`); return value; };
+const integer = boundedInteger;
 const required = (object, method) => { if (typeof object?.[method] !== "function") throw new Error(`Fleet adapter requires ${method}()`); return object[method].bind(object); };
 const assertId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`); return value; };
 const actionKind = (action) => { if (![NEXT_ACTION.RUN_PHASE, NEXT_ACTION.AWAIT_USER, NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(action?.classification)) throw new Error(`Invalid canonical nextAction: ${action?.classification}`); return action.classification; };
 
 export function validateFleetLimits(input = {}) {
   const value = { ...FLEET_LIMITS, ...input };
-  integer(value.maxTurns, "maxTurns", LOOP_LIMIT_BOUNDS.maxTurns);
-  integer(value.turnTimeoutMs, "turnTimeoutMs", LOOP_LIMIT_BOUNDS.turnTimeoutMs);
-  integer(value.maxStallTurns, "maxStallTurns", LOOP_LIMIT_BOUNDS.maxStallTurns);
-  integer(value.maxWorkers, "maxWorkers", FLEET_LIMIT_BOUNDS.maxWorkers);
-  integer(value.leaseMs, "leaseMs", FLEET_LIMIT_BOUNDS.leaseMs);
-  integer(value.heartbeatMs, "heartbeatMs", FLEET_LIMIT_BOUNDS.heartbeatMs);
+  assertLimitSet(value, LOOP_LIMIT_DEFAULTS, LOOP_LIMIT_BOUNDS);
+  assertLimitSet(value, FLEET_LIMIT_DEFAULTS, FLEET_LIMIT_BOUNDS);
   if (value.heartbeatMs * 2 >= value.leaseMs) throw new Error("heartbeatMs must be less than half the leaseMs");
   return value;
 }
@@ -98,20 +101,9 @@ export async function reconcileFleetJobs({ repository, taskId, leadEpoch, snapsh
   return { jobs, pending };
 }
 
-async function withHeartbeat(renew, intervalMs, work) {
-  const abort = new AbortController();
-  let failure;
-  let pending = Promise.resolve();
-  const timer = setInterval(() => {
-    pending = pending.then(() => renew()).catch((error) => { failure = error; abort.abort(error); });
-  }, intervalMs);
-  timer.unref?.();
-  try {
-    const result = await work(abort.signal);
-    await pending;
-    if (failure) throw new Error(`Fleet lease renewal failed: ${explainFleetConflict(failure.message)}`);
-    return result;
-  } finally { clearInterval(timer); await pending; }
+/** Run `work(signal)` while renewing a fleet lease; a failed renewal fails the run. */
+function withHeartbeat(renew, intervalMs, work) {
+  return runWithHeartbeat(renew, intervalMs, work, (failure) => new Error(`Fleet lease renewal failed: ${explainFleetConflict(failure.message)}`));
 }
 
 /**
@@ -303,7 +295,7 @@ export async function runFleetWorker({ repository, workerId = randomUUID(), work
       const prompt = await packet({ job, snapshot, workspace, turns });
       if (typeof prompt !== "string" || !prompt) throw new Error("Empty worker packet");
       let result;
-      try { result = await driver({ agent: job.agent, root: workspace.root, sessionId: sessionId ?? undefined, prompt: `${prompt}\n\nWorker scope: modify only assigned paths. Do not mutate AI-DLC lifecycle state or approve any gate. When the scoped implementation is ready for commit, end the final answer with a Conventional Commits message on its own line as AI-DLC-COMMIT: type(scope): subject (for example AI-DLC-COMMIT: docs(ui): add web UI improvement proposal), followed by ${COMPLETION_MARKER} on its own line.`, timeoutMs: limits.turnTimeoutMs, signal: anySignal(signal, cancelSignal), onSessionId: async (id) => {
+      try { result = await driver({ agent: job.agent, root: workspace.root, sessionId: sessionId ?? undefined, prompt: `${prompt}\n\n${WORKER_FOOTER}`, timeoutMs: limits.turnTimeoutMs, signal: anySignal(signal, cancelSignal), onSessionId: async (id) => {
         if (typeof id !== "string" || !id) throw new Error("Invalid worker session ID");
         if (sessionId && sessionId !== id) throw new Error("Worker session changed during the same assignment");
         sessionId = id;

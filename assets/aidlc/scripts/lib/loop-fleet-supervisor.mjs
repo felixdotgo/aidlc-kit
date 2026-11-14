@@ -3,6 +3,7 @@ import { digestJson as taskDigest } from "./util.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { explainFleetConflict } from "./loop-holder.mjs";
 import { runFleetCoordinator, validateFleetLimits } from "./loop-fleet.mjs";
+import { startHeartbeat } from "./loop-shared.mjs";
 import { GATE, GATE_CHECKPOINT_STATUS, ID_PATTERN, LOOP_EVENT, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
 const targets = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP };
@@ -24,11 +25,8 @@ export async function runFleetSupervisor({ repository, taskId, limits: inputLimi
   if (!repository || typeof taskId !== "string" || !ID_PATTERN.test(taskId) || !Number.isSafeInteger(pollMs) || pollMs < 1 || pollMs > LOOP_POLL_MS.MAX) throw new Error("Invalid fleet supervisor configuration");
   for (const name of ["claimSupervisor", "renewSupervisor", "releaseSupervisor", "readGateCheckpoint", "readTask", "claimLead"]) if (typeof repository[name] !== "function") throw new Error(`Fleet supervisor requires ${name}`);
   await repository.claimSupervisor({ taskId, leaseMs: limits.leaseMs, idempotencyKey: randomUUID() });
-  const controller = new AbortController();
-  const combined = AbortSignal.any([signal, cancelSignal, controller.signal].filter(Boolean));
-  let failure; let pending = Promise.resolve();
-  const timer = setInterval(() => { pending = pending.then(() => repository.renewSupervisor({ taskId, leaseMs: limits.leaseMs })).catch((error) => { failure = error; controller.abort(error); }); }, limits.heartbeatMs);
-  timer.unref?.();
+  const heartbeat = startHeartbeat(() => repository.renewSupervisor({ taskId, leaseMs: limits.leaseMs }), limits.heartbeatMs);
+  const combined = AbortSignal.any([signal, cancelSignal, heartbeat.signal].filter(Boolean));
   try {
     while (!combined.aborted) {
       const snapshot = await repository.readTask({ taskId });
@@ -60,17 +58,17 @@ export async function runFleetSupervisor({ repository, taskId, limits: inputLimi
       await repository.renewSupervisor({ taskId, leaseMs: limits.leaseMs });
       if (combined.aborted) break;
       const claim = await repository.claimLead({ taskId, leaseMs: limits.leaseMs, expectedStateRevision: snapshot.revision, expectedTaskDigest: taskDigest(task), checkpoint, idempotencyKey: randomUUID() });
-      const result = await coordinator({ ...options, repository, taskId, limits, claimedLead: claim, supervisorSignal: controller.signal, stopSignal: signal, cancelSignal, onEvent });
-      if (failure) throw failure;
+      const result = await coordinator({ ...options, repository, taskId, limits, claimedLead: claim, supervisorSignal: heartbeat.signal, stopSignal: signal, cancelSignal, onEvent });
+      if (heartbeat.failure()) throw heartbeat.failure();
       if (result?.status !== LOOP_RUN_STATE.GATE) return result;
       // gate_snapshot_put stores snapshot and checkpoint in one service transaction.
       await onEvent({ type: LOOP_EVENT.GATE, taskId, gate: result.gate, snapshotId: result.snapshotId, gateView: result.gateView });
       if (untilStop) return { status: LOOP_RUN_STATE.GATE, taskId, gate: result.gate, snapshotId: result.snapshotId, gateView: result.gateView };
     }
-    if (failure) throw new Error(`Supervisor lease renewal failed: ${explainFleetConflict(failure.message)}`);
+    if (heartbeat.failure()) throw new Error(`Supervisor lease renewal failed: ${explainFleetConflict(heartbeat.failure().message)}`);
     return { status: LOOP_RUN_STATE.STOPPED, taskId };
   } finally {
-    clearInterval(timer); await pending;
+    await heartbeat.stop();
     await repository.releaseSupervisor({ taskId });
   }
 }

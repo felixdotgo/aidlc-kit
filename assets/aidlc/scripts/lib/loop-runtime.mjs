@@ -14,6 +14,7 @@ import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
 import { explainHolder } from "./loop-holder.mjs";
 import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { isLoopOperationalPath } from "./loop-git.mjs";
+import { pendingFeedback, resolveLimitSet } from "./loop-shared.mjs";
 import {
   EVIDENCE_KIND,
   EVIDENCE_RESULT,
@@ -38,14 +39,9 @@ export const DEFAULT_LIMITS = LOOP_LIMIT_DEFAULTS;
 const states = new Set(LOOP_RUN_STATES);
 const LOOP_RECORD_FILE_MODE = 0o600;
 const iso = () => new Date().toISOString();
-const bounded = (value, name, max) => { const n = Number(value); if (!Number.isSafeInteger(n) || n < 1 || n > max) throw new Error(`${name} must be an integer from 1 to ${max}`); return n; };
 
 export function validateLimits(input = {}) {
-  return {
-    maxTurns: bounded(input.maxTurns ?? DEFAULT_LIMITS.maxTurns, "maxTurns", LOOP_LIMIT_BOUNDS.maxTurns),
-    turnTimeoutMs: bounded(input.turnTimeoutMs ?? DEFAULT_LIMITS.turnTimeoutMs, "turnTimeoutMs", LOOP_LIMIT_BOUNDS.turnTimeoutMs),
-    maxStallTurns: bounded(input.maxStallTurns ?? DEFAULT_LIMITS.maxStallTurns, "maxStallTurns", LOOP_LIMIT_BOUNDS.maxStallTurns)
-  };
+  return resolveLimitSet(input, DEFAULT_LIMITS, LOOP_LIMIT_BOUNDS);
 }
 
 export function validateRoot(root) {
@@ -168,19 +164,6 @@ export const classifyAction = (action) => {
 };
 
 function approvalCount(task) { return task.evidence.filter((item) => item.kind === EVIDENCE_KIND.APPROVAL && item.result === EVIDENCE_RESULT.PASS).length; }
-function pendingFeedback(task) {
-  const evidence = Array.isArray(task?.evidence) ? task.evidence : [];
-  const pending = [];
-  for (let i = 0; i < evidence.length; i++) {
-    const entry = evidence[i];
-    if (entry?.kind !== EVIDENCE_KIND.DIAGNOSTIC || typeof entry.detail !== "string") continue;
-    const match = entry.detail.match(/^Cancelled gate wait at (G0_confirm|G1_review|G2_codereview): /);
-    if (!match) continue;
-    const approvedAfter = evidence.slice(i + 1).some((later) => later?.kind === EVIDENCE_KIND.APPROVAL && later.result === EVIDENCE_RESULT.PASS && later.gate === match[1]);
-    if (!approvedAfter) pending.push(entry.detail);
-  }
-  return pending;
-}
 function outputStop(record, action, gateView) { return { taskId: record.taskId, runId: record.runId, status: record.status, iteration: record.iteration, sessionId: record.sessionId, stopReason: record.stopReason, nextAction: action, ...(gateView ? { gateView } : {}) }; }
 
 /**

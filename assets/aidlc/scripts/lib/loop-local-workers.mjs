@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -8,13 +8,19 @@ import { workerDockerInvocation } from "./loop-worker-docker.mjs";
 import { isLoopProvider, runAgentTurn, summarize } from "./loop-drivers.mjs";
 import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { pathOverlaps } from "./store.mjs";
-import { digestJson, sha256 } from "./util.mjs";
+import { applySnapshotChanges, commitWorkerPaths, hasCompletionMarker, snapshotFingerprint, startHeartbeat, workerInstructionFooter } from "./loop-shared.mjs";
 import { claimLocalAssignment, heartbeatLocalAssignment, recordLocalIntegration, reportLocalAssignment, releaseLocalAssignment } from "./assignment-store.mjs";
 import { openWorkerLog } from "./loop-worker-log.mjs";
-import { CLAIM_LEASE_MS, COMMAND_TIMEOUT_MS, COMPLETION_MARKER, ENV, ID_PATTERN, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_MODE, PHASE, PROVIDER } from "./constants/index.mjs";
+import { CLAIM_LEASE_MS, COMMAND_TIMEOUT_MS, ENV, ID_PATTERN, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_MODE, PHASE, PROVIDER } from "./constants/index.mjs";
 
 const HEARTBEAT_MIN_INTERVAL_MS = 500;
 const MAX_OWNED_PATHS = 64;
+/** Footer wording of the local worker prompt; the fleet path uses its own scope wording with the same shared commit instruction. */
+const workerFooter = (ownedPaths) => workerInstructionFooter({
+  scope: `Only modify assigned paths: ${ownedPaths.join(", ")}.`,
+  lifecycle: "Do not modify AI-DLC lifecycle state or approve gates.",
+  commitLeadIn: "End with",
+});
 const SESSION_HOME_MODE = 0o700;
 
 const git = (root, ...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: COMMAND_TIMEOUT_MS });
@@ -186,7 +192,10 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
     // same way a lost lease does; the batch then fails and is not integrated.
     const onCancel = () => { renewalError ??= new Error("Worker batch cancelled by daemon shutdown"); controller.abort(); };
     if (signal?.aborted) onCancel(); else signal?.addEventListener("abort", onCancel, { once: true });
-    const timer = setInterval(() => { Promise.resolve().then(() => heartbeat(root, taskId, assignment.id, leaseMs)).catch((error) => { renewalError = error; controller.abort(); }); }, Math.max(HEARTBEAT_MIN_INTERVAL_MS, Math.floor(leaseMs / 3)));
+    const beat = startHeartbeat(() => heartbeat(root, taskId, assignment.id, leaseMs), Math.max(HEARTBEAT_MIN_INTERVAL_MS, Math.floor(leaseMs / 3)), {
+      controller,
+      onFailure: (error) => { renewalError = error; },
+    });
     // Container record and raw output tee under the task's runtime directory
     // (.agents/data/tasks/<task>/runtime/workers). Best-effort: a log failure is
     // reported once as a diagnostic and never fails or delays the worker.
@@ -210,7 +219,7 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
           };
           workerLog?.turnStart(containerName, turn + 1);
           await workerEvent({ type: LOOP_EVENT.WORKER_TURN_START, iteration: turn, agent: job.agent, summary: summarize(`turn ${turn + 1} on ${job.ownedPaths.join(", ")}`) });
-          try { result = await runAgentTurn({ agent: job.agent, root: "/workspace", sessionId, spawnProcess, onEvent: workerEvent, env: jobEnv(job), prompt: `${job.prompt}\n\nOnly modify assigned paths: ${job.ownedPaths.join(", ")}. Do not modify AI-DLC lifecycle state or approve gates. End with a Conventional Commits message on its own line as AI-DLC-COMMIT: type(scope): subject (for example AI-DLC-COMMIT: docs(ui): add web UI improvement proposal), followed by ${COMPLETION_MARKER} on its own line.`, timeoutMs, signal: controller.signal, onSessionId: async (id) => { await heartbeat(root, taskId, assignment.id, leaseMs, id); } }); }
+          try { result = await runAgentTurn({ agent: job.agent, root: "/workspace", sessionId, spawnProcess, onEvent: workerEvent, env: jobEnv(job), prompt: `${job.prompt}\n\n${workerFooter(job.ownedPaths)}`, timeoutMs, signal: controller.signal, onSessionId: async (id) => { await heartbeat(root, taskId, assignment.id, leaseMs, id); } }); }
           finally {
             try { dockerCheck("rm", "-f", containerName); }
             catch {
@@ -222,8 +231,8 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
           if (renewalError || controller.signal.aborted) throw renewalError ?? leaseLost();
           sessionId=result.sessionId;
           const changed=inspectWorkerSnapshot(snapshot,baseline,job.ownedPaths);
-          if (result.resultText?.split(/\r?\n/).some((line) => line.trim() === COMPLETION_MARKER)) break;
-          const fingerprint=digestJson(changed.map((path) => { try { const full=join(snapshot,path), info=lstatSync(full); return [path,info.mode,sha256(readFileSync(full))]; } catch (error) { if(error.code === "ENOENT") return [path,null]; throw error; } }));
+          if (hasCompletionMarker(result.resultText)) break;
+          const fingerprint=snapshotFingerprint(snapshot, changed);
           stalls=fingerprint===previousFingerprint ? stalls+1 : 0; previousFingerprint=fingerprint;
           if (stalls >= maxStallTurns) throw new Error(`Worker ${job.workerId} stalled`);
           if (turn===maxTurns-1) throw new Error(`Worker ${job.workerId} exceeded turn limit`);
@@ -234,31 +243,21 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
       if (!snapshotChanges.length) throw new Error(`Worker ${job.workerId} changed no files`);
       await heartbeat(root, taskId, assignment.id, leaseMs);
       if (renewalError || controller.signal.aborted) throw renewalError ?? leaseLost();
-      for (const path of snapshotChanges) {
-        const destination = join(workspace, path), from = join(snapshot, path);
-        let parent = workspace;
-        for (const segment of path.split("/").slice(0, -1)) { parent = join(parent, segment); try { const info = lstatSync(parent); if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("Unsafe integration directory"); } catch (error) { if (error.code !== "ENOENT") throw error; mkdirSync(parent); } }
-        try { const info = lstatSync(destination); if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw new Error("Unsafe integration target"); } catch (error) { if (error.code !== "ENOENT") throw error; }
-        try { const info = lstatSync(from); copyFileSync(from, destination); chmodSync(destination, info.mode & 0o777); } catch (error) { if (error.code !== "ENOENT") throw error; rmSync(destination, { force: true }); }
-      }
+      applySnapshotChanges(snapshot, workspace, snapshotChanges);
       if (git(workspace, "symbolic-ref", "--short", "HEAD").trim() !== branch) throw new Error("Worker changed its assigned branch");
       git(workspace, "merge-base", "--is-ancestor", base, "HEAD");
       const changed = [...new Set([...statusPaths(workspace), ...commitPaths(workspace, base, "HEAD")])];
       if (!changed.length || !scoped(changed, job.ownedPaths)) throw new Error(`Worker ${job.workerId} changed no files or files outside its scope`);
       // Fold any commits made by the agent into one scoped assignment commit.
       git(workspace, "reset", "--soft", base);
-      git(workspace, "add", "-A", "--", ...changed);
-      if (git(workspace, "diff", "--cached", "--name-only").trim()) {
-        const message = extractCommitMessage(result?.resultText, { itemId: job.itemId, ownedPaths: job.ownedPaths });
-        git(workspace, "-c", "user.name=AI-DLC worker", "-c", "user.email=aidlc-worker@localhost", "commit", "-m", message);
-      }
+      commitWorkerPaths(git, workspace, changed, () => extractCommitMessage(result?.resultText, { itemId: job.itemId, ownedPaths: job.ownedPaths }), { onlyIfStaged: true });
       const commit = git(workspace, "rev-parse", "HEAD").trim(), committed = commitPaths(workspace, base, commit);
       if (commit === base || !committed.length || !scoped(committed, job.ownedPaths)) throw new Error("Worker commit is outside assignment scope");
       await report(root, taskId, assignment.id, { commit, changedPaths: committed, checkpoint: `provider=${job.agent}` });
       entry.reported = true;
       await workerEvent({ type: LOOP_EVENT.WORKER_REPORTED, commit, changedPaths: committed, summary: summarize(`changed ${committed.length} file(s): ${committed.join(", ")}`) });
       return { assignmentId: assignment.id, itemId: job.itemId, workerId: job.workerId, agent: job.agent, baseCommit: base, branch, commit, changedPaths: committed, workspace };
-    } finally { clearInterval(timer); signal?.removeEventListener("abort", onCancel); workerLog?.close(); }
+    } finally { beat.stop(); signal?.removeEventListener("abort", onCancel); workerLog?.close(); }
   };
   const results = await Promise.allSettled(prepared.map(execute));
   // Integrate every fulfilled, verified, scoped worker commit in order even when

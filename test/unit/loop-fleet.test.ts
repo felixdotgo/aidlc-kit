@@ -344,3 +344,20 @@ test("worker does not checkpoint or push after its lease expires at turn boundar
   await assert.rejects(() => runFleetWorker({ repository, workerId: "worker-a", driver, packet: async () => "Do T1", handoff }), /lease expired/);
   assert.equal(checkpointed, false); assert.equal(finished, false); assert.equal(reported, false);
 });
+
+test("fleet worker prompt carries each instruction sentence exactly once", async () => {
+  const { runFleetWorker } = await load();
+  const prompts: string[] = [];
+  const repository = {
+    claimJob: async () => ({ taskId: "task-a", itemId: "T1", assignmentId: "job-a", attempt: 1, epoch: 1, agent: "codex" }),
+    renewJob: async () => {}, checkpointJob: async () => {}, reportJob: async () => {},
+    readTask: async () => ({ task: task(), nextAction: action, revision: 1 })
+  };
+  const handoff = { prepare: async () => ({ root: "/tmp/worker-a" }), observe: async () => ({ done: true }), finish: async () => ({ commitSha: "abc", changedPaths: ["src/a.ts"] }) };
+  await runFleetWorker({ repository, workerId: "worker-a", workerAgent: "codex", handoff, packet: async () => "task packet", driver: async ({ prompt }: any) => { prompts.push(prompt); return {}; } });
+  assert.equal(prompts.length, 1);
+  const occurrences = (needle: string) => String(prompts[0]).split(needle).length - 1;
+  for (const sentence of ["Worker scope: modify only assigned paths.", "Do not mutate AI-DLC lifecycle state or approve any gate.", "AI-DLC-COMMIT: type(scope): subject", "followed by AI-DLC-ITEM-COMPLETE on its own line."]) {
+    assert.equal(occurrences(sentence), 1, sentence);
+  }
+});

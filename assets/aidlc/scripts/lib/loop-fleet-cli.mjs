@@ -11,9 +11,10 @@ import { createLeadGitHandoff, createIsolatedWorkerGitHandoff } from "./loop-git
 import { workerDockerInvocation, workerCredentialKeys } from "./loop-worker-docker.mjs";
 import { openWorkerLog } from "./loop-worker-log.mjs";
 import { sleep } from "./util.mjs";
+import { pendingFeedback } from "./loop-shared.mjs";
 import { defaultWorkerImageTag, ensureWorkerImage, validWorkerImageTag } from "./loop-worker-image.mjs";
 import {
-  COMMAND_TIMEOUT_MS, COMPLETION_MARKER, ENV, EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_PROCESS_ROLE, LOOP_EVENT, LOOP_MODE, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, PROVIDER,
+  COMMAND_TIMEOUT_MS, ENV, FLEET_PROCESS_ROLE, LOOP_EVENT, LOOP_MODE, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, PROVIDER,
 } from "./constants/index.mjs";
 
 /** Accepted values of the code-only retry switch. */
@@ -23,19 +24,6 @@ const PHASE_CONTEXT_MAX_BUFFER = 2 * 1024 * 1024;
 
 const required = (env, name) => { const value = env[name]; if (typeof value !== "string" || !value.trim()) throw new Error(`${name} is required`); return value; };
 const provider = (value, name) => { if (!isLoopProvider(value)) throw new Error(`${name} must be ${LOOP_PROVIDER_LIST}`); return value; };
-const pendingFeedback = (task) => {
-  const evidence = Array.isArray(task?.evidence) ? task.evidence : [];
-  const pending = [];
-  for (let i = 0; i < evidence.length; i++) {
-    const entry = evidence[i];
-    if (entry?.kind !== EVIDENCE_KIND.DIAGNOSTIC || typeof entry.detail !== "string") continue;
-    const match = entry.detail.match(/^Cancelled gate wait at (G0_confirm|G1_review|G2_codereview): /);
-    if (!match) continue;
-    const approvedAfter = evidence.slice(i + 1).some((later) => later?.kind === EVIDENCE_KIND.APPROVAL && later.result === EVIDENCE_RESULT.PASS && later.gate === match[1]);
-    if (!approvedAfter) pending.push(entry.detail);
-  }
-  return pending;
-};
 function workerMapping(env, workerIds, defaultAgent) {
   if (!env[ENV.AIDLC_FLEET_WORKER_PROVIDERS]) return Object.fromEntries(workerIds.map((id) => [id, defaultAgent]));
   let mapping;
@@ -192,7 +180,7 @@ export async function runFleetCli(argv, { callTool, env = process.env, out = con
         `Task: ${snapshot.task.title} (${job.taskId}). Item: ${job.itemId}.`,
         `Only change these owned paths: ${job.ownedPaths.join(", ")}.`,
         `Base commit: ${job.baseCommit}. Assigned branch: ${job.branch}.`,
-        `Complete the scoped item and report remaining risks. The supervisor handles the Git commit and push. End the final answer with a Conventional Commits message on its own line as AI-DLC-COMMIT: type(scope): subject (for example AI-DLC-COMMIT: docs(ui): add web UI improvement proposal), followed by ${COMPLETION_MARKER} on its own line.`,
+        `Complete the scoped item and report remaining risks. The supervisor handles the Git commit and push.`,
         ...(env[ENV.AIDLC_FLEET_CODE_ONLY_RETRY] === CODE_ONLY_RETRY.ON ? ["This assignment is declared code-only: perform no external side effects beyond the supervisor's Git handoff."] : [])
       ].join("\n"), onEvent: emit }); }
       finally { for (const [workspace, entry] of sessions) dropSession(workspace, entry); }

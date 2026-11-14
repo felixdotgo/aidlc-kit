@@ -255,3 +255,10 @@ test("supervisor passes untilStop, signals, and onEvent through and returns at t
     assert.ok(calls.includes("supervisor_release"));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("fleet worker packet leaves the commit-message instruction to the shared worker footer", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-fleet-cli.mjs"), "utf8");
+  assert.equal(source.includes("AI-DLC-COMMIT"), false);
+  assert.equal(source.includes("Conventional Commits"), false);
+});

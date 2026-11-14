@@ -4,13 +4,14 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isLoopProvider } from "./loop-drivers.mjs";
-import { digestJson, sha256 } from "./util.mjs";
+import { sha256 } from "./util.mjs";
+import { applySnapshotChanges, commitWorkerPaths, hasCompletionMarker, snapshotFingerprint } from "./loop-shared.mjs";
 import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { createWorkerSnapshot, inspectWorkerSnapshot } from "./loop-worker-snapshot.mjs";
-import { COMMAND_TIMEOUT_MS, COMPLETION_MARKER, ID_PATTERN, PROVIDER } from "./constants/index.mjs";
+import { COMMAND_TIMEOUT_MS, ID_PATTERN, PROVIDER } from "./constants/index.mjs";
 
 const SHA = /^[0-9a-f]{40,64}$/;
 const GIT_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -226,7 +227,7 @@ export function createWorkerGitHandoff({ root: inputRoot, worktreesRoot: inputWo
     async observe({ job, workspace, result }) {
       const changed = worktreePaths(workspace.root);
       checkScope(changed, scopes(job.ownedPaths));
-      const done = typeof result?.resultText === "string" && result.resultText.split(/\r?\n/).some((line) => line.trim() === COMPLETION_MARKER);
+      const done = hasCompletionMarker(result?.resultText);
       return { done, fingerprint: worktreeFingerprint(workspace.root, changed) };
     },
     async finish({ job, workspace, result }) {
@@ -236,9 +237,7 @@ export function createWorkerGitHandoff({ root: inputRoot, worktreesRoot: inputWo
       const dirty = worktreePaths(workspace.root);
       checkScope(dirty, ownedPaths);
       if (dirty.length) {
-        git(workspace.root, "add", "-A", "--", ...dirty);
-        const message = extractCommitMessage(result?.resultText, { itemId: job.itemId, ownedPaths });
-        git(workspace.root, "-c", "user.name=AI-DLC worker", "-c", "user.email=aidlc-worker@localhost", "commit", "-m", message);
+        commitWorkerPaths(git, workspace.root, dirty, () => extractCommitMessage(result?.resultText, { itemId: job.itemId, ownedPaths }));
       }
       const commitSha = git(workspace.root, "rev-parse", "HEAD");
       const base = validSha(job.baseCommit, "base commit");
@@ -271,27 +270,14 @@ export function createIsolatedWorkerGitHandoff(options) {
     },
     async observe({job, workspace, result}) {
       const changed = inspectWorkerSnapshot(workspace.root, workspace.baseline, job.ownedPaths);
-      const fingerprint = digestJson(changed.map((path) => { const full=join(workspace.root,path); return existsSync(full) ? [path,sha256(readFileSync(full)),lstatSync(full).mode] : [path,null]; }));
-      const done = typeof result?.resultText === "string" && result.resultText.split(/\r?\n/).some((line) => line.trim() === COMPLETION_MARKER);
-      return {done, fingerprint};
+      const fingerprint = snapshotFingerprint(workspace.root, changed);
+      return {done: hasCompletionMarker(result?.resultText), fingerprint};
     },
     async finish({job, workspace, result}) {
       const changed=inspectWorkerSnapshot(workspace.root, workspace.baseline, job.ownedPaths);
       if (!changed.length) throw new Error("Worker produced no changes");
       if (worktreePaths(workspace.checkout.root).length || git(workspace.checkout.root,"rev-parse","HEAD") !== job.baseCommit) throw new Error("Host checkout changed during worker run");
-      for (const path of changed) {
-        const source=join(workspace.root,path), target=join(workspace.checkout.root,path);
-        let parent = workspace.checkout.root;
-        for (const segment of path.split("/").slice(0,-1)) {
-          parent = join(parent,segment);
-          try { const info=lstatSync(parent); if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("Unsafe integration directory"); }
-          catch(error) { if (error.code !== "ENOENT") throw error; mkdirSync(parent); }
-        }
-        try { const info=lstatSync(target); if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw new Error("Unsafe integration target"); }
-        catch(error) { if (error.code !== "ENOENT") throw error; }
-        if (!existsSync(source)) { rmSync(target,{force:true}); continue; }
-        copyFileSync(source,target); chmodSync(target,lstatSync(source).mode & 0o777);
-      }
+      applySnapshotChanges(workspace.root, workspace.checkout.root, changed);
       const report=await host.finish({job,workspace:workspace.checkout,result});
       rmSync(workspace.root,{recursive:true,force:true}); return report;
     },
