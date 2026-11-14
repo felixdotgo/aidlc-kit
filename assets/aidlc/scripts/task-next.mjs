@@ -1,4 +1,5 @@
 import { failEntry, loadState, loadTask, nextAction, parseArguments, rootOption, validateArguments } from "./lib/runtime.mjs";
+import { EXIT_CODE } from "./lib/cli.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { DIAGNOSTIC_CODE, NEXT_ACTION } from "./lib/constants/index.mjs";
 
@@ -25,6 +26,6 @@ try {
   if (requireStop && required) {
     console.error(`CONTINUATION_REQUIRED: ${JSON.stringify({ taskId: task.id, command: action.command, reason: action.reason })}`);
     console.error("note: exit code 2 is the continuation guard working as intended (an expected pause, not a failure); execute the command above instead of replying.");
-    process.exitCode = 2;
+    process.exitCode = EXIT_CODE.CONTINUATION_REQUIRED;
   }
 } catch (error) { failEntry(error); }

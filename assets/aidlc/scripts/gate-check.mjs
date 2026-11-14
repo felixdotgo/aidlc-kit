@@ -1,4 +1,5 @@
 import { checkGate, failEntry, formatDiagnostics, loadState, option, parseArguments, rootOption, validateArguments } from "./lib/runtime.mjs";
+import { EXIT_CODE } from "./lib/cli.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { DIAGNOSTIC_LEVEL } from "./lib/constants/index.mjs";
 
@@ -15,5 +16,5 @@ try {
   if (!gate) throw new Error(`Unknown task: ${id}; pass --gate to check a gate contract without task state`);
   const diagnostics = checkGate(root, state, id, gate);
   console.log(formatDiagnostics(diagnostics));
-  if (diagnostics.some((item) => item.level === DIAGNOSTIC_LEVEL.ERROR)) process.exitCode = 1;
+  if (diagnostics.some((item) => item.level === DIAGNOSTIC_LEVEL.ERROR)) process.exitCode = EXIT_CODE.ERROR;
 } catch (error) { failEntry(error); }

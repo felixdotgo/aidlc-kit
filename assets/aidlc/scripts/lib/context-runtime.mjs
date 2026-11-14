@@ -3,83 +3,14 @@
  * agentic memory, spec traceability) consumed by the lead and workers.
  */
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
+import { isAbsolute, join, normalize, resolve } from "node:path";
 import { loadMemoryRegistry, nextAction, selectAgenticMemory } from "./store.mjs";
 import { resolveTaskRuntimeRead } from "./task-runtime.mjs";
 import { CONTEXT_MAX_CHARS, CONTEXT_MODE, ITEM_STATUS, PHASE, PHASES, REQUIREMENT_MAX_BYTES, RISK_LEVEL, RISK_LEVELS, WORK_ITEM_PROVIDERS } from "./constants/index.mjs";
 
 const separator = process.platform === "win32" ? "\\" : "/";
 
-export const parseArguments = (args, { valueOptions = [], booleanOptions = [] } = {}) => {
-  const valueNames = new Set(valueOptions);
-  const booleanNames = new Set(booleanOptions);
-  const positionals = [];
-  const values = new Map();
-  const flags = new Set();
-  const present = new Set();
-  let positionalOnly = false;
-  for (let index = 0; index < args.length; index += 1) {
-    const token = args[index];
-    if (positionalOnly || !token.startsWith("--")) {
-      positionals.push(token);
-      continue;
-    }
-    if (token === "--") {
-      positionalOnly = true;
-      continue;
-    }
-    const separatorIndex = token.indexOf("=");
-    const name = separatorIndex < 0 ? token : token.slice(0, separatorIndex);
-    const inlineValue = separatorIndex < 0 ? undefined : token.slice(separatorIndex + 1);
-    if (!valueNames.has(name) && !booleanNames.has(name)) throw new Error(`Unknown option: ${name}`);
-    if (present.has(name)) throw new Error(`Duplicate option: ${name}`);
-    present.add(name);
-    if (booleanNames.has(name)) {
-      if (inlineValue !== undefined) throw new Error(`${name} does not accept a value`);
-      flags.add(name);
-      continue;
-    }
-    const value = inlineValue === undefined ? args[++index] : inlineValue;
-    if (value === undefined || value === "" || (inlineValue === undefined && value.startsWith("--"))) throw new Error(`${name} requires a value`);
-    values.set(name, value);
-  }
-  return { positionals, values, flags, present };
-};
-
-export const option = (parsed, name) => parsed.values.get(name);
-
-export const validateArguments = (parsed, { minPositionals, maxPositionals = minPositionals, valueOptions = [], booleanOptions = [], requiredOptions = [], usage = "Invalid arguments" }) => {
-  const allowed = new Set(["--root", ...valueOptions, ...booleanOptions]);
-  for (const name of parsed.present) if (!allowed.has(name)) throw new Error(`${name} is not valid for this command`);
-  if (parsed.positionals.length < minPositionals || parsed.positionals.length > maxPositionals) throw new Error(usage);
-  for (const name of requiredOptions) if (!parsed.present.has(name)) throw new Error(`${usage}: ${name} is required`);
-  return parsed;
-};
-
-export const failEntry = (error) => {
-  const expected = error instanceof Error && error.name === "Error";
-  const payload = { ok: false, error: { message: error instanceof Error ? error.message : String(error), ...(error?.hint ? { hint: error.hint } : {}) } };
-  console.error(JSON.stringify(payload));
-  process.exitCode = expected ? 1 : 3;
-};
-
-export const rootOption = (parsed) => {
-  const explicit = option(parsed, "--root");
-  if (explicit !== undefined) {
-    const project = resolve(explicit);
-    const marker = join(project, ".agents");
-    if (!existsSync(marker) || !lstatSync(marker).isDirectory()) throw new Error(`Explicit project root must contain .agents: ${project}`);
-    return project;
-  }
-  let candidate = resolve(process.cwd());
-  while (true) {
-    const marker = join(candidate, ".agents/aidlc");
-    if (existsSync(marker) && lstatSync(marker).isDirectory()) return candidate;
-    const parent = dirname(candidate);
-    if (parent === candidate) throw new Error("Project root not found; use --root to select an installed project");
-    candidate = parent;
-  }
-};
+export { failEntry, option, parseArguments, rootOption, validateArguments } from "./cli.mjs";
 
 const safeRelative = (path, label) => {
   const cleaned = normalize(path);

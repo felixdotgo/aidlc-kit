@@ -87,3 +87,12 @@ export const LOOP_ACTIONS = Object.freeze(Object.values(LOOP_ACTION));
 
 /** Explanation shown when the removed `loop resume` action is requested. */
 export const LOOP_RESUME_REMOVED_MESSAGE = "loop resume is removed; the daemon auto-resumes actionable tasks — run 'loop start', and re-activate a paused task from the dashboard (resume) or with the task status command";
+
+/** Process exit codes used by the lifecycle scripts. */
+export const EXIT_CODE = Object.freeze(/** @type {const} */ ({
+  OK: 0,
+  ERROR: 1,
+  CONTINUATION_REQUIRED: 2,
+  UNEXPECTED: 3,
+  INTERRUPTED: 130,
+}));

@@ -8,10 +8,13 @@ import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { acquireStateLock, approveAndAdvance, checkGate, loadState, saveState } from "./lib/store.mjs";
 import { formatGateView } from "./lib/runtime.mjs";
+import { FAIL_FORMAT, fail } from "./lib/cli.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { leadArtifactDigest } from "./lib/loop-lead-artifacts.mjs";
 import { readLocalGateCheckpoint, writeLocalGateReceipt } from "./lib/loop-local-gate-receipt.mjs";
 import { ARTIFACTS, COMMAND_TIMEOUT_MS, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, ID_PATTERN, OUTPUT_FORMAT, TASK_STATUS } from "./lib/constants/index.mjs";
+
+const LOOP_GATE_PREFIX = "loop-gate: ";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function snapshot(root, taskId, state) {
@@ -68,4 +71,4 @@ async function main() {
     }
   } finally { release(); }
 }
-main().catch((error) => { console.error(`loop-gate: ${error.message}`); process.exitCode = 1; });
+main().catch((error) => fail(error, { format: FAIL_FORMAT.TEXT, prefix: LOOP_GATE_PREFIX }));

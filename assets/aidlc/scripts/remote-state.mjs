@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { createRemoteReviewerClient, createRemoteStateClient, featureConfig, remoteConfig, reviewerConfig } from "./lib/remote-state-client.mjs";
 import { compileContext } from "./lib/context-runtime.mjs";
+import { ARG_POLICY, EXIT_CODE, FAIL_FORMAT, fail, parseArguments } from "./lib/cli.mjs";
 import { explainFleetConflict } from "./lib/loop-holder.mjs";
 import { checkGate, closeTask, handoffTask, nextAction, readyTaskItems, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, transitionTask, validateState } from "./lib/store.mjs";
 import { headCommit } from "./lib/repo-head.mjs";
@@ -18,15 +19,8 @@ const FEATURE_ACTIONS = Object.freeze([CLI_ACTION.CREATE, CLI_ACTION.SHOW, CLI_A
 const LEASE_ACTIONS = Object.freeze([CLI_ACTION.CLAIM, CLI_ACTION.RELEASE]);
 
 const parse = (argv) => {
-  const positionals = []; const options = new Map();
-  for (let i = 0; i < argv.length; i += 1) {
-    const value = argv[i];
-    if (!value.startsWith("--")) { positionals.push(value); continue; }
-    if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) throw new Error(`Missing value for ${value}`);
-    if (options.has(value)) throw new Error(`Duplicate option: ${value}`);
-    options.set(value, argv[++i]);
-  }
-  return { positionals, options, option: (name) => options.get(name) };
+  const { positionals, values } = parseArguments(argv, { policy: ARG_POLICY.LOOSE_INTERLEAVED });
+  return { positionals, options: values, option: (name) => values.get(name) };
 };
 
 const required = (value, name) => { if (typeof value !== "string" || !value.trim()) throw new Error(`${name} is required`); return value; };
@@ -320,6 +314,9 @@ if (isEntry) {
     const config = isReview ? reviewerConfig() : [CLI_GROUP.FEATURE, CLI_GROUP.RUN].includes(argv[0]) ? featureConfig() : remoteConfig();
     const result = isReview ? await runRemoteReview(argv, createRemoteReviewerClient(config), config) : argv[0] === CLI_GROUP.FEATURE ? await runRemoteFeature(argv, createRemoteStateClient(config)) : argv[0] === CLI_GROUP.RUN ? await runRemoteLease(argv, createRemoteStateClient(config)) : await runRemoteState(argv, createRemoteStateClient(config), config.projectRoot, config);
     console.log(JSON.stringify(result, null, 2));
-    if (!result.ok) process.exitCode = 1;
-  } catch (error) { console.error(JSON.stringify({ ok: false, error: error.code === FLEET_ERROR_CODE.FLEET_CONFLICT ? explainFleetConflict(error.message) : error.message, code: error.code, currentRevision: error.current?.revision }, null, 2)); process.exitCode = 1; }
+    if (!result.ok) process.exitCode = EXIT_CODE.ERROR;
+  } catch (error) {
+    const message = error.code === FLEET_ERROR_CODE.FLEET_CONFLICT ? explainFleetConflict(error.message) : error.message;
+    fail(error, { format: FAIL_FORMAT.JSON_STRING, message, extra: { code: error.code, currentRevision: error.current?.revision }, indent: 2 });
+  }
 }

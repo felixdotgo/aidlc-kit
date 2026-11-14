@@ -2,22 +2,16 @@
 import { resolve } from "node:path";
 import { claimLocalAssignment, heartbeatLocalAssignment, reconcileLocalAssignments, releaseLocalAssignment, reportLocalAssignment, showLocalAssignments } from "./lib/assignment-store.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
+import { ARG_POLICY, FAIL_FORMAT, fail, parseArguments } from "./lib/cli.mjs";
 import { ASSIGNMENT_COMMAND, CLAIM_LEASE_MS } from "./lib/constants/index.mjs";
+
+const ASSIGNMENT_OPTIONS = ["--root", "--worker", "--paths", "--lease-ms", "--base-commit", "--branch", "--session-id", "--checkpoint", "--commit", "--changed-paths"];
 
 try {
   requireLocalAuthority();
-  const args = process.argv.slice(2);
-  const optionAt = args.findIndex((value) => value.startsWith("--"));
-  const [command, taskId, assignmentOrItem] = args.slice(0, optionAt < 0 ? undefined : optionAt);
-  const tail = optionAt < 0 ? [] : args.slice(optionAt);
-  const options = new Map();
-  for (let i = 0; i < tail.length; i += 2) {
-    const name = tail[i];
-    if (!name?.startsWith("--") || !tail[i + 1] || options.has(name)) throw new Error(`Invalid option: ${name}`);
-    options.set(name, tail[i + 1]);
-  }
-  const allowed = new Set(["--root", "--worker", "--paths", "--lease-ms", "--base-commit", "--branch", "--session-id", "--checkpoint", "--commit", "--changed-paths"]);
-  for (const name of options.keys()) if (!allowed.has(name)) throw new Error(`Unknown option: ${name}`);
+  const parsed = parseArguments(process.argv.slice(2), { valueOptions: ASSIGNMENT_OPTIONS, policy: ARG_POLICY.LEADING_POSITIONALS });
+  const [command, taskId, assignmentOrItem] = parsed.positionals;
+  const options = parsed.values;
   const root = resolve(options.get("--root") ?? process.cwd());
   const number = (name, fallback) => options.has(name) ? Number(options.get(name)) : fallback;
   let result;
@@ -32,6 +26,5 @@ try {
   else throw new Error("Usage: assignment.mjs show|reconcile <task-id> | claim <task-id> <item-id> --worker <id> --paths <comma-separated-paths> | heartbeat|report|release <task-id> <assignment-id>");
   console.log(JSON.stringify({ ok: true, result }, null, 2));
 } catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  fail(error, { format: FAIL_FORMAT.TEXT });
 }

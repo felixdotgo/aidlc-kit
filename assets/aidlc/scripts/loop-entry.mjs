@@ -42,9 +42,11 @@ import { buildWorkerImage, defaultWorkerImageTag, recordWorkerImage } from "./li
 import { formatLeases, runLeases } from "./lib/loop-leases.mjs";
 import { migrateAllTaskRuntime } from "./lib/task-runtime-migrate.mjs";
 import { formatLoopEnvReport, loadLoopEnv, loopRoster, publicReport } from "./lib/loop-env.mjs";
+import { EXIT_CODE, FAIL_FORMAT, fail } from "./lib/cli.mjs";
 import { callRemoteTool } from "./lib/remote-state-client.mjs";
 import { ENV, ID_PATTERN, LOOP_ACTION, LOOP_MODE, LOOP_RESUME_REMOVED_MESSAGE, MCP_TOOL, PROBLEM_LEVEL, PROVIDER, REQUIREMENT_MAX_BYTES, RUNTIME_MIGRATION_ACTION } from "./lib/constants/index.mjs";
 
+const LOOP_PREFIX = "loop: ";
 const rawArgv = process.argv.slice(2);
 /** `intake` option flags (the dashboard adds `--derive-model` and `--title`); the
  * remaining tokens keep their positional meaning (`action taskId root mode ...`). */
@@ -71,8 +73,8 @@ try {
   intakeOptions = rawArgv[0] === "intake" ? parseIntakeOptions(rawArgv.slice(1)) : null;
   positionalArgv = intakeOptions ? [rawArgv[0], ...intakeOptions.rest] : rawArgv;
 } catch (error) {
-  console.error(`loop: ${error.message}`);
-  process.exit(1);
+  fail(error, { format: FAIL_FORMAT.TEXT, prefix: LOOP_PREFIX });
+  process.exit(EXIT_CODE.ERROR);
 }
 const [action, taskArg, rootArg, modeArg, providerArg, tagArg, titleArg] = positionalArgv;
 const root = resolve(rootArg || ".");
@@ -128,7 +130,7 @@ function runEnvAction(argv) {
   try { config = JSON.parse(readFileSync(join(envRoot, ".agents", "config.json"), "utf8")); } catch { config = null; }
   const report = publicReport(loadLoopEnv({ root: envRoot, config }));
   if (flagSet.has("--json")) print(report); else console.log(formatLoopEnvReport(report));
-  if (!report.ok) process.exitCode = 1;
+  if (!report.ok) process.exitCode = EXIT_CODE.ERROR;
 }
 
 try {
@@ -185,7 +187,7 @@ try {
           received += 1;
           if (received === 1) { process.stderr.write("\nloop: stopping after the current turn — send the signal again (Ctrl-C) to cancel it\n"); stop.abort(); }
           else if (received === 2) { process.stderr.write("\nloop: cancelling the in-flight turn — send the signal again to exit immediately\n"); cancel.abort(); }
-          else process.exit(130);
+          else process.exit(EXIT_CODE.INTERRUPTED);
         };
         for (const name of ["SIGINT", "SIGTERM"]) process.on(name, onSignal);
         if (typeof authority.preflight === "function") await authority.preflight();
@@ -219,4 +221,4 @@ try {
       }
     }
   }
-} catch (error) { console.error(`loop: ${error.message}`); process.exitCode = 1; }
+} catch (error) { fail(error, { format: FAIL_FORMAT.TEXT, prefix: LOOP_PREFIX }); }

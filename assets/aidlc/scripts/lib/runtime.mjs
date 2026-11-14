@@ -1,2 +1,3 @@
 export * from "./store.mjs";
-export { compileContext, failEntry, option, parseArguments, rootOption, validateArguments } from "./context-runtime.mjs";
+export { failEntry, option, parseArguments, rootOption, validateArguments } from "./cli.mjs";
+export { compileContext } from "./context-runtime.mjs";

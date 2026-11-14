@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { loopStatus, runLoop } from "./lib/loop-runtime.mjs";
 import { LOOP_PROVIDERS, runAgentTurn } from "./lib/loop-drivers.mjs";
 import { streamLog } from "./lib/loop-stream.mjs";
+import { EXIT_CODE, FAIL_FORMAT, fail } from "./lib/cli.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { LOOP_ACTION, LOOP_RUN_STATE } from "./lib/constants/index.mjs";
 
@@ -31,8 +32,7 @@ try {
   const options = parse(process.argv.slice(2));
   const result = options.command === LOOP_ACTION.STATUS ? loopStatus(options.root, options.taskId) : await runLoop({ root: options.root, taskId: options.taskId, agent: options.agent, mode: options.command, limits: options.limits, driver: runAgentTurn, preflight: true, onEvent: (event) => { streamLog(event); if (event?.type === "diagnostic") console.error(event.message); if (event?.type === "resume" || event?.type === "context_changed") console.error(JSON.stringify(event)); } });
   console.log(JSON.stringify({ ok: true, result }, null, 2));
-  if (result.status && ![LOOP_RUN_STATE.COMPLETE, LOOP_RUN_STATE.GATE].includes(result.status)) process.exitCode = 2;
+  if (result.status && ![LOOP_RUN_STATE.COMPLETE, LOOP_RUN_STATE.GATE].includes(result.status)) process.exitCode = EXIT_CODE.CONTINUATION_REQUIRED;
 } catch (error) {
-  console.error(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));
-  process.exitCode = 1;
+  fail(error, { format: FAIL_FORMAT.JSON_STRING });
 }
