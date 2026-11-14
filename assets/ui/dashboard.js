@@ -3,16 +3,16 @@
  * collapsible done column. Loaded after common.js (uses its `live` hooks).
  */
 /* ---- Dashboard view state (re-applied after every live update) ---- */
-const viewKey = "aidlc-view";
+const viewKey = AIDLC.STORAGE_KEY.VIEW;
 const applyView = (view) => {
-  document.documentElement.setAttribute("data-view", view === "list" ? "list" : "kanban");
+  document.documentElement.setAttribute("data-view", view === AIDLC.VIEW_MODE.LIST ? AIDLC.VIEW_MODE.LIST : AIDLC.VIEW_MODE.KANBAN);
   document.querySelectorAll("[data-view-toggle]").forEach((el) => {
     const active = el.getAttribute("data-view-toggle") === view;
     el.classList.toggle("is-active", active);
     el.setAttribute("aria-pressed", String(active));
   });
 };
-const currentView = () => (localStorage.getItem(viewKey) === "list" ? "list" : "kanban");
+const currentView = () => (localStorage.getItem(viewKey) === AIDLC.VIEW_MODE.LIST ? AIDLC.VIEW_MODE.LIST : AIDLC.VIEW_MODE.KANBAN);
 const expandedColumns = new Set();
 // Client-side filtering over server-rendered cards and rows (no extra API calls).
 // Columns with data-collapse show that many cards unless expanded or filtering.

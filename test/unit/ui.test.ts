@@ -903,7 +903,10 @@ test("live-log client turns events into short human sentences", async () => {
     const code = await (await fetch(`${fixture.base}/assets/live-log.js`)).text();
     const { runInNewContext } = await import("node:vm");
     const window: Record<string, any> = { addEventListener: () => undefined };
+    const constants = await (await fetch(`${fixture.base}/assets/constants.js`)).text();
+    runInNewContext(constants, { window });
     runInNewContext(code, {
+      AIDLC: window.AIDLC,
       window,
       document: { querySelectorAll: () => [], body: { getAttribute: () => null } },
       MutationObserver: class { observe(): void { /* no DOM */ } },

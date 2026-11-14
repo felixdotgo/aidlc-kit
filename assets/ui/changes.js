@@ -7,6 +7,7 @@
  * maps to `git diff -w`. Loaded after common.js.
  */
 (() => {
+  const TARGET_HIGHLIGHT_MS = 1500;
   const settings = window.aidlcSettings;
   const select = document.querySelector("[data-changes-select]");
   const submit = document.querySelector("[data-changes-submit]");
@@ -18,11 +19,11 @@
   /* The URL with `?ws=ignore` set or cleared (other params and the hash are kept). */
   const wsUrl = (ignore) => {
     const params = new URLSearchParams(location.search);
-    if (ignore) params.set("ws", "ignore"); else params.delete("ws");
+    if (ignore) params.set("ws", AIDLC.DIFF_WHITESPACE.IGNORE); else params.delete("ws");
     const query = params.toString();
     return location.pathname + (query ? "?" + query : "") + location.hash;
   };
-  const wsInUrl = () => new URLSearchParams(location.search).get("ws") === "ignore";
+  const wsInUrl = () => new URLSearchParams(location.search).get("ws") === AIDLC.DIFF_WHITESPACE.IGNORE;
   const applyWrap = (wrap) => {
     document.querySelectorAll(".ad-changes-diff").forEach((diff) => diff.classList.toggle("is-wrapped", Boolean(wrap)));
   };
@@ -46,8 +47,8 @@
     }
     // Covers the toggles here, the Settings dialog, and another tab saving.
     settings.onChange((next, changed) => {
-      if (changed.includes("diffWrap")) { applyWrap(next.diffWrap); if (wrapToggle) wrapToggle.checked = next.diffWrap; }
-      if (changed.includes("diffIgnoreWs")) {
+      if (changed.includes(AIDLC.SETTING_KEY.DIFF_WRAP)) { applyWrap(next.diffWrap); if (wrapToggle) wrapToggle.checked = next.diffWrap; }
+      if (changed.includes(AIDLC.SETTING_KEY.DIFF_IGNORE_WS)) {
         if (wsToggle) wsToggle.checked = next.diffIgnoreWs;
         if (next.diffIgnoreWs !== wsInUrl()) location.assign(wsUrl(next.diffIgnoreWs));
       }
@@ -78,6 +79,6 @@
     target.scrollIntoView({ behavior: "smooth", block: "start" });
     history.replaceState(history.state, "", location.pathname + location.search + "#" + target.id);
     target.classList.add("is-target");
-    setTimeout(() => target.classList.remove("is-target"), 1500);
+    setTimeout(() => target.classList.remove("is-target"), TARGET_HIGHLIGHT_MS);
   });
 })();

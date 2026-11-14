@@ -11,13 +11,13 @@ const onFeedbackSend = (button) => {
   const result = document.getElementById("feedback-result");
   if (!panel || !field) return;
   if (result) result.textContent = "";
-  if (!field.value.trim()) { toast("Write the feedback first", "warning", "It is sent to the loop lead as guidance; the task stays at this gate."); field.focus(); return; }
+  if (!field.value.trim()) { toast("Write the feedback first", AIDLC.TOAST_KIND.WARNING, "It is sent to the loop lead as guidance; the task stays at this gate."); field.focus(); return; }
   const label = panel.getAttribute("data-gate-label") || "";
   withLoading(button, async () => {
     const res = await post("/api/gate/feedback", { taskId: detailTask(), feedback: field.value });
     if (res.status >= 200 && res.status < 300) {
       field.value = "";
-      toast("Feedback sent — task stays at " + label, "success", "The lead will revise the review artifact and re-present this gate.");
+      toast("Feedback sent — task stays at " + label, AIDLC.TOAST_KIND.SUCCESS, "The lead will revise the review artifact and re-present this gate.");
       await liveRefresh();
     } else failureToast(res, "Feedback failed");
   });
@@ -28,7 +28,7 @@ const onApproveOpen = () => {
   const result = document.getElementById("approve-result");
   if (!note) return;
   if (result) result.textContent = "";
-  if (!note.value.trim()) { toast("Add an approval note first", "warning", "It is recorded as the approval source. To request changes, use Feedback instead."); note.focus(); return; }
+  if (!note.value.trim()) { toast("Add an approval note first", AIDLC.TOAST_KIND.WARNING, "It is recorded as the approval source. To request changes, use Feedback instead."); note.focus(); return; }
   const quote = document.getElementById("approve-modal-note");
   if (quote) quote.textContent = note.value.trim();
   openModal("approve-modal");
@@ -46,7 +46,7 @@ const onApproveConfirm = (button) => {
     if (res.status >= 200 && res.status < 300) {
       const next = res.body && res.body.result && res.body.result.nextAction;
       note.value = "";
-      toast("Approved " + label, "success", next && next.classification ? "Next: " + next.classification + (next.phase ? " · " + next.phase : "") : "");
+      toast("Approved " + label, AIDLC.TOAST_KIND.SUCCESS, next && next.classification ? "Next: " + next.classification + (next.phase ? " · " + next.phase : "") : "");
       await liveRefresh();
     } else failureToast(res, "Approval failed");
   });
@@ -60,7 +60,7 @@ const onApproveConfirm = (button) => {
 const containerLog = { assignment: "", timer: 0, inflight: null, follow: true };
 const containerViewer = () => document.getElementById("container-log");
 const containerSettings = () => (window.aidlcSettings && window.aidlcSettings.get()) || {};
-const containerInterval = () => { const value = Number(containerSettings().livePoll); return Number.isFinite(value) ? value : 1500; };
+const containerInterval = () => { const value = Number(containerSettings().livePoll); return Number.isFinite(value) ? value : LIVE_POLL_DEFAULT_MS; };
 const containerButton = () => {
   if (!containerLog.assignment) return null;
   for (const button of document.querySelectorAll("[data-container-log]")) if (button.getAttribute("data-container-log") === containerLog.assignment) return button;
@@ -76,7 +76,7 @@ const fetchContainerLog = async () => {
     const body = el.querySelector("[data-container-log-body]");
     const state = el.querySelector("[data-container-log-state]");
     try {
-      const kb = Number(containerSettings().logTailKb) || 64;
+      const kb = Number(containerSettings().logTailKb) || LOG_TAIL_DEFAULT_KB;
       const url = "/api/tasks/" + encodeURIComponent(detailTask()) + "/containers/" + encodeURIComponent(assignment) + "/log?tail=" + (kb * 1024);
       const response = await fetch(url, { cache: "no-store" });
       const text = await response.text();
@@ -130,7 +130,7 @@ const toggleContainerFollow = (button) => {
   button.setAttribute("aria-pressed", containerLog.follow ? "true" : "false");
   if (containerLog.follow) fetchContainerLog().then(scheduleContainerLog); else scheduleContainerLog();
 };
-if (window.aidlcSettings) window.aidlcSettings.onChange((settings, changed) => { if (changed.includes("livePoll")) scheduleContainerLog(); });
+if (window.aidlcSettings) window.aidlcSettings.onChange((settings, changed) => { if (changed.includes(AIDLC.SETTING_KEY.LIVE_POLL)) scheduleContainerLog(); });
 // A live update that re-renders the row (container ended) stops the follow loop on the next tick.
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
