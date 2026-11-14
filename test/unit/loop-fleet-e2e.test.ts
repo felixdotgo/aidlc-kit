@@ -58,7 +58,7 @@ test("real fleet CLI schedules a worker, integrates Git, records canonical compl
     const leadToken = "l".repeat(32), workerToken = "w".repeat(32), reviewerToken = "r".repeat(32);
     const servicePort = await port(); const url = `http://127.0.0.1:${servicePort}/mcp`;
     const serviceEnv = { ...process.env, MCP_FLEET_ENABLED: "1", MCP_STATE_DATABASE: "sqlite", MCP_STATE_SQLITE_PATH: db, MCP_STATE_HOST: "127.0.0.1", MCP_STATE_PORT: String(servicePort), MCP_FLEET_LEAD_TOKEN: leadToken, MCP_FLEET_REVIEWER_TOKEN: reviewerToken, MCP_FLEET_WORKER_TOKENS: JSON.stringify({ worker1: workerToken }) };
-    service = spawn(process.execPath, [resolve("services/aidlc-coordination/src/server.mjs")], { cwd: temp, env: serviceEnv, stdio: ["ignore", "ignore", "pipe"] });
+    service = spawn(process.execPath, [resolve("services/aidlc-coordination/src/main.mjs")], { cwd: temp, env: serviceEnv, stdio: ["ignore", "ignore", "pipe"] });
     service.stderr?.on("data", (chunk) => { serviceError += chunk; });
     const { callTool } = await import(resolve("services/aidlc-coordination/src/fleet-client.mjs"));
     await waitFor(async () => { if (service?.exitCode !== null) throw new Error(serviceError); return Boolean((await callTool({ url, token: leadToken, name: "fleet_get", args: { workspace } })).fleet); }).catch((error) => { throw new Error(`${error.message}: ${serviceError}`); });
@@ -101,7 +101,7 @@ test("fleet intake plus the shared loop daemon drive a task through all gates to
     const leadToken = "l".repeat(32), workerToken = "w".repeat(32), reviewerToken = "r".repeat(32);
     const servicePort = await port(); const url = `http://127.0.0.1:${servicePort}/mcp`;
     const serviceEnv = { ...process.env, MCP_FLEET_ENABLED: "1", MCP_STATE_DATABASE: "sqlite", MCP_STATE_SQLITE_PATH: db, MCP_STATE_HOST: "127.0.0.1", MCP_STATE_PORT: String(servicePort), MCP_FLEET_LEAD_TOKEN: leadToken, MCP_FLEET_REVIEWER_TOKEN: reviewerToken, MCP_FLEET_WORKER_TOKENS: JSON.stringify({ worker1: workerToken }) };
-    service = spawn(process.execPath, [resolve("services/aidlc-coordination/src/server.mjs")], { cwd: temp, env: serviceEnv, stdio: ["ignore", "ignore", "pipe"] });
+    service = spawn(process.execPath, [resolve("services/aidlc-coordination/src/main.mjs")], { cwd: temp, env: serviceEnv, stdio: ["ignore", "ignore", "pipe"] });
     service.stderr?.on("data", (chunk: Buffer) => { serviceError += chunk; });
     const { callTool } = await import(resolve("services/aidlc-coordination/src/fleet-client.mjs"));
     const workspace = "fleet-facade";

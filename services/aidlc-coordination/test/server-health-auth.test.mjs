@@ -21,7 +21,7 @@ test("health endpoint is public and non-fleet auth is timing-safe", async () => 
     MCP_STATE_PORT: "0",
     MCP_STATE_AUTH_TOKEN: token,
   };
-  const child = spawn(process.execPath, [join(serviceRoot, "src", "server.mjs")], {
+  const child = spawn(process.execPath, [join(serviceRoot, "src", "main.mjs")], {
     env,
     stdio: ["ignore", "pipe", "pipe"],
   });
