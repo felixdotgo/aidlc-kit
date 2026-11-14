@@ -1,0 +1,68 @@
+/**
+ * SQLite implementation of the FleetTx port (see tx.mjs): the SQL of the fleet tables, nothing else.
+ */
+import { encode, parse } from "./db-helpers.mjs";
+import { fleetView, gitOperationFromRow, sqliteHasPendingGitOperation } from "./fleet-tables.mjs";
+import { sqliteConsumeCheckpoint, sqliteGateCheckpointRow, sqliteGateSnapshotRow, sqliteStateRevisionRow } from "./state-tables.mjs";
+
+const GIT_OPERATION_COMPLETE_SQL = "UPDATE fleet_git_operations SET status='complete' WHERE workspace=? AND operation_id=? AND status='pending'";
+const SELECT_GIT_OPERATION_SQL = "SELECT * FROM fleet_git_operations WHERE workspace=? AND operation_id=?";
+
+const readGitOperation = async (db, workspace, operationId) => gitOperationFromRow(db.prepare(SELECT_GIT_OPERATION_SQL).get(workspace, operationId));
+
+/** Build the FleetTx port over an open SQLite connection (inside a transaction opened by the runner). */
+export const createSqliteFleetTx = (db) => {
+  const readFleetView = async (workspace) => {
+    const row = db.prepare("SELECT * FROM fleet_workspaces WHERE workspace=?").get(workspace);
+    return row && fleetView(row);
+  };
+  return {
+    now: async () => Date.now(),
+    ensureFleet: async (workspace, initial) => {
+      db.prepare("INSERT OR IGNORE INTO fleet_workspaces VALUES (?,0,?,?)").run(workspace, encode(initial.fleet), initial.updatedAt);
+    },
+    readFleetView,
+    lockFleetView: readFleetView,
+    getIdempotent: async (workspace, key) => {
+      const cached = db.prepare("SELECT response FROM fleet_idempotency WHERE workspace=? AND idempotency_key=?").get(workspace, key);
+      return cached ? parse(cached.response) : undefined;
+    },
+    putIdempotent: async (workspace, key, entry) => {
+      db.prepare("INSERT INTO fleet_idempotency VALUES (?,?,?)").run(workspace, key, encode(entry));
+    },
+    hasPendingGitOperation: async (workspace, taskId) => sqliteHasPendingGitOperation(db, workspace, taskId),
+    readResumeContext: async (workspace, taskId) => {
+      const stateRow = sqliteStateRevisionRow(db, workspace);
+      const checkpoint = sqliteGateCheckpointRow(db, workspace, taskId);
+      const review = checkpoint ? sqliteGateSnapshotRow(db, workspace, checkpoint.snapshot_id) : null;
+      return { stateRow, checkpoint, review };
+    },
+    consumeDispatchCheckpoint: async (workspace, taskId, checkpointId, failureMessage) => {
+      sqliteConsumeCheckpoint(db, workspace, taskId, checkpointId, failureMessage);
+    },
+    saveFleet: async (workspace, next) => {
+      db.prepare("UPDATE fleet_workspaces SET revision=?,fleet=?,updated_at=? WHERE workspace=?").run(
+        next.revision,
+        encode(next.fleet),
+        next.updatedAt,
+        workspace,
+      );
+    },
+    readGitOperation: (workspace, operationId) => readGitOperation(db, workspace, operationId),
+    lockGitOperation: (workspace, operationId) => readGitOperation(db, workspace, operationId),
+    insertGitOperation: async (intent) => {
+      db.prepare("INSERT INTO fleet_git_operations VALUES (?,?,?,?,?,?,?,'pending')").run(
+        intent.workspace,
+        intent.operationId,
+        intent.taskId,
+        intent.epoch,
+        intent.ref,
+        intent.oldOid,
+        intent.newOid,
+      );
+    },
+    completeGitOperation: async (workspace, operationId) => {
+      db.prepare(GIT_OPERATION_COMPLETE_SQL).run(workspace, operationId);
+    },
+  };
+};

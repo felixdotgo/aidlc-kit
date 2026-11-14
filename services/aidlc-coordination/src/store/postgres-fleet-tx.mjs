@@ -1,0 +1,74 @@
+/**
+ * PostgreSQL implementation of the FleetTx port (see tx.mjs): the SQL of the fleet tables, nothing else.
+ * Lease time comes from the database clock; rows that a script updates are locked with FOR UPDATE.
+ */
+import { postgresNowMs } from "./db-helpers.mjs";
+import { fleetView, gitOperationFromRow, postgresHasPendingGitOperation } from "./fleet-tables.mjs";
+import {
+  postgresConsumeCheckpoint,
+  postgresGateCheckpointRowForUpdate,
+  postgresGateSnapshotRow,
+  postgresLockStateWorkspace,
+  postgresStateRevisionRowForUpdate,
+} from "./state-tables.mjs";
+
+const SELECT_GIT_OPERATION_SQL = "SELECT * FROM fleet_git_operations WHERE workspace=$1 AND operation_id=$2";
+const GIT_OPERATION_COMPLETE_SQL = "UPDATE fleet_git_operations SET status='complete' WHERE workspace=$1 AND operation_id=$2 AND status='pending'";
+
+/** Build the FleetTx port over a PostgreSQL client that is inside a transaction. */
+export const createPostgresFleetTx = (client) => {
+  const readGitOperation = async (workspace, operationId, suffix = "") =>
+    gitOperationFromRow((await client.query(SELECT_GIT_OPERATION_SQL + suffix, [workspace, operationId])).rows[0]);
+  const viewOf = async (workspace, suffix = "") => {
+    const row = (await client.query(`SELECT * FROM fleet_workspaces WHERE workspace=$1${suffix}`, [workspace])).rows[0];
+    return row && fleetView(row);
+  };
+  return {
+    now: () => postgresNowMs(client),
+    ensureFleet: async (workspace, initial) => {
+      await client.query("INSERT INTO fleet_workspaces VALUES ($1,0,$2,$3) ON CONFLICT DO NOTHING", [workspace, initial.fleet, initial.updatedAt]);
+    },
+    readFleetView: (workspace) => viewOf(workspace),
+    lockFleetView: (workspace) => viewOf(workspace, " FOR UPDATE"),
+    getIdempotent: async (workspace, key) =>
+      (await client.query("SELECT response FROM fleet_idempotency WHERE workspace=$1 AND idempotency_key=$2", [workspace, key])).rows[0]?.response,
+    putIdempotent: async (workspace, key, entry) => {
+      await client.query("INSERT INTO fleet_idempotency VALUES ($1,$2,$3)", [workspace, key, entry]);
+    },
+    hasPendingGitOperation: (workspace, taskId) => postgresHasPendingGitOperation(client, workspace, taskId),
+    readResumeContext: async (workspace, taskId) => {
+      const stateRow = await postgresStateRevisionRowForUpdate(client, workspace);
+      const checkpoint = await postgresGateCheckpointRowForUpdate(client, workspace, taskId);
+      const review = checkpoint ? await postgresGateSnapshotRow(client, workspace, checkpoint.snapshot_id) : null;
+      return { stateRow, checkpoint, review };
+    },
+    consumeDispatchCheckpoint: async (workspace, taskId, checkpointId, failureMessage) => {
+      await postgresLockStateWorkspace(client, workspace);
+      await postgresConsumeCheckpoint(client, workspace, taskId, checkpointId, failureMessage);
+    },
+    saveFleet: async (workspace, next) => {
+      await client.query("UPDATE fleet_workspaces SET revision=$1,fleet=$2,updated_at=$3 WHERE workspace=$4", [
+        next.revision,
+        next.fleet,
+        next.updatedAt,
+        workspace,
+      ]);
+    },
+    readGitOperation: (workspace, operationId) => readGitOperation(workspace, operationId),
+    lockGitOperation: (workspace, operationId) => readGitOperation(workspace, operationId, " FOR UPDATE"),
+    insertGitOperation: async (intent) => {
+      await client.query("INSERT INTO fleet_git_operations VALUES ($1,$2,$3,$4,$5,$6,$7,'pending')", [
+        intent.workspace,
+        intent.operationId,
+        intent.taskId,
+        intent.epoch,
+        intent.ref,
+        intent.oldOid,
+        intent.newOid,
+      ]);
+    },
+    completeGitOperation: async (workspace, operationId) => {
+      await client.query(GIT_OPERATION_COMPLETE_SQL, [workspace, operationId]);
+    },
+  };
+};

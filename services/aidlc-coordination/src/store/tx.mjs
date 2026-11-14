@@ -1,0 +1,76 @@
+/**
+ * Transaction ports: the small interfaces both databases implement so that every transaction script is written once in usecases/.
+ * Every operation returns a promise. SQL lives only in the implementations; decisions live only in domain/ and usecases/.
+ *
+ * @typedef {(work: (tx: any) => Promise<any>) => Promise<any>} WithTransaction
+ *   Run `work` with a port inside one database transaction: commit when it resolves, roll back when it rejects.
+ *
+ * @typedef {object} WorkspaceRow
+ * @property {string} workspace
+ * @property {number} revision
+ * @property {object} state Stored state value, before any schema upgrade.
+ * @property {object} index Stored task index.
+ * @property {string} updatedAt
+ *
+ * @typedef {object} StateTx Canonical lifecycle state port.
+ * @property {() => Promise<number>} now Fence clock in epoch ms: the database clock (PostgreSQL) or the process clock (SQLite).
+ * @property {(workspace: string) => Promise<object | undefined>} lockFleet Fleet record of a workspace, row-locked where supported.
+ * @property {(workspace: string) => Promise<object | null | undefined>} lockFleetIfPresent Like lockFleet; null when no fleet tables exist.
+ * @property {(workspace: string) => Promise<object | undefined>} readFleet Fleet record without locking.
+ * @property {(workspace: string, taskId: string) => Promise<boolean>} hasPendingGitOperation Tolerates missing fleet tables.
+ * @property {(workspace: string, initial: {state: object, index: object, updatedAt: string}) => Promise<void>} ensureWorkspace
+ * @property {(workspace: string) => Promise<WorkspaceRow>} readWorkspace
+ * @property {(workspace: string) => Promise<WorkspaceRow>} lockWorkspace Like readWorkspace, row-locked where supported.
+ * @property {(current: object) => object} workspaceView Public shape of a workspace snapshot returned by get.
+ * @property {(workspace: string, key: string) => Promise<string | undefined>} findFingerprint
+ * @property {(workspace: string, key: string) => Promise<boolean>} hasIdempotencyKey
+ * @property {(workspace: string, key: string, digest: string) => Promise<void>} putFingerprint
+ * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
+ * @property {(workspace: string, key: string, response: object) => Promise<void>} putIdempotent
+ * @property {(workspace: string, next: {revision: number, state: object, index: object, updatedAt: string}) => Promise<void>} saveWorkspace
+ * @property {(workspace: string, revision: number, key: string, command: object, recordedAt: string) => Promise<void>} appendEvent
+ * @property {(workspace: string, cursor: number) => Promise<Array<{id: number, revision: number, command: object, recordedAt: string}>>}
+ *   listEvents At most 100 events after the cursor, ascending.
+ * @property {(workspace: string, taskId: string) => Promise<object | undefined>} lockGateCheckpoint Checkpoint row (snake_case columns).
+ * @property {(workspace: string, taskId: string) => Promise<object | null>} readGateCheckpoint Public checkpoint view.
+ * @property {(workspace: string, snapshotId: string) => Promise<object | undefined>} readGateSnapshot
+ * @property {(workspace: string) => Promise<object[]>} listGateSnapshots Newest first, at most 100.
+ * @property {(workspace: string, item: object) => Promise<void>} insertGateSnapshot Ignores a duplicate id.
+ * @property {(snapshotId: string) => Promise<string>} readGateSnapshotCreatedAt
+ * @property {(workspace: string, taskId: string, item: object, current: object) => Promise<void>} upsertPendingCheckpoint
+ * @property {(workspace: string, taskId: string, checkpointId: string, failureMessage: string) => Promise<void>} consumeCheckpoint
+ * @property {(workspace: string, taskId: string, snapshotId: string, revision: number) => Promise<void>} markCheckpointApproved
+ * @property {(workspace: string, taskId: string, snapshotId: string) => Promise<void>} markCheckpointRejected
+ *
+ * @typedef {object} FleetTx Fleet lease, job and Git operation port.
+ * @property {() => Promise<number>} now Lease clock in epoch ms: the database clock (PostgreSQL) or the process clock (SQLite).
+ * @property {(workspace: string, initial: {fleet: object, updatedAt: string}) => Promise<void>} ensureFleet
+ * @property {(workspace: string) => Promise<object>} readFleetView
+ * @property {(workspace: string) => Promise<object | undefined>} lockFleetView Fleet view, row-locked where supported; undefined when absent.
+ * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
+ * @property {(workspace: string, key: string, entry: object) => Promise<void>} putIdempotent
+ * @property {(workspace: string, taskId: string) => Promise<boolean>} hasPendingGitOperation
+ * @property {(workspace: string, taskId: string) => Promise<{stateRow?: object, checkpoint?: object, review: object | null}>} readResumeContext
+ * @property {(workspace: string, taskId: string, checkpointId: string, failureMessage: string) => Promise<void>} consumeDispatchCheckpoint
+ * @property {(workspace: string, next: {revision: number, fleet: object, updatedAt: string}) => Promise<void>} saveFleet
+ * @property {(workspace: string, operationId: string) => Promise<object | undefined>} readGitOperation
+ * @property {(workspace: string, operationId: string) => Promise<object | undefined>} lockGitOperation
+ * @property {(intent: object) => Promise<void>} insertGitOperation Inserts a pending operation.
+ * @property {(workspace: string, operationId: string) => Promise<void>} completeGitOperation
+ *
+ * @typedef {{workspace: string, taskId: string, type: string, revision: number, actor: string, digest: string, at: string}} BoardEvent
+ *
+ * @typedef {object} BoardTx Coordination board port.
+ * @property {() => Promise<number>} now Board clock in epoch ms (the process clock on both databases).
+ * @property {(workspace: string, initial: {board: object, updatedAt: string}) => Promise<void>} ensureBoard
+ * @property {(workspace: string) => Promise<{workspace: string, revision: number, board: object, updatedAt: string}>} readBoard
+ * @property {(workspace: string) => Promise<{workspace: string, revision: number, board: object, updatedAt: string}>} lockBoard
+ * @property {(current: object) => object} conflictSnapshot Snapshot carried by a revision conflict.
+ * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
+ * @property {(workspace: string, key: string, response: object) => Promise<void>} putIdempotent
+ * @property {(workspace: string, next: {revision: number, board: object, updatedAt: string}) => Promise<void>} saveBoard
+ * @property {(event: BoardEvent) => Promise<void>} appendEvent
+ * @property {(workspace: string) => Promise<number>} lastEventId Highest event id of the workspace, 0 when none.
+ * @property {(workspace: string, cursor: number) => Promise<Array<object>>} listEvents At most 100 events after the cursor, ascending.
+ */
+export {};
