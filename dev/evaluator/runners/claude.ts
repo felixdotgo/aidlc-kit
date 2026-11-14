@@ -2,31 +2,16 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_RUNNER_TIMEOUT_MS, PROTOCOL_VERSION } from "../config.js";
-import { DOCTOR_TIMEOUT_MS, RUNNER_EVENT, TRANSPORT } from "../eval.js";
+import { RUNNER_EVENT, TRANSPORT } from "../eval.js";
 import { DRIVER_EVENT, ENV, PROVIDER } from "../../../src/model.js";
+import { classifyRunFailure, compact, readRunnerRequest, runDoctor, runnerTimeoutMs } from "./shared.js";
 
 const AGENTIC_SUITE_ID = "aidlc-official-agentic";
 const CLAUDE_NETWORK_TOOL = Object.freeze({ WEB_FETCH: "WebFetch", WEB_SEARCH: "WebSearch" } as const);
 
-if (process.argv.includes("--doctor")) {
-  const check = spawnSync(PROVIDER.CLAUDE, ["--version"], { encoding: "utf8", timeout: DOCTOR_TIMEOUT_MS, shell: false });
-  // spawnSync leaves stdout/stderr null when the CLI is missing (ENOENT); report that instead of crashing.
-  process.stdout.write(JSON.stringify({ available: !check.error && check.status === 0, driver: PROVIDER.CLAUDE, protocolVersion: PROTOCOL_VERSION.V2, version: (check.stdout ?? "").trim(), diagnostic: check.error?.message ?? (check.stderr ?? "").trim() }));
-  process.exit(check.error || check.status !== 0 ? 1 : 0);
-}
+if (process.argv.includes("--doctor")) runDoctor(PROVIDER.CLAUDE);
 
-let input = "";
-process.stdin.setEncoding("utf8");
-for await (const chunk of process.stdin) input += chunk;
-const request = JSON.parse(input) as { workspace: string; suiteId?: string; scenario: { turns: Array<{ input: string }> } };
-const compact = (value: unknown, limit = 320): string => {
-  const text = typeof value === "string" ? value : JSON.stringify(value);
-  return (text ?? "")
-    .replace(/\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY))=([^\s]+)/gi, "$1=[REDACTED]")
-    .replace(/\b(?:sk|ghp|github_pat)_[A-Za-z0-9_-]+\b/g, "[REDACTED]")
-    .replace(/\s+/g, " ").trim().slice(0, limit);
-};
+const request = await readRunnerRequest<{ workspace: string; suiteId?: string; scenario: { turns: Array<{ input: string }> } }>();
 const commandPermission = (command: unknown, args: unknown): string | undefined => {
   if (typeof command !== "string" || !Array.isArray(args) || !args.every((item) => typeof item === "string")) return undefined;
   const tokens = [command, ...args] as string[];
@@ -56,8 +41,14 @@ for (const turn of request.scenario.turns) {
   if (process.env[ENV.AIDLC_EVAL_MODEL]) args.push("--model", process.env[ENV.AIDLC_EVAL_MODEL]!);
   if (sessionId) args.push("--resume", sessionId);
   args.push(turn.input);
-  const run = spawnSync(PROVIDER.CLAUDE, args, { cwd: request.workspace, encoding: "utf8", timeout: Number(process.env[ENV.AIDLC_EVAL_TIMEOUT_MS] ?? DEFAULT_RUNNER_TIMEOUT_MS), env: process.env, shell: false });
-  if (run.error || run.status !== 0) { transport = run.error && "code" in run.error && run.error.code === "ETIMEDOUT" ? TRANSPORT.TIMEOUT : TRANSPORT.ERROR; const detail = run.error?.message || run.stderr.trim() || `Claude runner exited ${run.status}`; events.push({ type: RUNNER_EVENT.RUNNER_ERROR, detail }); diagnostics.push(detail); break; }
+  const run = spawnSync(PROVIDER.CLAUDE, args, { cwd: request.workspace, encoding: "utf8", timeout: runnerTimeoutMs(), env: process.env, shell: false });
+  const failure = classifyRunFailure(run, "Claude");
+  if (failure) {
+    transport = failure.transport;
+    events.push({ type: RUNNER_EVENT.RUNNER_ERROR, detail: failure.detail });
+    diagnostics.push(failure.detail);
+    break;
+  }
   for (const line of run.stdout.split("\n").filter(Boolean)) {
     const event = JSON.parse(line) as Record<string, unknown>; events.push(event);
     if (typeof event.session_id === "string") sessionId = event.session_id;
