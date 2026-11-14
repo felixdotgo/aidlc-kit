@@ -162,7 +162,7 @@ Fleet mode spreads the loop across machines through the coordination service: `r
 | `AIDLC_FLEET_GIT_REMOTE` | no | Git remote name; default `origin`. |
 | `AIDLC_FLEET_AGENT` | direct runner only | Lead provider when running `fleet-run.mjs` directly (default `codex`); `aidlc-kit loop` sets it from `loop.lead.provider`. Also the per-worker provider fallback. |
 | `AIDLC_FLEET_MAX_TURNS`, `AIDLC_FLEET_TURN_TIMEOUT_MS`, `AIDLC_FLEET_MAX_STALL_TURNS`, `AIDLC_FLEET_POLL_MS` | no | Override `loop.limits` and `loop.pollMs`. |
-| `AIDLC_MCP_TIMEOUT_MS`, `AIDLC_FLEET_REVISION_RETRIES` | no | Timeout of one coordination call (1000-600000 ms, default 20000) and retries after a revision conflict (0-10, default 2) of the fleet loop daemon ([Fleet environment](./command-reference.md#fleet-environment)). |
+| `AIDLC_MCP_TIMEOUT_MS`, `AIDLC_FLEET_REVISION_RETRIES` | no | Timeout of one coordination call (1000-600000 ms, default 20000) and retries after a revision conflict (0-10, default 2) in the fleet processes ([Fleet environment](./command-reference.md#fleet-environment)). |
 
 The lead is `loop.lead`. Do not export `AIDLC_FLEET_REVIEWER_TOKEN` in the lead shell; the daemon strips it from every lead and worker process.
 

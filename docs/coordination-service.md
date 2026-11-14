@@ -131,7 +131,7 @@ A small workspace-scoped Kanban board, separate from lifecycle state. Board task
 - Every write needs an `expectedRevision`, an `idempotencyKey`, and an absolute `clientProjectRoot`. The root only formats portable `nextActions` (absolute script paths, explicit `--root`); it grants no filesystem access or authority.
 - A stale revision returns the current projection for pull/rebase; a retry with the same idempotency key returns the original committed result.
 - Responses include `nextActions` for touched tasks, so remote callers follow the same item loop and stop classifications as the local CLI.
-- SQLite uses an immediate transaction and busy timeout; PostgreSQL locks the workspace row in a transaction.
+- SQLite uses an immediate transaction and busy timeout for writes; PostgreSQL locks the workspace row in a transaction. Read-only requests use a read transaction and do not take the SQLite write lock, except the first read of a workspace that does not exist yet, which creates it.
 
 Lifecycle invariants are checked across the whole before/after snapshot, not only touched task IDs:
 
@@ -160,7 +160,7 @@ In the service directory (`services/aidlc-coordination/`, or `.agents/aidlc-coor
 | `MCP_STATE_VERSION` | none | Version reported by the service; the Dockerfile sets it from the `APP_VERSION` build argument. |
 | `MCP_FLEET_ENABLED`, `MCP_FLEET_LEAD_TOKEN`, `MCP_FLEET_REVIEWER_TOKEN`, `MCP_FLEET_WORKER_TOKENS` | disabled | Fleet mode (`MCP_FLEET_ENABLED=1`) needs distinct lead, reviewer, and worker credentials of at least 24 characters; `MCP_FLEET_WORKER_TOKENS` is a JSON object mapping worker ids to tokens. |
 
-**Migrations.** The schema is a list of versioned migrations (`src/store/migrations.mjs` in the service directory) recorded in the `schema_migrations` table. Migration 1 is the original schema, so an existing database is adopted without any data change. Run `npm run migrate` (`node src/migrate.mjs`, same environment as the service) to apply pending migrations; it prints `{"applied":[<versions>]}`. By default the service also applies them once at start-up.
+**Migrations.** The schema is a list of versioned migrations (`src/store/migrations.mjs` in the service directory) recorded in the `schema_migrations` table. Migration 1 is the original schema, so an existing database is adopted without any data change. Run `npm run migrate` (`node src/migrate.mjs`) to apply pending migrations; it prints `{"applied":[<versions>]}`. It needs only the database settings (`MCP_STATE_DATABASE`, `MCP_STATE_SQLITE_PATH`, `MCP_STATE_POSTGRES_URL`) and neither reads nor checks host, port, auth token, or fleet settings. By default the service also applies them once at start-up.
 
 **Shutdown.** The first `SIGINT` or `SIGTERM` stops accepting connections, waits for in-flight requests, closes the repositories, and exits `0`. The process exits non-zero if that takes longer than 10 s, and a second signal exits immediately.
 
@@ -175,7 +175,7 @@ In the service directory (`services/aidlc-coordination/`, or `.agents/aidlc-coor
 **Image.**
 
 - Two stages on the same base, `ARG NODE_IMAGE` (default `node:24-bookworm-slim` pinned by digest; override with `--build-arg NODE_IMAGE=…`), matching the `better-sqlite3` ABI. Non-root `node` user; `ARG APP_VERSION` is stamped into the image label and `MCP_STATE_VERSION`.
-- Entry point `node src/main.mjs`. `HEALTHCHECK` against `/healthz` on `MCP_STATE_PORT`; the compose `aidlc-coordination` and `fleet-coordination` services define matching healthchecks. `.dockerignore` keeps `node_modules`, tests, `.env*`, and database files out of the build context.
+- Entry point `node src/main.mjs` (`node src/server.mjs` still starts the service by delegating to it). `HEALTHCHECK` against `/healthz` on `MCP_STATE_PORT`; the compose `aidlc-coordination` and `fleet-coordination` services define matching healthchecks. `.dockerignore` keeps `node_modules`, tests, `.env*`, and database files out of the build context.
 - `compose.yaml` services: `aidlc-coordination` (SQLite), `postgres` (profiles `postgres` and `fleet`), and under the `fleet` profile `migrate-fleet` and `fleet-coordination`. `migrate` and `migrate-fleet` run `node src/migrate.mjs` once and the app waits for them.
 
 ## Related

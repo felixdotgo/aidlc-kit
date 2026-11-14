@@ -138,7 +138,7 @@ A shared strict argv parser validates command shape before root discovery, lock 
 
 | Part | Modules | Responsibility |
 | --- | --- | --- |
-| Entry points | `src/main.mjs` (loads configuration, migrates or checks the schema, listens, installs shutdown handlers), `src/migrate.mjs` (`npm run migrate`), `src/server.mjs` (`createApp` and `buildServer` only; importing it has no side effects) | Process wiring. |
+| Entry points | `src/main.mjs` (loads configuration, migrates or checks the schema, listens, installs shutdown handlers), `src/migrate.mjs` (`npm run migrate`), `src/server.mjs` (`createApp` and `buildServer`; importing it has no side effects, running it directly delegates to `main.mjs`) | Process wiring. |
 | Configuration | `src/config.mjs`, `src/shutdown.mjs` | The only module that reads the environment (`loadConfig`); graceful shutdown. |
 | Domain | `src/domain/` (`state-rules`, `gates`, `fleet-commands`, `board`) | Pure rules: no I/O. |
 | Use cases | `src/usecases/` (`state`, `state-gates`, `state-common`, `fleet`, `board`, `repositories`) | One script per use case, written once as `(tx, input) => result` over a transaction port (`StateTx`, `FleetTx`, `BoardTx`, defined in `src/store/tx.mjs`). `repositories.mjs` builds the repository facades that run one use case per call in one transaction. |

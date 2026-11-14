@@ -45,7 +45,7 @@ Three layouts: source (`assets/aidlc/`, `skills/`), bundle (`dist/assets/.agents
 
 | Command | Purpose |
 | --- | --- |
-| `npm run build` | Bundle workflow assets and compile TypeScript into `dist/`. |
+| `npm run build` | Bundle workflow assets and compile TypeScript into `dist/`, then run `scripts/finalize-dist.mjs`, which restores the verbatim `.mjs` copies after `tsc` and removes emitted `.d.mts` (`test/unit/dist-verbatim.test.ts` checks the copies are byte-identical). |
 | `npm run sync-core` | Copy every entry of `CORE_COPIES` (`scripts/core-manifest.mjs`) into `services/aidlc-coordination/src/` byte-identically, removing stale files in copied directories. |
 | `npm run lint` | Type-check without emitting files. |
 | `npm test` | Build, then run all compiled unit tests (Node test runner). |
