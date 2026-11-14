@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { effectiveClaimState } from "./claims.mjs";
 import { writeAtomic } from "./fs-safe.mjs";
 import { acquireHolder, describeHolder } from "./loop-holder.mjs";
 import { resolveTaskRuntimeRead, taskRuntimePath } from "./task-runtime.mjs";
@@ -81,7 +82,7 @@ export const ASSIGNMENT_STATE_LABELS = Object.freeze({
 /** Display state computed at read time: a `leased` claim past its
  * leaseExpiresAt shows as `expired` (mutations persist it as `uncertain`). */
 export function effectiveAssignmentState(assignment, now = Date.now()) {
-  return assignment.state === CLAIM_STATUS.LEASED && Date.parse(assignment.leaseExpiresAt) <= now ? CLAIM_EFFECTIVE_STATE.EXPIRED : assignment.state;
+  return effectiveClaimState(assignment.state, assignment.leaseExpiresAt, now);
 }
 
 const reconcileCommand = (taskId) => `node .agents/aidlc/scripts/assignment.mjs reconcile ${taskId}`;

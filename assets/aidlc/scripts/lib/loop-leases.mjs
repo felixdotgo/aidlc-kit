@@ -6,9 +6,10 @@
 import { lstatSync, readdirSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ASSIGNMENT_STATE_LABELS, assignmentReadPath, assignmentRemedy, showLocalAssignments } from "./assignment-store.mjs";
+import { CLAIM_SOURCE, formatLeaseDuration, toClaim } from "./claims.mjs";
 import { isRegularFile, legacyTaskRuntimePath, taskRuntimePath } from "./task-runtime.mjs";
 import { CLEAR_STALE_COMMAND, clearStaleHolder, explainHolder, formatAge, GUARD_STALE_MS, LEASE_TTL_MS, LOCK_TTL_MS, pidAlive, readGuard, readHolder } from "./loop-holder.mjs";
-import { CLAIM_EFFECTIVE_STATE, CLAIM_STATUS, HOLDER_ACTIVITY, ID_PATTERN, JOB_STATUS, LEASE_ENTRY_CATEGORY, LEASE_ENTRY_KIND, LEASE_STATE } from "./constants/index.mjs";
+import { CLAIM_EFFECTIVE_STATE, CLAIM_STATUS, HOLDER_ACTIVITY, ID_PATTERN, LEASE_ENTRY_CATEGORY, LEASE_ENTRY_KIND, LEASE_STATE, REMOTE_LEASE_MS } from "./constants/index.mjs";
 
 export const LEASES_SCHEMA_VERSION = 1;
 const STATE_LOCK_STALE_MS = 30000;
@@ -83,6 +84,27 @@ function claimState(effective) {
   return effective;
 }
 
+const REPORTABLE_STATES = [CLAIM_STATUS.LEASED, CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN];
+
+// The one formatting path for a `Claim` from either backend. Only the backend
+// extras differ: local claims carry the record path, reason, paths and heartbeat.
+function claimEntry(claim, { path, reason, blocks, remedy }) {
+  const local = claim.source === CLAIM_SOURCE.LOCAL;
+  const state = claimState(claim.effectiveState);
+  const holder = local
+    ? { worker: claim.workerId, assignmentId: claim.id, attempt: claim.attempt, ownedPaths: claim.ownedPaths, persistedState: claim.state, effectiveState: claim.effectiveState }
+    : { worker: claim.workerId, jobId: claim.id, jobEpoch: claim.epoch, attempt: claim.attempt, persistedState: claim.state };
+  const entry = { category: local ? LEASE_ENTRY_CATEGORY.CLAIM : LEASE_ENTRY_CATEGORY.FLEET_JOB, kind: LEASE_ENTRY_KIND.CLAIM, scope: `item:${claim.taskId}/${claim.itemId}` };
+  if (local) Object.assign(entry, { path });
+  entry.state = state;
+  if (local) entry.reason = reason;
+  entry.holder = holder;
+  if (local) entry.heartbeatAt = claim.updatedAt;
+  Object.assign(entry, { expiresAt: claim.leaseExpiresAt, blocks, remedy });
+  if (local) Object.assign(entry, { clearable: false, ttlMs: null });
+  return entry;
+}
+
 function collectClaims(root, taskId) {
   const out = [];
   let value, recordPath;
@@ -91,17 +113,14 @@ function collectClaims(root, taskId) {
     return [{ category: LEASE_ENTRY_CATEGORY.CLAIM, kind: LEASE_ENTRY_KIND.CLAIM, scope: `assignments:${taskId}`, path: recordPath ?? join(assignmentsDir(root), `${taskId}.json`), state: LEASE_STATE.CORRUPT, reason: error.message, holder: null, heartbeatAt: null, expiresAt: null, blocks: `every assignment command for ${taskId}`, remedy: "Inspect the file by hand; leases never edits assignment records", clearable: false, ttlMs: null }];
   }
   for (const assignment of value.assignments) {
-    if (![CLAIM_STATUS.LEASED, CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN].includes(assignment.state)) continue;
-    const effective = assignment.effectiveState;
-    out.push({
-      category: LEASE_ENTRY_CATEGORY.CLAIM, kind: LEASE_ENTRY_KIND.CLAIM, scope: `item:${taskId}/${assignment.itemId}`, path: recordPath,
-      state: claimState(effective), reason: ASSIGNMENT_STATE_LABELS[effective] ?? effective,
-      holder: { worker: assignment.workerId, assignmentId: assignment.id, attempt: assignment.attempt, ownedPaths: assignment.ownedPaths, persistedState: assignment.state, effectiveState: effective },
-      heartbeatAt: assignment.updatedAt ?? null, expiresAt: assignment.leaseExpiresAt,
-      blocks: `item ${assignment.itemId} and paths ${assignment.ownedPaths.join(", ")} for other workers`,
+    if (!REPORTABLE_STATES.includes(assignment.state)) continue;
+    const claim = toClaim.fromAssignment(assignment);
+    out.push(claimEntry(claim, {
+      path: recordPath,
+      reason: ASSIGNMENT_STATE_LABELS[claim.effectiveState] ?? claim.effectiveState,
+      blocks: `item ${claim.itemId} and paths ${claim.ownedPaths.join(", ")} for other workers`,
       remedy: assignmentRemedy(taskId, assignment),
-      clearable: false, ttlMs: null,
-    });
+    }));
   }
   return out;
 }
@@ -186,14 +205,18 @@ export function summarizeFleet(fleet, { taskId, now = Date.now() } = {}) {
   for (const id of [...tasks].sort()) {
     const lead = fleet.leads?.[id];
     const supervisor = fleet.supervisors?.[id];
-    if (lead) entries.push({ category: LEASE_ENTRY_CATEGORY.FLEET_LEAD, kind: LEASE_ENTRY_KIND.LEASE, scope: `task:${id}`, state: live(lead.expiresAt), holder: { actor: lead.actor ?? null, leadEpoch: lead.epoch, ...(supervisor && supervisor.epoch !== lead.epoch ? { supervisorEpoch: supervisor.epoch } : {}) }, expiresAt: lead.expiresAt ?? null, blocks: `another lead for ${id}`, remedy: live(lead.expiresAt) === LEASE_STATE.LIVE ? "Stop the `loop start` on the lead machine or wait for the lease to expire (5 minutes without heartbeat)" : "Expired: the next `loop start` takes over" });
+    if (lead) entries.push({ category: LEASE_ENTRY_CATEGORY.FLEET_LEAD, kind: LEASE_ENTRY_KIND.LEASE, scope: `task:${id}`, state: live(lead.expiresAt), holder: { actor: lead.actor ?? null, leadEpoch: lead.epoch, ...(supervisor && supervisor.epoch !== lead.epoch ? { supervisorEpoch: supervisor.epoch } : {}) }, expiresAt: lead.expiresAt ?? null, blocks: `another lead for ${id}`, remedy: live(lead.expiresAt) === LEASE_STATE.LIVE ? `Stop the \`loop start\` on the lead machine or wait for the lease to expire (${formatLeaseDuration(REMOTE_LEASE_MS.DEFAULT)} without heartbeat)` : "Expired: the next `loop start` takes over" });
     else if (supervisor) entries.push({ category: LEASE_ENTRY_CATEGORY.FLEET_SUPERVISOR, kind: LEASE_ENTRY_KIND.LEASE, scope: `task:${id}`, state: live(supervisor.expiresAt), holder: { actor: supervisor.actor ?? null, supervisorEpoch: supervisor.epoch }, expiresAt: supervisor.expiresAt ?? null, blocks: `another supervisor for ${id}`, remedy: "Stop the other `loop start` or wait for the lease to expire" });
   }
   for (const job of Object.values(fleet?.jobs ?? {}).sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
     if (taskId !== undefined && job.taskId !== taskId) continue;
-    if (![JOB_STATUS.LEASED, JOB_STATUS.UNCERTAIN, JOB_STATUS.REPORTED].includes(job.state)) continue;
-    const state = job.state === JOB_STATUS.LEASED ? live(job.expiresAt) : job.state === JOB_STATUS.UNCERTAIN ? LEASE_STATE.EXPIRED : LEASE_STATE.LIVE;
-    entries.push({ category: LEASE_ENTRY_CATEGORY.FLEET_JOB, kind: LEASE_ENTRY_KIND.CLAIM, scope: `item:${job.taskId}/${job.itemId}`, state, holder: { worker: job.workerId, jobId: job.id, jobEpoch: job.epoch ?? null, attempt: job.attempt ?? null, persistedState: job.state }, expiresAt: job.expiresAt ?? null, blocks: `item ${job.itemId} for other workers`, remedy: state === LEASE_STATE.LIVE ? "Wait for the worker to report" : "The lead reconciles it on its next run" });
+    if (!REPORTABLE_STATES.includes(job.state)) continue;
+    const claim = toClaim.fromJob(job, now);
+    const live = claimState(claim.effectiveState) === LEASE_STATE.LIVE;
+    entries.push(claimEntry(claim, {
+      blocks: `item ${claim.itemId} for other workers`,
+      remedy: live ? "Wait for the worker to report" : "The lead reconciles it on its next run",
+    }));
   }
   return entries;
 }
