@@ -77,6 +77,25 @@ export const setDbMeta = (db, key, value) => {
   db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
 };
 
+/** Reads several meta keys in ONE statement (a consistent snapshot); absent keys are missing from the result. */
+export const dbMetaValues = (db, keys) => {
+  const rows = db.prepare(`SELECT key, value FROM meta WHERE key IN (${keys.map(() => "?").join(", ")})`).all(...keys);
+  return Object.fromEntries(rows.map((row) => [row.key, row.value]));
+};
+
+/** Runs `work` in one write transaction (committed on return, rolled back when it throws). */
+export const inDbTransaction = (db, work) => {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = work();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+};
+
 export const dbHasState = (db, workspace = workspaceKey) => Boolean(db.prepare("SELECT 1 FROM state_workspaces WHERE workspace = ?").get(workspace));
 
 /** Returns the stored raw state value, or `undefined` when no row exists yet. */
