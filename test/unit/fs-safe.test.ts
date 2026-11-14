@@ -66,3 +66,17 @@ test("writeAtomic leaves no temp file and keeps the old content when it fails", 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("writeProjection replaces a file atomically without leaving a temp file", async () => {
+  const { writeProjection } = await import("../../assets/aidlc/scripts/lib/fs-safe.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "aidlc-fs-projection-"));
+  try {
+    const target = join(dir, "nested", "view.json");
+    writeProjection(target, "one");
+    writeProjection(target, "two");
+    assert.equal(readFileSync(target, "utf8"), "two");
+    assert.deepEqual(readdirSync(join(dir, "nested")), ["view.json"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

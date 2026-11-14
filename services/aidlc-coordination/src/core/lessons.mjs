@@ -3,7 +3,7 @@
  */
 import { existsSync } from "node:fs";
 import { LESSON_DISPOSITION, PHASE, TASK_STATUS } from "../constants/index.mjs";
-import { assertNoSymlinkPath, writeAtomic } from "../fs-safe.mjs";
+import { assertNoSymlinkPath, writeProjection } from "../fs-safe.mjs";
 import { LESSON_INDEX_REL, lessonIndexPath } from "./paths.mjs";
 import { loadState, loadTask } from "./persist.mjs";
 import { audited, digest, parseJsonFile, tokens } from "./shared.mjs";
@@ -92,7 +92,7 @@ const allLessons = (root, state) => [
 export const rebuildLessonIndex = (root, state = loadState(root)) => {
   const index = createLessonIndex(allLessons(root, state), lessonStateDigest(state));
   assertNoSymlinkPath(root, LESSON_INDEX_REL);
-  writeAtomic(lessonIndexPath(root), `${JSON.stringify(index, null, 2)}\n`);
+  writeProjection(lessonIndexPath(root), `${JSON.stringify(index, null, 2)}\n`);
   return index;
 };
 

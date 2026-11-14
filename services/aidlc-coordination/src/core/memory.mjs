@@ -3,7 +3,7 @@
  */
 import { existsSync } from "node:fs";
 import { ID_PATTERN, PHASE } from "../constants/index.mjs";
-import { assertNoSymlinkPath, writeAtomic } from "../fs-safe.mjs";
+import { assertNoSymlinkPath, writeProjection } from "../fs-safe.mjs";
 import { MEMORY_REGISTRY_REL, memoryRegistryPath } from "./paths.mjs";
 import { loadState, loadTask } from "./persist.mjs";
 import { invalidAreas, iso, parseJsonFile, text } from "./shared.mjs";
@@ -74,7 +74,7 @@ export const loadMemoryRegistry = (root) => {
 export const saveMemoryRegistry = (root, registry) => {
   const normalized = validateMemoryRegistry(registry);
   assertNoSymlinkPath(root, MEMORY_REGISTRY_REL);
-  writeAtomic(memoryRegistryPath(root), `${JSON.stringify(normalized, null, 2)}\n`);
+  writeProjection(memoryRegistryPath(root), `${JSON.stringify(normalized, null, 2)}\n`);
 };
 
 const entryLine = (entry) => {

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { assertNoSymlinkPath, writeAtomic } from "./fs-safe.mjs";
+import { assertNoSymlinkPath, writeProjection } from "./fs-safe.mjs";
 import { nextAction } from "./store.mjs";
 import { listFeaturesFromDb, loadFeatureFromDb, openStateDb, saveFeatureToDb } from "./store-sqlite.mjs";
 import { ID_PATTERN, NEXT_ACTION, TASK_STATUS } from "./constants/index.mjs";
@@ -62,7 +62,7 @@ export const saveFeature = (root, feature, state) => {
   const db = openStateDb(root);
   saveFeatureToDb(db, feature.id, feature);
   const path = safePath(root, feature.id);
-  writeAtomic(path, `${JSON.stringify(feature, null, 2)}\n`);
+  writeProjection(path, `${JSON.stringify(feature, null, 2)}\n`);
   return feature;
 };
 export const readyFeatureTasks = (feature, state) => {

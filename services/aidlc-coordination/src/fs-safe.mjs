@@ -52,21 +52,23 @@ const syncDirectory = (directory) => {
 /**
  * Write `content` (string or Buffer) to `path` atomically: unique temp file next to it, fsync, rename, fsync the directory.
  * The temp file is removed when anything fails. `options.mode` is the file mode (default: the process umask);
- * `options.createDirectory` (default true) creates the parent directory first.
+ * `options.createDirectory` (default true) creates the parent directory first. `options.durable` (default true)
+ * controls the two fsync calls: pass false for a projection that is regenerated from an authoritative store.
  */
 export const writeAtomic = (path, content, options = {}) => {
   const directory = dirname(path);
+  const durable = options.durable ?? true;
   if (options.createDirectory ?? true) mkdirSync(directory, { recursive: true });
   const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
   let fd;
   try {
     fd = options.mode === undefined ? openSync(temporary, EXCLUSIVE_CREATE) : openSync(temporary, EXCLUSIVE_CREATE, options.mode);
     writeFileSync(fd, content);
-    fsyncSync(fd);
+    if (durable) fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
     renameSync(temporary, path);
-    syncDirectory(directory);
+    if (durable) syncDirectory(directory);
   } finally {
     if (fd !== undefined) closeSync(fd);
     try {
@@ -76,3 +78,9 @@ export const writeAtomic = (path, content, options = {}) => {
     }
   }
 };
+
+/**
+ * Atomically replace a projection file: a file regenerated on every save from an authoritative store (the state
+ * database), so it is written without fsync. A crash can at worst leave the previous complete version.
+ */
+export const writeProjection = (path, content, options = {}) => writeAtomic(path, content, { ...options, durable: false });

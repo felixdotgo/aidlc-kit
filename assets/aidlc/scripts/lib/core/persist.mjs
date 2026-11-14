@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ENV, STATE_SCHEMA_VERSION } from "../constants/index.mjs";
-import { assertNoSymlinkPath, writeAtomic } from "../fs-safe.mjs";
+import { assertNoSymlinkPath, writeProjection } from "../fs-safe.mjs";
 import {
   dbHasState, dbMetaValues, inDbTransaction, loadArchiveFromDb, loadStateFromDb, openStateDb, saveArchiveToDb, saveStateToDb, setDbMeta,
   sqliteDbPath
@@ -152,7 +152,7 @@ const writeArchiveRecord = (root, task, content, summary, persisted) => {
   const path = join(resolve(root), summary.record);
   assertNoSymlinkPath(root, summary.record);
   if (!existsSync(path)) {
-    writeAtomic(path, content);
+    writeProjection(path, content);
     return;
   }
   const current = readFileSync(path, "utf8");
@@ -172,7 +172,7 @@ const writeArchiveRecord = (root, task, content, summary, persisted) => {
     || orphan.id !== task.id
     || orphan.createdAt !== task.createdAt;
   if (conflicts) throw new Error(`Archived task record conflicts: ${task.id}`);
-  writeAtomic(path, content);
+  writeProjection(path, content);
 };
 
 /** Move every terminal task of `normalized` into its archive record and catalog summary; returns the archived ids. */
@@ -208,7 +208,7 @@ export const saveState = (root, state) => {
     setDbMeta(db, CHECKPOINT_PENDING_META_KEY, checkpointDigest);
   });
   assertNoSymlinkPath(root, STATE_FILE_REL);
-  writeAtomic(statePath(root), content);
+  writeProjection(statePath(root), content);
   inDbTransaction(db, () => {
     setDbMeta(db, CHECKPOINT_DIGEST_META_KEY, checkpointDigest);
     setDbMeta(db, CHECKPOINT_PENDING_META_KEY, NO_DIGEST);

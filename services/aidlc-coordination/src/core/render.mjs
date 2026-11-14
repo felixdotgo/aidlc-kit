@@ -3,7 +3,7 @@
  */
 import { join, resolve } from "node:path";
 import { DECISION_STATUS, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, GATE, ITEM_STATUS, OUTPUT_FORMAT } from "../constants/index.mjs";
-import { assertNoSymlinkPath, writeAtomic } from "../fs-safe.mjs";
+import { assertNoSymlinkPath, writeProjection } from "../fs-safe.mjs";
 import { loadState } from "./persist.mjs";
 
 /** Gate view schema version. */
@@ -82,7 +82,7 @@ export const renderViews = (root, state = loadState(root), selected = Object.val
   for (const task of selected) {
     if (!task.artifacts.workplan) continue;
     assertNoSymlinkPath(root, task.artifacts.workplan);
-    writeAtomic(join(resolve(root), task.artifacts.workplan), renderWorkplan(task));
+    writeProjection(join(resolve(root), task.artifacts.workplan), renderWorkplan(task));
   }
 };
 

@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { GATE, PHASE, SETTLED_ITEM_STATUSES, STATE_SCHEMA_VERSION, TASK_STATUS } from "../constants/index.mjs";
-import { assertNoSymlinkPath, writeAtomic } from "../fs-safe.mjs";
+import { assertNoSymlinkPath, writeProjection } from "../fs-safe.mjs";
 import { archivedSummary, taskRecordContent } from "./archive.mjs";
 import { hasReview, hasVerification } from "./evidence.mjs";
 import { rebuildLessonIndex } from "./lessons.mjs";
@@ -49,7 +49,7 @@ const writeMigratedRecords = (root, records) => {
     if (existsSync(path)) {
       if (readFileSync(path, "utf8") !== record.content) throw new Error(`Archived task record conflicts: ${record.path}`);
     } else {
-      writeAtomic(path, record.content);
+      writeProjection(path, record.content);
     }
   }
 };

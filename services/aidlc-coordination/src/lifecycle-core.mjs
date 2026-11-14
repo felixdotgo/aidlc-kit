@@ -2,7 +2,7 @@
  * Responsibility: the canonical lifecycle core's public surface. This barrel re-exports the cohesive modules under `./core/`
  * so every importer (installed scripts, runtime, TypeScript facade, coordination service) keeps one stable import path.
  */
-export { assertNoSymlinkPath, safeResolvedPath, writeAtomic } from "./fs-safe.mjs";
+export { assertNoSymlinkPath, safeResolvedPath, writeProjection as writeAtomic } from "./fs-safe.mjs";
 export { archivedSummary, taskRecordContent } from "./core/archive.mjs";
 export {
   buildBoundary, hasApproval, hasAreaVerification, hasCurrentBuildApproval, hasReview, hasVerification, latestApproval, repairBounds
