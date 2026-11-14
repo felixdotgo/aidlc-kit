@@ -7,12 +7,13 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { clientConstantsScript } from "./client-constants.js";
+import { CLIENT_SCRIPT, CLIENT_SCRIPT_DEPENDENCIES, type ClientScriptName } from "./ui-constants.js";
 
 const CSS = "text/css; charset=utf-8";
 const JS = "text/javascript; charset=utf-8";
 
-/** Client scripts, loaded as classic scripts in this order: `common` first, page scripts after. */
-export type ClientScript = "common" | "dashboard" | "detail" | "live-log" | "changes" | "constants";
+/** Client scripts (classic scripts, whitelisted below); their load order comes from `CLIENT_SCRIPT_DEPENDENCIES`. */
+export type ClientScript = ClientScriptName;
 
 const CONSTANTS_ROUTE = "/assets/constants.js";
 
@@ -20,7 +21,9 @@ const ASSETS = new Map<string, { file: string; contentType: string }>([
   [CONSTANTS_ROUTE, { file: "constants.js", contentType: JS }],
   ["/assets/bulma.css", { file: "bulma.min.css", contentType: CSS }],
   ["/assets/dashboard.css", { file: "dashboard.css", contentType: CSS }],
-  ...(["common", "dashboard", "detail", "live-log", "changes"] satisfies ClientScript[]).map((name) => [`/assets/${name}.js`, { file: `${name}.js`, contentType: JS }] as const),
+  ...Object.values(CLIENT_SCRIPT)
+    .filter((name) => name !== CLIENT_SCRIPT.CONSTANTS)
+    .map((name) => [`/assets/${name}.js`, { file: `${name}.js`, contentType: JS }] as const),
 ]);
 
 const cache = new Map<string, { body: string; version: string }>();
@@ -37,6 +40,28 @@ const load = (route: string, file: string): { body: string; version: string } =>
   const entry = { body, version: createHash("sha256").update(body).digest("hex").slice(0, 12) };
   cache.set(route, entry);
   return entry;
+};
+
+/**
+ * The scripts a page loads, in order: `constants` first, then each requested script preceded by everything it
+ * depends on (`CLIENT_SCRIPT_DEPENDENCIES`), every script once. Throws on a dependency cycle.
+ */
+export const scriptLoadOrder = (
+  requested: readonly ClientScript[],
+  dependencies: Readonly<Record<ClientScript, readonly ClientScript[]>> = CLIENT_SCRIPT_DEPENDENCIES
+): ClientScript[] => {
+  const order: ClientScript[] = [];
+  const visiting = new Set<ClientScript>();
+  const visit = (name: ClientScript): void => {
+    if (order.includes(name)) return;
+    if (visiting.has(name)) throw new Error(`client script dependency cycle at ${name}`);
+    visiting.add(name);
+    for (const dependency of dependencies[name]) visit(dependency);
+    visiting.delete(name);
+    order.push(name);
+  };
+  for (const name of [CLIENT_SCRIPT.CONSTANTS, ...requested]) visit(name);
+  return order;
 };
 
 /** The whitelisted asset for a request path, or undefined (the caller answers 404). */

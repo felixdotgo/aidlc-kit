@@ -8,7 +8,7 @@
  * (the side panel is injected and re-rendered), stops the stream of a log that is
  * removed or hidden (closed side panel), and restarts it when shown again.
  * Event data only ever reaches the DOM through textContent.
- * Loaded after common.js (uses its `liveRefresh` when present).
+ * Loaded after settings.js and live.js (uses AIDLC_UI.settings and AIDLC_UI.live.refresh).
  */
 (() => {
   const { LOOP_EVENT, LOG_ACTOR, LOG_TONE, LOG_FILTER, LOG_LINES, COMMAND_STATUS, LOOP_RUN_STATE, GATE, STORAGE_KEY } = AIDLC;
@@ -136,10 +136,10 @@
 
   /* ---- Rendering ---- */
   // Page-level filter/raw choice; until the user picks one here, the Settings defaults
-  // (`logFilter`, `logRaw` in window.aidlcSettings) apply.
+  // (`logFilter`, `logRaw` in AIDLC_UI.settings) apply.
   const PREFS_KEY = STORAGE_KEY.LIVE_LOG_PREFS;
   const settingsDefaults = () => {
-    const settings = window.aidlcSettings && typeof window.aidlcSettings.get === "function" ? window.aidlcSettings.get() : {};
+    const settings = AIDLC_UI.settings.get();
     return { filter: settings.logFilter === LOG_FILTER.ALL ? LOG_FILTER.ALL : LOG_FILTER.IMPORTANT, raw: settings.logRaw === true };
   };
   const readPrefs = () => {
@@ -174,9 +174,8 @@
   const STATE_EVENTS = new Set([LOOP_EVENT.TURN_END, LOOP_EVENT.LIFECYCLE_COMMAND, LOOP_EVENT.GATE, LOOP_EVENT.WAITING, LOOP_EVENT.DAEMON_TURN, LOOP_EVENT.DAEMON_TURN_ERROR, LOOP_EVENT.LOOP_STOPPED, LOOP_EVENT.JOB_INTEGRATED]);
   let refreshTimer = 0;
   const refreshSoon = () => {
-    if (typeof liveRefresh !== "function") return;
     clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => liveRefresh(), REFRESH_DEBOUNCE_MS);
+    refreshTimer = setTimeout(() => AIDLC_UI.live.refresh(), REFRESH_DEBOUNCE_MS);
   };
 
   const instances = new Map();

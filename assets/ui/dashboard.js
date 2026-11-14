@@ -1,6 +1,6 @@
 /*
  * Loop dashboard page: kanban/list view toggle, client-side filters, and the
- * collapsible done column. Loaded after common.js (uses its `live` hooks).
+ * collapsible done column. Loaded after live.js (uses AIDLC_UI.live.hooks).
  */
 /* ---- Dashboard view state (re-applied after every live update) ---- */
 const viewKey = AIDLC.STORAGE_KEY.VIEW;
@@ -50,7 +50,7 @@ const clearFilters = () => {
   ["task-search", "filter-status", "filter-risk"].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ""; });
   applyFilter();
 };
-live.hooks.push(() => { applyView(currentView()); applyFilter(); });
+AIDLC_UI.live.hooks.push(() => { applyView(currentView()); applyFilter(); });
 
 document.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target : null;

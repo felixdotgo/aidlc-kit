@@ -4,13 +4,13 @@
  */
 import { createHash } from "node:crypto";
 import { LOOP_MODE, UI_BODY_LIMIT_BYTES, type WorkflowState } from "../../model.js";
-import { scriptTag, stylesheetTag, type ClientScript } from "../assets.js";
+import { scriptLoadOrder, scriptTag, stylesheetTag, type ClientScript } from "../assets.js";
 import { daemonHealth, daemonStatus, type DaemonError } from "../daemon.js";
 import { pendingFeedback } from "../data.js";
 import { escapeHtml } from "../http.js";
 import { isWaitingAtGate } from "../task-state.js";
 import type { UiAuthorityMode } from "../options.js";
-import { CLIENT_SCRIPT, LIVE_REGION, LOG_FILTER, OPEN_CARDS, STORAGE_KEY, THEME, VIEW_MODE } from "../ui-constants.js";
+import { LIVE_REGION, LOG_FILTER, OPEN_CARDS, STORAGE_KEY, THEME, VIEW_MODE } from "../ui-constants.js";
 import { feedbackPill, gateLabel, pill, relativeTime } from "./components.js";
 
 /** `task` marks a task detail page: live updates refresh that task's regions. The
@@ -31,8 +31,12 @@ ${stylesheetTag("dashboard")}
 </head>
 <body${task ? ` data-task="${escapeHtml(task)}"` : ""} data-notify-page="${NOTIFY_PAGE}">`;
 
-/** Classic `<script src>` tags in load order (`common` first; page scripts after it). */
-export const pageScripts = (...names: ClientScript[]): string => [CLIENT_SCRIPT.CONSTANTS, ...names.filter((name) => name !== CLIENT_SCRIPT.CONSTANTS)].map(scriptTag).join("\n");
+/**
+ * Classic `<script src>` tags in load order: `constants` first, then the shared `AIDLC_UI` modules each requested
+ * script needs (settings, http, notify, modal, morph, drawer, live, ...), then the requested scripts. The order is
+ * derived from the dependency table in `ui-constants.ts` by `scriptLoadOrder`.
+ */
+export const pageScripts = (...names: ClientScript[]): string => scriptLoadOrder(names).map(scriptTag).join("\n");
 
 /* ---------------------------------------------------------------------------
  * Live regions: server-rendered fragments the client polls and morphs in place.

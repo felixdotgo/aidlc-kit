@@ -2,13 +2,13 @@
  * Task changes page. The diff is server-rendered (and escaped); this script only
  * filters the item sections in place when the selector changes (the form still
  * works without it), scrolls smoothly to a file, and applies the diff display
- * settings from aidlcSettings: `diffWrap` toggles `is-wrapped` on the diff
+ * settings from AIDLC_UI.settings: `diffWrap` toggles `is-wrapped` on the diff
  * containers; `diffIgnoreWs` reloads the page with `?ws=ignore`, which the server
- * maps to `git diff -w`. Loaded after common.js.
+ * maps to `git diff -w`. Loaded after settings.js.
  */
 (() => {
   const TARGET_HIGHLIGHT_MS = 1500;
-  const settings = window.aidlcSettings;
+  const settings = AIDLC_UI.settings;
   const select = document.querySelector("[data-changes-select]");
   const submit = document.querySelector("[data-changes-submit]");
   const showItem = (item) => {
@@ -28,32 +28,30 @@
     document.querySelectorAll(".ad-changes-diff").forEach((diff) => diff.classList.toggle("is-wrapped", Boolean(wrap)));
   };
 
-  if (settings) {
-    const current = settings.get();
-    applyWrap(current.diffWrap);
-    // The whitespace mode is a server-side diff option: the saved setting wins over the URL.
-    if (current.diffIgnoreWs !== wsInUrl()) { location.replace(wsUrl(current.diffIgnoreWs)); return; }
-    const options = document.querySelector("[data-changes-options]");
-    const wrapToggle = document.querySelector("[data-changes-wrap]");
-    const wsToggle = document.querySelector("[data-changes-ws]");
-    if (options) options.hidden = false;
-    if (wrapToggle) {
-      wrapToggle.checked = current.diffWrap;
-      wrapToggle.addEventListener("change", () => settings.set({ diffWrap: wrapToggle.checked }));
-    }
-    if (wsToggle) {
-      wsToggle.checked = current.diffIgnoreWs;
-      wsToggle.addEventListener("change", () => settings.set({ diffIgnoreWs: wsToggle.checked }));
-    }
-    // Covers the toggles here, the Settings dialog, and another tab saving.
-    settings.onChange((next, changed) => {
-      if (changed.includes(AIDLC.SETTING_KEY.DIFF_WRAP)) { applyWrap(next.diffWrap); if (wrapToggle) wrapToggle.checked = next.diffWrap; }
-      if (changed.includes(AIDLC.SETTING_KEY.DIFF_IGNORE_WS)) {
-        if (wsToggle) wsToggle.checked = next.diffIgnoreWs;
-        if (next.diffIgnoreWs !== wsInUrl()) location.assign(wsUrl(next.diffIgnoreWs));
-      }
-    });
+  const current = settings.get();
+  applyWrap(current.diffWrap);
+  // The whitespace mode is a server-side diff option: the saved setting wins over the URL.
+  if (current.diffIgnoreWs !== wsInUrl()) { location.replace(wsUrl(current.diffIgnoreWs)); return; }
+  const options = document.querySelector("[data-changes-options]");
+  const wrapToggle = document.querySelector("[data-changes-wrap]");
+  const wsToggle = document.querySelector("[data-changes-ws]");
+  if (options) options.hidden = false;
+  if (wrapToggle) {
+    wrapToggle.checked = current.diffWrap;
+    wrapToggle.addEventListener("change", () => settings.set({ diffWrap: wrapToggle.checked }));
   }
+  if (wsToggle) {
+    wsToggle.checked = current.diffIgnoreWs;
+    wsToggle.addEventListener("change", () => settings.set({ diffIgnoreWs: wsToggle.checked }));
+  }
+  // Covers the toggles here, the Settings dialog, and another tab saving.
+  settings.onChange((next, changed) => {
+    if (changed.includes(AIDLC.SETTING_KEY.DIFF_WRAP)) { applyWrap(next.diffWrap); if (wrapToggle) wrapToggle.checked = next.diffWrap; }
+    if (changed.includes(AIDLC.SETTING_KEY.DIFF_IGNORE_WS)) {
+      if (wsToggle) wsToggle.checked = next.diffIgnoreWs;
+      if (next.diffIgnoreWs !== wsInUrl()) location.assign(wsUrl(next.diffIgnoreWs));
+    }
+  });
 
   if (select) {
     if (submit) submit.hidden = true;

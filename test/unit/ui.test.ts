@@ -53,6 +53,11 @@ const startFixture = async (task: TaskState = makeTask(), withIntent = false): P
   return { base, root, close };
 };
 
+/** Shared `AIDLC_UI` modules in the order the dependency table puts them (see src/ui/ui-constants.ts). */
+const sharedModules = ["settings", "http", "notify", "modal", "morph", "drawer", "live", "clipboard", "settings-dialog", "editor"];
+const dashboardPageScripts = ["constants", ...sharedModules, "common", "dashboard", "live-log"].map((name) => `/assets/${name}.js`);
+const detailPageScripts = ["constants", ...sharedModules, "common", "detail", "live-log"].map((name) => `/assets/${name}.js`);
+
 /** Client script URLs a page references, in load order. */
 const scriptSources = (html: string): string[] => [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((match) => match[1] ?? "");
 
@@ -454,16 +459,20 @@ test("task detail page declares `post` exactly once so the approve handler is no
   const fixture = await startFixture(makeTask({ status: "blocked_on_user" }), true);
   try {
     const html = await (await fetch(`${fixture.base}/tasks/task-a`)).text();
-    // The shared script and the detail scripts are classic scripts sharing one
-    // global scope. Loading the shared script twice, or a second top-level
+    // The shared modules and the detail scripts are classic scripts sharing one
+    // global scope. Loading the http module twice, or a second top-level
     // `const post` in a detail script, would throw "Identifier 'post' has already
     // been declared" at parse time, silently disabling the approve-button handler
     // (regression guard for the UI bug).
     const sources = scriptSources(html);
-    assert.equal(sources.filter((src) => src.startsWith("/assets/common.js?")).length, 1, "the shared script is referenced exactly once");
-    assert.deepEqual(sources.map((src) => src.replace(/\?v=[0-9a-f]+$/, "")), ["/assets/constants.js", "/assets/common.js", "/assets/detail.js", "/assets/live-log.js"], "constants, then the shared script, then the detail-page scripts");
-    const common = await (await fetch(`${fixture.base}${sources[1]}`)).text();
-    assert.equal((common.match(/const post\s*=/g) ?? []).length, 1, "the shared script defines post");
+    assert.equal(sources.filter((src) => src.startsWith("/assets/http.js?")).length, 1, "the http module is referenced exactly once");
+    assert.deepEqual(
+      sources.map((src) => src.replace(/\?v=[0-9a-f]+$/, "")),
+      detailPageScripts,
+      "constants, the shared modules in dependency order, the bootstrap, then the detail-page scripts"
+    );
+    const http = await (await fetch(`${fixture.base}${sources[sources.findIndex((src) => src.startsWith("/assets/http.js?"))]}`)).text();
+    assert.equal((http.match(/const post\s*=/g) ?? []).length, 1, "the http module defines post");
     const all = await withScripts(fixture.base, html);
     assert.equal((all.match(/const post\s*=/g) ?? []).length, 1);
     assert.match(html, /approve-button/);
@@ -478,9 +487,13 @@ test("client scripts are whitelisted static assets served as JavaScript with cac
   try {
     const home = await (await fetch(`${fixture.base}/`)).text();
     assert.doesNotMatch(home.slice(home.indexOf("<body")), /<script>/, "no inline script in the page body");
-    assert.deepEqual(scriptSources(home).map((src) => src.replace(/\?v=[0-9a-f]{12}$/, "")), ["/assets/constants.js", "/assets/common.js", "/assets/dashboard.js", "/assets/live-log.js"], "dashboard loads the constants, the shared script, then its own (live-log for the side panel's compact log)");
+    assert.deepEqual(
+      scriptSources(home).map((src) => src.replace(/\?v=[0-9a-f]{12}$/, "")),
+      dashboardPageScripts,
+      "dashboard loads the constants, the shared modules, the bootstrap, then its own (live-log for the side panel's compact log)"
+    );
     assert.match(home, /<body data-notify-page="5">/, "the notification page size comes from the server");
-    for (const name of ["constants", "common", "dashboard", "detail", "live-log"]) {
+    for (const name of ["constants", ...sharedModules, "common", "dashboard", "detail", "live-log"]) {
       const res = await fetch(`${fixture.base}/assets/${name}.js`);
       assert.equal(res.status, 200, name);
       assert.equal(res.headers.get("content-type"), "text/javascript; charset=utf-8", name);
@@ -907,6 +920,7 @@ test("live-log client turns events into short human sentences", async () => {
     runInNewContext(constants, { window });
     runInNewContext(code, {
       AIDLC: window.AIDLC,
+      AIDLC_UI: { settings: { get: () => ({}) }, live: { refresh: () => undefined } },
       window,
       document: { querySelectorAll: () => [], body: { getAttribute: () => null } },
       MutationObserver: class { observe(): void { /* no DOM */ } },
@@ -1460,12 +1474,13 @@ test("dashboard motion does not follow the OS reduced-motion setting and the pul
   assert.equal(css.match(/@keyframes ad-pulse-ring\b/g)?.length, 1, "one expanding ring for the current stepper step");
   assert.match(css, /\.ad-pulse::before, \.ad-pulse::after \{[^}]*animation: ad-pulse-ring /);
   assert.match(css, /\.ad-pill\.is-live \.ad-dot \{ animation: ad-pulse /);
-  for (const script of ["common", "changes", "dashboard", "detail", "live-log"]) {
+  const scripts = ["common", "changes", "dashboard", "detail", "live-log", ...sharedModules];
+  for (const script of scripts) {
     assert.doesNotMatch(source(`assets/ui/${script}.js`), /prefers-reduced-motion/, `${script}.js never consults the OS setting`);
   }
-  const common = source("assets/ui/common.js");
-  assert.match(common, /el\._hideTimer = setTimeout\(finish, DRAWER_CLOSE_MS\);/, "drawer close always waits for its transition");
-  assert.match(common, /el\.classList\.add\("is-closing"\);\n\s*el\._hideTimer = setTimeout/, "modal close always plays its exit animation");
+  const modal = source("assets/ui/modal.js");
+  assert.match(modal, /el\._hideTimer = setTimeout\(finish, DRAWER_CLOSE_MS\);/, "drawer close always waits for its transition");
+  assert.match(modal, /el\.classList\.add\("is-closing"\);\n\s*el\._hideTimer = setTimeout/, "modal close always plays its exit animation");
   assert.match(source("assets/ui/changes.js"), /scrollIntoView\(\{ behavior: "smooth"/);
 });
 

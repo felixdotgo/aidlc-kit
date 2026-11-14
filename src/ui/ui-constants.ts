@@ -45,9 +45,49 @@ export const CLIENT_SCRIPT = Object.freeze({
   DETAIL: "detail",
   LIVE_LOG: "live-log",
   CHANGES: "changes",
-  CONSTANTS: "constants"
+  CONSTANTS: "constants",
+  SETTINGS: "settings",
+  HTTP: "http",
+  NOTIFY: "notify",
+  MODAL: "modal",
+  MORPH: "morph",
+  DRAWER: "drawer",
+  LIVE: "live",
+  CLIPBOARD: "clipboard",
+  SETTINGS_DIALOG: "settings-dialog",
+  EDITOR: "editor"
 } as const);
 
 export type Theme = (typeof THEME)[keyof typeof THEME];
 export type ViewMode = (typeof VIEW_MODE)[keyof typeof VIEW_MODE];
 export type ClientScriptName = (typeof CLIENT_SCRIPT)[keyof typeof CLIENT_SCRIPT];
+
+/**
+ * The ONE dependency table of the classic client scripts: script -> scripts that must load before it
+ * (`constants` is implicit: it always loads first). Each shared module publishes `AIDLC_UI.<name>` and may only
+ * use the namespaces of the modules listed here; the emitted `<script>` order is derived from this table.
+ */
+export const CLIENT_SCRIPT_DEPENDENCIES: Readonly<Record<ClientScriptName, readonly ClientScriptName[]>> = Object.freeze({
+  [CLIENT_SCRIPT.CONSTANTS]: [],
+  [CLIENT_SCRIPT.SETTINGS]: [],
+  [CLIENT_SCRIPT.HTTP]: [],
+  [CLIENT_SCRIPT.MODAL]: [],
+  [CLIENT_SCRIPT.MORPH]: [],
+  [CLIENT_SCRIPT.NOTIFY]: [CLIENT_SCRIPT.SETTINGS],
+  [CLIENT_SCRIPT.DRAWER]: [CLIENT_SCRIPT.MODAL, CLIENT_SCRIPT.MORPH],
+  [CLIENT_SCRIPT.LIVE]: [CLIENT_SCRIPT.SETTINGS, CLIENT_SCRIPT.NOTIFY, CLIENT_SCRIPT.MORPH, CLIENT_SCRIPT.DRAWER],
+  [CLIENT_SCRIPT.CLIPBOARD]: [CLIENT_SCRIPT.NOTIFY],
+  [CLIENT_SCRIPT.SETTINGS_DIALOG]: [CLIENT_SCRIPT.SETTINGS, CLIENT_SCRIPT.NOTIFY, CLIENT_SCRIPT.MODAL],
+  [CLIENT_SCRIPT.EDITOR]: [CLIENT_SCRIPT.HTTP, CLIENT_SCRIPT.NOTIFY, CLIENT_SCRIPT.MODAL, CLIENT_SCRIPT.LIVE],
+  // The page-shell bootstrap wires every shared module, so it loads after all of them.
+  [CLIENT_SCRIPT.COMMON]: [
+    CLIENT_SCRIPT.SETTINGS, CLIENT_SCRIPT.HTTP, CLIENT_SCRIPT.NOTIFY, CLIENT_SCRIPT.MODAL, CLIENT_SCRIPT.MORPH, CLIENT_SCRIPT.DRAWER,
+    CLIENT_SCRIPT.LIVE, CLIENT_SCRIPT.CLIPBOARD, CLIENT_SCRIPT.SETTINGS_DIALOG, CLIENT_SCRIPT.EDITOR
+  ],
+  [CLIENT_SCRIPT.DASHBOARD]: [CLIENT_SCRIPT.LIVE],
+  [CLIENT_SCRIPT.DETAIL]: [
+    CLIENT_SCRIPT.SETTINGS, CLIENT_SCRIPT.HTTP, CLIENT_SCRIPT.NOTIFY, CLIENT_SCRIPT.MODAL, CLIENT_SCRIPT.DRAWER, CLIENT_SCRIPT.LIVE
+  ],
+  [CLIENT_SCRIPT.LIVE_LOG]: [CLIENT_SCRIPT.SETTINGS, CLIENT_SCRIPT.LIVE],
+  [CLIENT_SCRIPT.CHANGES]: [CLIENT_SCRIPT.SETTINGS]
+});

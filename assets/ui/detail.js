@@ -1,7 +1,8 @@
 /*
  * Task detail page: gate feedback and approval. Handlers are delegated (the
  * controls are re-rendered by live updates) and read the task and gate from the
- * current DOM, never from values baked in at page load. Loaded after common.js.
+ * current DOM, never from values baked in at page load. Loaded after the shared modules
+ * (AIDLC_UI.settings, http, notify, modal, drawer, live).
  */
 const detailTask = () => document.body.getAttribute("data-task") || "";
 // Feedback: keeps the task at this gate; the lead revises and re-presents it.
@@ -11,15 +12,27 @@ const onFeedbackSend = (button) => {
   const result = document.getElementById("feedback-result");
   if (!panel || !field) return;
   if (result) result.textContent = "";
-  if (!field.value.trim()) { toast("Write the feedback first", AIDLC.TOAST_KIND.WARNING, "It is sent to the loop lead as guidance; the task stays at this gate."); field.focus(); return; }
+  if (!field.value.trim()) {
+    AIDLC_UI.notify.toast(
+      "Write the feedback first",
+      AIDLC.TOAST_KIND.WARNING,
+      "It is sent to the loop lead as guidance; the task stays at this gate.",
+    );
+    field.focus();
+    return;
+  }
   const label = panel.getAttribute("data-gate-label") || "";
-  withLoading(button, async () => {
-    const res = await post("/api/gate/feedback", { taskId: detailTask(), feedback: field.value });
+  AIDLC_UI.notify.withLoading(button, async () => {
+    const res = await AIDLC_UI.http.post("/api/gate/feedback", { taskId: detailTask(), feedback: field.value });
     if (res.status >= 200 && res.status < 300) {
       field.value = "";
-      toast("Feedback sent — task stays at " + label, AIDLC.TOAST_KIND.SUCCESS, "The lead will revise the review artifact and re-present this gate.");
-      await liveRefresh();
-    } else failureToast(res, "Feedback failed");
+      AIDLC_UI.notify.toast(
+        "Feedback sent — task stays at " + label,
+        AIDLC.TOAST_KIND.SUCCESS,
+        "The lead will revise the review artifact and re-present this gate.",
+      );
+      await AIDLC_UI.live.refresh();
+    } else AIDLC_UI.notify.failureToast(res, "Feedback failed");
   });
 };
 // Approve: the button only opens the confirmation dialog; "Confirm approve" sends.
@@ -28,10 +41,18 @@ const onApproveOpen = () => {
   const result = document.getElementById("approve-result");
   if (!note) return;
   if (result) result.textContent = "";
-  if (!note.value.trim()) { toast("Add an approval note first", AIDLC.TOAST_KIND.WARNING, "It is recorded as the approval source. To request changes, use Feedback instead."); note.focus(); return; }
+  if (!note.value.trim()) {
+    AIDLC_UI.notify.toast(
+      "Add an approval note first",
+      AIDLC.TOAST_KIND.WARNING,
+      "It is recorded as the approval source. To request changes, use Feedback instead.",
+    );
+    note.focus();
+    return;
+  }
   const quote = document.getElementById("approve-modal-note");
   if (quote) quote.textContent = note.value.trim();
-  openModal("approve-modal");
+  AIDLC_UI.modal.openModal("approve-modal");
 };
 const onApproveConfirm = (button) => {
   const panel = document.getElementById("approve-panel");
@@ -39,16 +60,17 @@ const onApproveConfirm = (button) => {
   if (!panel || !note) return;
   const gate = panel.getAttribute("data-gate") || "";
   const label = panel.getAttribute("data-gate-label") || gate;
-  withLoading(button, async () => {
+  AIDLC_UI.notify.withLoading(button, async () => {
     // The gate shown is sent along; the server refuses if the task has moved on since.
-    const res = await post("/api/gate/approve", { taskId: detailTask(), gate, source: note.value });
-    closeAllModals();
+    const res = await AIDLC_UI.http.post("/api/gate/approve", { taskId: detailTask(), gate, source: note.value });
+    AIDLC_UI.modal.closeAllModals();
     if (res.status >= 200 && res.status < 300) {
       const next = res.body && res.body.result && res.body.result.nextAction;
       note.value = "";
-      toast("Approved " + label, AIDLC.TOAST_KIND.SUCCESS, next && next.classification ? "Next: " + next.classification + (next.phase ? " · " + next.phase : "") : "");
-      await liveRefresh();
-    } else failureToast(res, "Approval failed");
+      const nextText = next && next.classification ? "Next: " + next.classification + (next.phase ? " · " + next.phase : "") : "";
+      AIDLC_UI.notify.toast("Approved " + label, AIDLC.TOAST_KIND.SUCCESS, nextText);
+      await AIDLC_UI.live.refresh();
+    } else AIDLC_UI.notify.failureToast(res, "Approval failed");
   });
 };
 /* ---- Container log viewer (Containers panel) -------------------------------
@@ -59,8 +81,11 @@ const onApproveConfirm = (button) => {
  * the row's button on every tick, which live updates keep current. */
 const containerLog = { assignment: "", timer: 0, inflight: null, follow: true };
 const containerViewer = () => document.getElementById("container-log");
-const containerSettings = () => (window.aidlcSettings && window.aidlcSettings.get()) || {};
-const containerInterval = () => { const value = Number(containerSettings().livePoll); return Number.isFinite(value) ? value : LIVE_POLL_DEFAULT_MS; };
+const containerSettings = () => AIDLC_UI.settings.get();
+const containerInterval = () => {
+  const value = Number(containerSettings().livePoll);
+  return Number.isFinite(value) ? value : AIDLC_UI.settings.LIVE_POLL_DEFAULT_MS;
+};
 const containerButton = () => {
   if (!containerLog.assignment) return null;
   for (const button of document.querySelectorAll("[data-container-log]")) if (button.getAttribute("data-container-log") === containerLog.assignment) return button;
@@ -76,7 +101,7 @@ const fetchContainerLog = async () => {
     const body = el.querySelector("[data-container-log-body]");
     const state = el.querySelector("[data-container-log-state]");
     try {
-      const kb = Number(containerSettings().logTailKb) || LOG_TAIL_DEFAULT_KB;
+      const kb = Number(containerSettings().logTailKb) || AIDLC_UI.settings.LOG_TAIL_DEFAULT_KB;
       const url = "/api/tasks/" + encodeURIComponent(detailTask()) + "/containers/" + encodeURIComponent(assignment) + "/log?tail=" + (kb * 1024);
       const response = await fetch(url, { cache: "no-store" });
       const text = await response.text();
@@ -130,16 +155,16 @@ const toggleContainerFollow = (button) => {
   button.setAttribute("aria-pressed", containerLog.follow ? "true" : "false");
   if (containerLog.follow) fetchContainerLog().then(scheduleContainerLog); else scheduleContainerLog();
 };
-if (window.aidlcSettings) window.aidlcSettings.onChange((settings, changed) => { if (changed.includes(AIDLC.SETTING_KEY.LIVE_POLL)) scheduleContainerLog(); });
+AIDLC_UI.settings.onChange((settings, changed) => { if (changed.includes(AIDLC.SETTING_KEY.LIVE_POLL)) scheduleContainerLog(); });
 // A live update that re-renders the row (container ended) stops the follow loop on the next tick.
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   const el = containerViewer();
   if (!el || el.hidden) return;
   // common.js answers Escape for the notifications dropdown, modals, and the side panel first.
-  if (typeof notifyOpen === "function" && notifyOpen()) return;
-  if (typeof modalOpen === "function" && modalOpen()) return;
-  if (typeof drawerOpen === "function" && drawerOpen()) return;
+  if (AIDLC_UI.notify.notifyOpen()) return;
+  if (AIDLC_UI.modal.modalOpen()) return;
+  if (AIDLC_UI.drawer.drawerOpen()) return;
   closeContainerLog();
 });
 
