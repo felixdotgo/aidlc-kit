@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -106,4 +106,44 @@ test("worker log rejects invalid ids, bad modes, and symlinked paths; write erro
   other.turnStart("bad name", 1); other.turnStart("aidlc-worker-one", -1); other.close();
   assert.equal(bad.length, 1);
   assert.equal(existsSync(join(root, ".agents/data/tasks/task-b/runtime/workers/index.json")), false);
+});
+
+const modeOf = (path: string) => statSync(path).mode & 0o777;
+
+test("worker log and index are created private (0600) and a wider existing log is tightened", async (t) => {
+  const root = fixture(t), { openWorkerLog } = await load();
+  mkdirSync(workersDir(root), { recursive: true });
+  writeFileSync(join(workersDir(root), "assignment-1.log"), "old\n", { mode: 0o644 });
+  chmodSync(join(workersDir(root), "assignment-1.log"), 0o644);
+  writeFileSync(join(workersDir(root), "index.json"), "[]", { mode: 0o644 });
+  chmodSync(join(workersDir(root), "index.json"), 0o644);
+  const log = openWorkerLog({ root, ...ids });
+  log.turnStart("aidlc-worker-one", 1);
+  log.close();
+  assert.equal(modeOf(join(workersDir(root), "assignment-1.log")), 0o600, "existing wide log is tightened on open");
+  assert.equal(modeOf(join(workersDir(root), "index.json")), 0o600, "index is rewritten private");
+  const fresh = openWorkerLog({ root, ...ids, assignmentId: "assignment-2" });
+  fresh.turnStart("aidlc-worker-two", 1);
+  fresh.close();
+  assert.equal(modeOf(join(workersDir(root), "assignment-2.log")), 0o600);
+});
+
+test("worker log redacts secret values, also when split across chunks, and flushes the held tail", async (t) => {
+  const root = fixture(t), { openWorkerLog } = await load();
+  const secret = "zz-plain-secret-4711";
+  const log = openWorkerLog({ root, ...ids, secrets: [secret] });
+  log.turnStart("aidlc-worker-one", 1);
+  const child = fakeChild();
+  log.tee(child);
+  child.stdout.write(`key is ${secret.slice(0, 9)}`);
+  child.stdout.write(`${secret.slice(9)} done\n`);
+  child.stderr.write(`also ${secret}\nAPI_KEY=abc123\n`);
+  child.stdout.write(`dangling ${secret.slice(0, 6)}`);
+  log.turnEnd(0);
+  log.close();
+  const text = readFileSync(join(workersDir(root), "assignment-1.log"), "utf8");
+  assert.ok(!text.includes(secret) && !text.includes(secret.slice(0, 9) + secret.slice(9)));
+  assert.ok(text.includes("key is [REDACTED] done\n"), text);
+  assert.ok(text.includes("also [REDACTED]\nAPI_KEY=[REDACTED]\n"), text);
+  assert.ok(text.includes(`dangling ${secret.slice(0, 6)}--- end turn 1`), "a partial secret is written, never lost, when the turn ends");
 });

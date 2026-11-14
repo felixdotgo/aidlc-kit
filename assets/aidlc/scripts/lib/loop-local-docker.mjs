@@ -1,15 +1,26 @@
 /** Docker access of the local worker batch: engine and image preflight, and certain removal of worker containers. */
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { workerDockerInvocation } from "./loop-worker-docker.mjs";
 import { COMMAND_TIMEOUT_MS } from "./constants/index.mjs";
 
+/** Name prefix of local worker containers. */
+export const CONTAINER_PREFIX = "aidlc-worker-";
+/** Container label that ties a worker container to the project root it was started for. */
+export const PROJECT_LABEL_KEY = "aidlc.project";
+const PROJECT_LABEL_HEX_LENGTH = 16;
 const DEFAULT_PATH = "/usr/bin:/bin";
 const PREFLIGHT_WORKSPACE_PREFIX = "aidlc-worker-preflight-";
 const IMMUTABLE_IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
 const PREFLIGHT_FAILED_MESSAGE = "Docker engine, image, or provider CLI preflight failed";
+
+/** The `aidlc.project` label value of a project root: a short digest, so the path itself never appears in `docker ps`. */
+export function projectLabelValue(root) {
+  return createHash("sha256").update(resolve(root)).digest("hex").slice(0, PROJECT_LABEL_HEX_LENGTH);
+}
 
 /** An error for a worker container that may still be running (and writing): its claim must be kept. */
 export function cleanupUncertain(message) {

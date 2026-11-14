@@ -1,17 +1,45 @@
 import { randomUUID } from "node:crypto";
 import { explainFleetConflict } from "./loop-holder.mjs";
 import { completeItem } from "./store.mjs";
-import { FLEET_ERROR_CODE, GATE_CHECKPOINT_STATUS, JOB_STATUS, MCP_TOOL, STATE_COMMAND } from "./constants/index.mjs";
+import { ENV, FLEET_ERROR_CODE, GATE_CHECKPOINT_STATUS, JOB_STATUS, MCP_TOOL, STATE_COMMAND } from "./constants/index.mjs";
 
-/** Attempts of a revision-conflicted mutation when retrying is enabled. */
-const REVISION_RETRY_ATTEMPTS = 3;
+/** Retries (after the first attempt) of a revision-conflicted mutation when retrying is enabled: 3 attempts in total. */
+export const DEFAULT_REVISION_RETRIES = 2;
+const REVISION_RETRIES_MAX = 10;
+/** Linear backoff between revision retries: this many milliseconds times the number of the attempt that conflicted. */
+export const REVISION_RETRY_BACKOFF_MS = 50;
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The revision retry count from `AIDLC_FLEET_REVISION_RETRIES` (integer 0-10, retries after the first attempt),
+ * or the default when unset. Read it once where the repository is created; an invalid value throws a clear error.
+ */
+export function resolveRevisionRetries(env = process.env) {
+  const raw = env[ENV.AIDLC_FLEET_REVISION_RETRIES];
+  if (raw === undefined || String(raw).trim() === "") return DEFAULT_REVISION_RETRIES;
+  const text = String(raw).trim();
+  const value = Number(text);
+  if (!/^\d+$/.test(text) || value > REVISION_RETRIES_MAX) {
+    throw new Error(`${ENV.AIDLC_FLEET_REVISION_RETRIES} must be an integer from 0 to ${REVISION_RETRIES_MAX}`);
+  }
+  return value;
+}
 /** Longest abandon reason, in characters. */
 const ABANDON_REASON_MAX_LENGTH = 2000;
 
 const idempotency = () => randomUUID();
 
 /** Map the coordination service's versioned MCP tools to the headless runner. */
-export function createFleetRemoteRepository({ callTool, url, token, workspace, root, workerId }) {
+export function createFleetRemoteRepository({
+  callTool,
+  url,
+  token,
+  workspace,
+  root,
+  workerId,
+  revisionRetries = DEFAULT_REVISION_RETRIES,
+  sleep = sleepMs
+}) {
   if (typeof callTool !== "function" || !url || !token || !workspace || !root) throw new Error("Fleet remote requires MCP callTool, URL, token, workspace, and project root");
   // A FleetConflict keeps its code/current for retry logic; its message gains
   // a lease/claim explanation and the inspect command (original kept in parentheses).
@@ -28,10 +56,14 @@ export function createFleetRemoteRepository({ callTool, url, token, workspace, r
   const owner = () => { if (!ownerToken) throw new Error("Lead owner token unavailable"); return ownerToken; };
   const mutation = async (name, args, key, retryRevision = false) => {
     const mutationKey = key ?? idempotency();
-    for (let attempt = 0; attempt < (retryRevision ? REVISION_RETRY_ATTEMPTS : 1); attempt++) {
+    const attempts = retryRevision ? revisionRetries + 1 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
       const current = await fleet();
       try { return await call(name, { expectedRevision: current.revision, idempotencyKey: mutationKey, ...args }); }
-      catch (error) { if (!retryRevision || error?.code !== FLEET_ERROR_CODE.FLEET_CONFLICT || attempt === REVISION_RETRY_ATTEMPTS - 1) throw error; }
+      catch (error) {
+        if (!retryRevision || error?.code !== FLEET_ERROR_CODE.FLEET_CONFLICT || attempt === attempts - 1) throw error;
+        await sleep(REVISION_RETRY_BACKOFF_MS * (attempt + 1));
+      }
     }
   };
   const normalizeJob = (job) => job && ({ ...job, assignmentId: job.id, expiresAt: job.expiresAt });

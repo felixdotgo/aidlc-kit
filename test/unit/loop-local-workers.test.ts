@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
 const load = async (): Promise<any> => import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-local-workers.mjs"));
+const loadDocker = async (): Promise<any> => import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-local-docker.mjs"));
 const git = (root: string, ...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
 function fixture(t: any) {
   const parent = mkdtempSync(join(tmpdir(), "aidlc-local-"));
@@ -87,7 +88,7 @@ exit 0
 }
 
 test("local worker batch labels its container and records the container index and raw log", { skip: process.platform !== "linux" || !process.getuid?.() }, async (t) => {
-  const { root, worktreesRoot } = fixture(t), { runLocalWorkerBatch } = await load();
+  const { root, worktreesRoot } = fixture(t), { runLocalWorkerBatch } = await load(), { projectLabelValue } = await loadDocker();
   const docker = fakeDocker(join(root, "..", "fake"));
   const prior = { PATH: process.env.PATH, OPENAI_API_KEY: process.env.OPENAI_API_KEY };
   process.env.PATH = `${docker.bin}:${process.env.PATH ?? "/usr/bin:/bin"}`; process.env.OPENAI_API_KEY = "test-only";
@@ -100,7 +101,7 @@ test("local worker batch labels its container and records the container index an
   const run = docker.lines().find((line) => line.startsWith("run ") && line.includes(" exec "));
   assert.ok(run, "worker turn ran through docker");
   const name = run!.match(/--name (aidlc-worker-[0-9a-f-]+)/)![1]!;
-  assert.ok(run!.includes(`--name ${name} --label aidlc.task=task --label aidlc.item=one --label aidlc.worker=worker --label aidlc.assignment=assignment --read-only`), run);
+  assert.ok(run!.includes(`--name ${name} --label aidlc.task=task --label aidlc.item=one --label aidlc.worker=worker --label aidlc.assignment=assignment --label aidlc.project=${projectLabelValue(root)} --read-only`), run);
   assert.ok(!docker.lines().some((line) => line.includes("--version") && line.includes("--label")), "preflight carries no labels");
   const workers = join(root, ".agents/data/tasks/task/runtime/workers");
   const index = JSON.parse(readFileSync(join(workers, "index.json"), "utf8"));
@@ -312,4 +313,90 @@ test("batch emits integration_blocked for a cherry-pick conflict and holds the c
   assert.deepEqual(hooks.reported, ["asg-one"]);
   assert.deepEqual(hooks.released, [], "the conflicted claim is held, never auto-released");
   assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "base\n", "the aborted pick left the checkout unchanged");
+});
+
+const entryOf = (itemId: string, extra: any = {}) => ({ job: { itemId }, workspace: `/wt/${itemId}`, snapshot: `/wt/${itemId}-snapshot`, branch: `aidlc/local/${itemId}`, created: true, ...extra });
+
+test("disposeBatch removes settled jobs, keeps the ones still needed, and announces both without throwing", async () => {
+  const { disposeBatch } = await load();
+  const prepared = [
+    entryOf("integrated", { integrated: true, reported: true }),
+    entryOf("failed", { released: true }),
+    entryOf("blocked", { reported: true }),
+    entryOf("uncertain", { released: true })
+  ];
+  const results = [
+    { status: "fulfilled", value: {} },
+    { status: "rejected", reason: new Error("boom") },
+    { status: "fulfilled", value: {} },
+    { status: "rejected", reason: Object.assign(new Error("docker"), { cleanupUncertain: true }) }
+  ];
+  const removedPaths: string[] = [], gitCalls: string[][] = [], events: any[] = [];
+  const outcome = await disposeBatch(
+    { prepared, root: "/repo", worktreesRoot: "/definitely/not/a/real/root" },
+    results,
+    { taskId: "task", onEvent: (event: any) => { events.push(event); }, git: (_root: string, ...args: string[]) => { gitCalls.push(args); return ""; }, remove: (path: string) => { removedPaths.push(path); } }
+  );
+  assert.deepEqual(outcome.kept.map((entry: any) => [entry.itemId, entry.reason]), [["blocked", "reported, not integrated"], ["uncertain", "container cleanup uncertain"]]);
+  assert.deepEqual(outcome.removed, ["integrated", "failed"]);
+  assert.deepEqual(gitCalls, [["branch", "-D", "aidlc/local/integrated"], ["branch", "-D", "aidlc/local/failed"]], "no worktree removal outside the root; kept jobs untouched");
+  assert.deepEqual(removedPaths, []);
+  const messages = events.map((event) => event.message);
+  assert.ok(messages.some((message: string) => /Kept worktree \/wt\/blocked .*reported, not integrated/.test(message)), JSON.stringify(messages));
+  assert.ok(messages.some((message: string) => /Could not remove worktree of item integrated: refused/.test(message)), JSON.stringify(messages));
+  assert.ok(events.every((event) => event.type === "diagnostic" && event.taskId === "task"));
+});
+
+test("disposeBatch never fails the batch when an announcement or removal throws", async (t) => {
+  const { disposeBatch } = await load();
+  const parent = mkdtempSync(join(tmpdir(), "aidlc-dispose-"));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const worktreesRoot = join(parent, "wt"); mkdirSync(join(worktreesRoot, "tok"), { recursive: true });
+  const prepared = [{ job: { itemId: "one" }, workspace: join(worktreesRoot, "tok"), snapshot: join(worktreesRoot, "tok-snapshot"), branch: "aidlc/local/tok", created: true, integrated: true }];
+  const calls: string[][] = [];
+  const outcome = await disposeBatch({ prepared, root: parent, worktreesRoot }, [{ status: "fulfilled", value: {} }], {
+    onEvent: () => { throw new Error("sink down"); }, git: (_root: string, ...args: string[]) => { calls.push(args); if (args[0] === "worktree") throw new Error("locked"); return ""; }
+  });
+  assert.deepEqual(outcome.removed, ["one"]);
+  assert.deepEqual(calls.map((args) => args[0]), ["worktree", "branch"], "the branch is still deleted after the worktree step failed");
+});
+
+const gitLines = (root: string, ...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim().split("\n").filter(Boolean);
+const setupBatch = (t: any) => {
+  const { root, worktreesRoot } = fixture(t);
+  const docker = fakeDocker(join(root, "..", "fake"));
+  const prior = { PATH: process.env.PATH, OPENAI_API_KEY: process.env.OPENAI_API_KEY };
+  process.env.PATH = `${docker.bin}:${process.env.PATH ?? "/usr/bin:/bin"}`; process.env.OPENAI_API_KEY = "test-only";
+  t.after(() => { for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  return { root, worktreesRoot };
+};
+
+test("a successful batch leaves no worktree, branch or snapshot behind", { skip: process.platform !== "linux" || !process.getuid?.() }, async (t) => {
+  const { root, worktreesRoot } = setupBatch(t), { runLocalWorkerBatch } = await load();
+  const result = await runLocalWorkerBatch({ root, worktreesRoot, taskId: "task", jobs, ...hooks, docker: { image: "worker:test", credentials: { codex: ["OPENAI_API_KEY"] } } });
+  assert.equal(result.length, 1);
+  assert.deepEqual(readdirSync(worktreesRoot), [], "worktree and snapshot directories are gone");
+  assert.deepEqual(gitLines(root, "branch", "--list", "aidlc/local/*"), [], "the worker branch is gone");
+  assert.deepEqual(gitLines(root, "worktree", "list").length, 1, "only the main worktree remains registered");
+  assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "isolated\n", "the integrated change stays in the checkout");
+});
+
+test("a failed batch whose claim was released leaves nothing behind", { skip: process.platform !== "linux" || !process.getuid?.() }, async (t) => {
+  const { root, worktreesRoot } = setupBatch(t), { runLocalWorkerBatch } = await load();
+  mkdirSync(worktreesRoot, { recursive: true }); writeFileSync(join(worktreesRoot, "fail-one"), "");
+  await assert.rejects(() => runLocalWorkerBatch({ root, worktreesRoot, taskId: "task", jobs, ...hooks, docker: { image: "worker:test", credentials: { codex: ["OPENAI_API_KEY"] } } }), /batch failed/);
+  assert.deepEqual(readdirSync(worktreesRoot), ["fail-one"], "only the test's own marker file remains");
+  assert.deepEqual(gitLines(root, "branch", "--list", "aidlc/local/*"), []);
+});
+
+test("a reported but blocked job keeps its worktree, branch and snapshot for the human", { skip: process.platform !== "linux" || !process.getuid?.() }, async (t) => {
+  const { root, worktreesRoot } = setupBatch(t), { runLocalWorkerBatch } = await load();
+  // A tracked file the integration checkout has modified blocks the cherry-pick: the job reported but is not integrated.
+  let seen = false;
+  const events: any[] = [];
+  const report = async () => { if (!seen) { seen = true; writeFileSync(join(root, "a.txt"), "dirty\n"); } };
+  await assert.rejects(() => runLocalWorkerBatch({ root, worktreesRoot, taskId: "task", jobs, ...hooks, report, onEvent: (event: any) => { events.push(event); }, docker: { image: "worker:test", credentials: { codex: ["OPENAI_API_KEY"] } } }), /reconciliation|failed/);
+  assert.equal(readdirSync(worktreesRoot).length, 2, "worktree and snapshot are kept");
+  assert.equal(gitLines(root, "branch", "--list", "aidlc/local/*").length, 1, "the branch is kept");
+  assert.ok(events.some((event) => event.type === "diagnostic" && /Kept worktree .*reported, not integrated/.test(event.message)), JSON.stringify(events.filter((event) => event.type === "diagnostic")));
 });

@@ -116,3 +116,46 @@ test("remote adapter explains lease/claim FleetConflicts but keeps code, current
   fail = Object.assign(new Error("stale or expired lead claim"), { code: "OTHER" });
   await assert.rejects(repo.claimLead({ taskId: "task-a", leaseMs: 300000, idempotencyKey: "k3" }), (error: any) => error.message === "stale or expired lead claim");
 });
+
+const conflictError = () => Object.assign(new Error("revision moved"), { code: "FLEET_CONFLICT", current: { revision: 2 } });
+
+/** A repository whose mutating tool always conflicts; `attempts` counts the conflicting calls. */
+async function conflictingRepository(options: Record<string, unknown>) {
+  const { createFleetRemoteRepository } = await load();
+  const state = { attempts: 0, sleeps: [] as number[] };
+  const callTool = async ({ name }: any) => {
+    if (name === "fleet_get") return { revision: 1, fleet: { leads: {}, jobs: {} } };
+    state.attempts++;
+    throw conflictError();
+  };
+  const repo = createFleetRemoteRepository({ callTool, url: "http://service/mcp", token: "token", workspace: "demo", root: "/tmp/project", sleep: async (ms: number) => { state.sleeps.push(ms); }, ...options });
+  return { repo, state };
+}
+
+test("revision retries are configurable, default to three attempts, and back off linearly", async () => {
+  const { repo, state } = await conflictingRepository({ revisionRetries: 4 });
+  await repo.claimLead({ taskId: "task-a", leaseMs: 60000 }).catch(() => {});
+  assert.equal(state.attempts, 1, "claims are not retried");
+  await assert.rejects(() => repo.renewJob({ assignmentId: "job", epoch: 1, leaseMs: 1000 }), /revision moved/);
+  assert.equal(state.attempts, 1 + 5, "four retries after the first attempt");
+  assert.deepEqual(state.sleeps, [50, 100, 150, 200]);
+  const none = await conflictingRepository({ revisionRetries: 0 });
+  await assert.rejects(() => none.repo.renewJob({ assignmentId: "job", epoch: 1, leaseMs: 1000 }), /revision moved/);
+  assert.equal(none.state.attempts, 1);
+  assert.deepEqual(none.state.sleeps, []);
+  const standard = await conflictingRepository({});
+  await assert.rejects(() => standard.repo.renewJob({ assignmentId: "job", epoch: 1, leaseMs: 1000 }), /revision moved/);
+  assert.equal(standard.state.attempts, 3, "today's behaviour: three attempts in total");
+  assert.deepEqual(standard.state.sleeps, [50, 100]);
+});
+
+test("resolveRevisionRetries reads AIDLC_FLEET_REVISION_RETRIES with a clear error", async () => {
+  const { resolveRevisionRetries } = await load();
+  assert.equal(resolveRevisionRetries({}), 2);
+  assert.equal(resolveRevisionRetries({ AIDLC_FLEET_REVISION_RETRIES: "0" }), 0);
+  assert.equal(resolveRevisionRetries({ AIDLC_FLEET_REVISION_RETRIES: "10" }), 10);
+  for (const bad of ["11", "-1", "x", "1.5", " "]) {
+    if (bad === " ") { assert.equal(resolveRevisionRetries({ AIDLC_FLEET_REVISION_RETRIES: bad }), 2); continue; }
+    assert.throws(() => resolveRevisionRetries({ AIDLC_FLEET_REVISION_RETRIES: bad }), /AIDLC_FLEET_REVISION_RETRIES must be an integer from 0 to 10/, bad);
+  }
+});

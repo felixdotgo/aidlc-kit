@@ -79,3 +79,14 @@ test("mcp client surfaces a timeout abort and validates fleet input", async () =
   );
   await assert.rejects(() => callTool({ url: "ftp://x", token: "t", name: "x", fetchImpl }), /MCP URL, token, and tool name are required/);
 });
+
+test("resolveMcpTimeoutMs reads AIDLC_MCP_TIMEOUT_MS with today's default and a clear error", async () => {
+  const { resolveMcpTimeoutMs } = (await loadModule()) as unknown as { resolveMcpTimeoutMs: (env?: Record<string, string>) => number };
+  assert.equal(resolveMcpTimeoutMs({}), 20000);
+  assert.equal(resolveMcpTimeoutMs({ AIDLC_MCP_TIMEOUT_MS: "" }), 20000);
+  assert.equal(resolveMcpTimeoutMs({ AIDLC_MCP_TIMEOUT_MS: "1000" }), 1000);
+  assert.equal(resolveMcpTimeoutMs({ AIDLC_MCP_TIMEOUT_MS: "600000" }), 600000);
+  for (const bad of ["999", "600001", "abc", "1.5", "-5", "1e4"]) {
+    assert.throws(() => resolveMcpTimeoutMs({ AIDLC_MCP_TIMEOUT_MS: bad }), /AIDLC_MCP_TIMEOUT_MS must be an integer from 1000 to 600000/, bad);
+  }
+});

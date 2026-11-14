@@ -3,17 +3,32 @@
  * Fleet credentials are scoped: the reviewer token is stripped from every lead/worker environment
  * and is passed only to the single `remote-state.mjs gate approve` child of `approve`.
  */
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { isLoopProvider } from "./loop-drivers.mjs";
 import { byUpdatedAt, readIntakeRecord, resumeLoopTask, runIntake, stateError } from "./loop-authority-shared.mjs";
 import { nextAction } from "./store.mjs";
 import { ENV, GATE, LOOP_MODE, MCP_TOOL, MIN_REVIEWER_TOKEN_LENGTH, NEXT_ACTION, TASK_STATUS, TRANSITION_MODE } from "./constants/index.mjs";
 
 const LEAD_CLAIM_LEASE_MS = 60000;
+/** Head room kept between the end of a lead command and the end of its lease, so the lease is released in time. */
+const LEAD_COMMAND_MARGIN_MS = 10000;
+/** A lead lifecycle command that runs longer is killed; always shorter than the lead lease. */
+export const LEAD_COMMAND_TIMEOUT_MS = LEAD_CLAIM_LEASE_MS - LEAD_COMMAND_MARGIN_MS;
+/** Largest stdout/stderr a lead lifecycle command may produce (execFile's default is 1 MiB). */
+const LEAD_COMMAND_MAX_BUFFER = 16 * 1024 * 1024;
+const execFileAsync = promisify(execFile);
+/** Run a child without an input pipe left open (execFile always creates one). */
+const execLeadCommand = (file, args, options) => {
+  const running = execFileAsync(file, args, options);
+  running.child.stdin?.end();
+  return running;
+};
 const REMOTE_STATE_SCRIPT = ".agents/aidlc/scripts/remote-state.mjs";
 const EXEC_OPTIONS = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
+const leadCommandTimeoutMessage = (args, timeoutMs) => `Lead command timed out after ${timeoutMs} ms and was killed: remote-state ${args.join(" ")}`;
 const TASK_NOT_FOUND = "task not found";
 const DEFAULT_GIT_REMOTE = "origin";
 const FLEET_REQUIRED = [ENV.AIDLC_FLEET_URL, ENV.AIDLC_FLEET_WORKSPACE, ENV.AIDLC_FLEET_TOKEN, ENV.AIDLC_FLEET_INTEGRATION_BRANCH];
@@ -92,7 +107,9 @@ export async function assembleFleetAuthority({
   env = process.env,
   callTool: callToolOverride,
   runCli,
-  deriveIdentity
+  deriveIdentity,
+  execLead = execLeadCommand,
+  leadCommandTimeoutMs = LEAD_COMMAND_TIMEOUT_MS
 } = {}) {
   if (!isLoopProvider(agent)) throw new Error("Loop requires a configured lead and worker providers");
   const leadEnv = fleetLeadEnv({ root, agent, workers, limits, pollMs, env });
@@ -101,11 +118,15 @@ export async function assembleFleetAuthority({
   const workspace = leadEnv[ENV.AIDLC_FLEET_WORKSPACE];
   const remoteState = join(root, REMOTE_STATE_SCRIPT);
   if (!existsSync(remoteState)) throw new Error(`Remote lifecycle CLI is missing: ${remoteState}`);
-  const { callRemoteTool } = await import("./remote-state-client.mjs");
-  const { createFleetRemoteRepository } = await import("./loop-fleet-remote.mjs");
+  const { callTool: callMcpTool, REMOTE_PROFILE, resolveMcpTimeoutMs } = await import("./mcp-client.mjs");
+  const { createFleetRemoteRepository, resolveRevisionRetries } = await import("./loop-fleet-remote.mjs");
+  const timeoutMs = resolveMcpTimeoutMs(env);
+  const revisionRetries = resolveRevisionRetries(env);
   const callTool = callToolOverride
-    ?? (({ url: serviceUrl, token: serviceToken, name, args }) => callRemoteTool({ url: serviceUrl, token: serviceToken }, name, args));
-  const repository = createFleetRemoteRepository({ callTool, url, token, workspace, root });
+    ?? (({ url: serviceUrl, token: serviceToken, name, args }) => {
+      return callMcpTool({ url: serviceUrl, token: serviceToken, name, args, timeoutMs, profile: REMOTE_PROFILE });
+    });
+  const repository = createFleetRemoteRepository({ callTool, url, token, workspace, root, revisionRetries });
   const fleetCli = runCli ?? (await import("./loop-fleet-cli.mjs")).runFleetCli;
   const owned = (id) => readIntakeRecord(root, id)?.authority === LOOP_MODE.FLEET;
   /** Run one remote lifecycle command under a short lead claim (task create/status). */
@@ -113,8 +134,11 @@ export async function assembleFleetAuthority({
     const claim = await repository.claimLead({ taskId, leaseMs: LEAD_CLAIM_LEASE_MS });
     const childEnv = { ...leadEnv, [ENV.AIDLC_FLEET_LEAD_EPOCH]: String(claim.epoch), [ENV.AIDLC_FLEET_LEAD_OWNER_TOKEN]: repository.leadOwnerToken() };
     try {
-      return JSON.parse(execFileSync(process.execPath, [remoteState, ...args], { cwd: root, ...EXEC_OPTIONS, env: childEnv }));
+      const options = { cwd: root, encoding: "utf8", env: childEnv, timeout: leadCommandTimeoutMs, killSignal: "SIGKILL", maxBuffer: LEAD_COMMAND_MAX_BUFFER };
+      const { stdout } = await execLead(process.execPath, [remoteState, ...args], options);
+      return JSON.parse(stdout);
     } catch (error) {
+      if (error?.killed === true) throw new Error(leadCommandTimeoutMessage(args, leadCommandTimeoutMs));
       throw stateError(error);
     } finally {
       await repository.releaseLead({ taskId, epoch: claim.epoch });

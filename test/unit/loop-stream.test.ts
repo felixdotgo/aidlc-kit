@@ -121,3 +121,31 @@ test("symlinked per-task directories and files are refused without breaking the 
     assert.equal(lines(log).length, 2);
   });
 });
+
+test("agent_text is redacted before it reaches the event log, the task history and stderr", async () => {
+  const { streamLog, redactEvent } = await load();
+  const previous = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "zz-plain-secret-4711";
+  const written: string[] = [];
+  const original = process.stderr.write;
+  (process.stderr as any).write = (chunk: string) => { written.push(String(chunk)); return true; };
+  try {
+    await withLog("redact", ({ log, taskLog }) => {
+      streamLog({ type: "agent_text", taskId: "task-a", text: "use zz-plain-secret-4711 and API_KEY=abc123\nsecond line" });
+      streamLog({ type: "agent_tool", taskId: "task-a", tool: "Bash", summary: "ls" });
+      for (const path of [log, taskLog("task-a")]) {
+        const raw = readFileSync(path, "utf8");
+        assert.ok(!raw.includes("zz-plain-secret-4711") && !raw.includes("abc123"), raw);
+        assert.equal(lines(path)[0].text, "use [REDACTED] and API_KEY=[REDACTED]\nsecond line");
+      }
+    });
+  } finally {
+    (process.stderr as any).write = original;
+    if (previous === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previous;
+  }
+  assert.ok(written.some((line) => line === "use [REDACTED] and API_KEY=[REDACTED]\nsecond line\n"), JSON.stringify(written));
+  assert.ok(!written.join("").includes("zz-plain-secret-4711"));
+  assert.deepEqual(redactEvent({ type: "agent_tool", summary: "x" }), { type: "agent_tool", summary: "x" });
+  assert.equal(redactEvent(undefined), undefined);
+});

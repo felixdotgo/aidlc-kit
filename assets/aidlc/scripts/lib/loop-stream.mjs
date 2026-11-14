@@ -2,7 +2,9 @@ import { appendFileSync, lstatSync, mkdirSync, renameSync, statSync } from "node
 import { basename, dirname, resolve } from "node:path";
 import { isTaskId, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
-import { ENV, LOOP_EVENT } from "./constants/index.mjs";
+import { providerOf } from "./loop-providers.mjs";
+import { redactSecretText, secretValues } from "./loop-redact.mjs";
+import { ENV, LOOP_EVENT, PROVIDERS } from "./constants/index.mjs";
 
 /** The event-log sidecar rotates to `<path>.1` (one generation kept) once it
  * reaches this size, so a 24/7 daemon cannot grow it without bound. */
@@ -80,8 +82,18 @@ function appendEventLog(event) {
 
 const withSummary = (event, separator) => typeof event.summary === "string" && event.summary ? `${separator}${event.summary}` : "";
 
+/** The provider credential values of this process, so agent text can be scrubbed of them before it is logged. */
+const ambientSecrets = () => secretValues(PROVIDERS.flatMap((provider) => providerOf(provider).credentialKeys(process.env)), process.env);
+
+/** The event with its `agent_text` text redacted (pattern redaction plus this process's credential values). */
+export function redactEvent(event) {
+  if (!event || event.type !== LOOP_EVENT.AGENT_TEXT || typeof event.text !== "string") return event;
+  return { ...event, text: redactSecretText(event.text, ambientSecrets()) };
+}
+
 /** Render foreground loop progress to stderr without polluting stdout JSON. */
-export function streamLog(event) {
+export function streamLog(rawEvent) {
+  const event = redactEvent(rawEvent);
   appendEventLog(event);
   if (!event || typeof event.type !== "string") return;
   switch (event.type) {

@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
 import { MODEL_NAME_PATTERN, providerOf } from "./loop-providers.mjs";
+import { redact, redactSecretText, secretValues } from "./loop-redact.mjs";
 import { COMMAND_STATUS, DRIVER_EVENT, DRIVER_TOOL, ENV, LOOP_EVENT, OPENCODE_MODEL_PATTERN, PROVIDER, PROVIDERS, STEP_FINISH_REASON } from "./constants/index.mjs";
 
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -24,32 +25,6 @@ export const isLoopProvider = (value) => typeof value === "string" && LOOP_PROVI
 export const OPENCODE_MODEL = OPENCODE_MODEL_PATTERN;
 
 const record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : null;
-// Best-effort secret redaction for diagnostics and live-log summaries (commands
-// now reach the event log). Over-redaction is acceptable; leaks are not.
-const SECRET_NAME = String.raw`[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?|AUTH)[A-Z0-9_.-]*`;
-const redact = (value) => String(value ?? "")
-  // HTTP auth headers first, so the scheme word is not mistaken for the secret.
-  .replace(/\b(Authorization\s*:\s*(?:Basic|Bearer|Token|Digest)?\s*)[^\s'"]+/gi, "$1[REDACTED]")
-  .replace(/\b(x-api-key|api-key|x-auth-token|private-token|x-access-token)(\s*:\s*)[^\s'"]+/gi, "$1$2[REDACTED]")
-  .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi, "$1 [REDACTED]")
-  // NAME=value / NAME: value for secret-looking names (env assignments, config, JSON-ish).
-  .replace(new RegExp(`\\b(${SECRET_NAME})(\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s'"]+)`, "gi"), "$1$2[REDACTED]")
-  // --password value / --token=value style flags.
-  .replace(/((?<![\w-])--?(?:password|passwd|pass|pwd|token|secret|api-?key|access-?key|private-?key|auth|credentials?)(?:[= ]+))("[^"]*"|'[^']*'|[^\s'"]+)/gi, "$1[REDACTED]")
-  // Credentials embedded in URLs (scheme://user:pass@host).
-  .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, "$1[REDACTED]@")
-  // curl -u user:pass / --user user:pass.
-  .replace(/(\s(?:-u|--user)(?:\s+|=))[^\s:]+:[^\s]+/g, "$1[REDACTED]")
-  // mysql -pSECRET (password glued to -p).
-  .replace(/(\bmysql(?:dump|admin)?\b[^\n]*?\s-p)(\S+)/gi, "$1[REDACTED]")
-  // Well-known token formats.
-  .replace(/\b(?:sk|ghp|github_pat)_[A-Za-z0-9_-]+\b/g, "[REDACTED]")
-  .replace(/\b(?:sk|gh[pousr]|github_pat|npm|pypi|glpat|hf|xox[abposr])[_-][A-Za-z0-9_-]{8,}/g, "[REDACTED]")
-  .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED]")
-  .replace(/\bAIza[0-9A-Za-z_-]{30,}/g, "[REDACTED]")
-  .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+/g, "[REDACTED]")
-  .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[REDACTED]")
-  .replace(/\s+/g, " ").trim();
 const diagnostic = (value) => redact(value).slice(0, 512);
 /** Human-readable, secret-redacted, single-line event summary (at most
  * MAX_SUMMARY_CHARS). Returns undefined for empty input so callers can omit the
@@ -193,6 +168,15 @@ export function leadEnv(env) {
   return copy;
 }
 
+/** The credential values a turn's process holds (provider credential keys); unknown providers hold none. */
+function turnSecrets(agent, env) {
+  try {
+    return secretValues(providerOf(agent).credentialKeys(env), env);
+  } catch {
+    return [];
+  }
+}
+
 export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, onSessionId, onEvent, signal, env, spawnProcess = spawn } = {}) {
   // --- Validate inputs and resolve the adapter -------------------------------
   const adapter = adapters.get(agent);
@@ -258,8 +242,12 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
     await emit(onEvent, { type: LOOP_EVENT.LIFECYCLE_COMMAND, exitCode: safeExitCode, status: safeStatus, ...(summary ? { summary } : {}) });
     if ((safeExitCode !== null && safeExitCode !== 0) || safeStatus === COMMAND_STATUS.FAILED) addDiagnostic(`commandFailed exitCode=${String(safeExitCode ?? "unknown")} status=${safeStatus}`);
   };
+  const secrets = turnSecrets(agent, env ?? process.env);
   const stream = async (text) => {
-    if (typeof text === "string" && text.trim()) await emit(onEvent, { type: LOOP_EVENT.AGENT_TEXT, text: text.slice(0, MAX_STREAM_CHARS) });
+    if (typeof text === "string" && text.trim()) {
+      // Redact before truncating so a secret cut by the size cap cannot leave a readable prefix.
+      await emit(onEvent, { type: LOOP_EVENT.AGENT_TEXT, text: redactSecretText(text, secrets).slice(0, MAX_STREAM_CHARS) });
+    }
   };
   const tool = async (name, summary) => {
     if (typeof name !== "string" || !name) return;

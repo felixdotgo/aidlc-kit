@@ -15,9 +15,12 @@ import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { applySnapshotChanges, commitWorkerPaths, hasCompletionMarker, snapshotFingerprint, startHeartbeat, workerInstructionFooter } from "./loop-shared.mjs";
 import { claimLocalAssignment, heartbeatLocalAssignment, recordLocalIntegration, reportLocalAssignment, releaseLocalAssignment } from "./assignment-store.mjs";
 import { openWorkerLog } from "./loop-worker-log.mjs";
+import { providerOf } from "./loop-providers.mjs";
+import { secretValues } from "./loop-redact.mjs";
 import { assertCleanCheckout, commitPaths, git, nulSeparated, statusPaths } from "./loop-local-git.mjs";
 import { jobModelEnv, scoped, validateBatchParameters, validateJobs, resolveWorkerDocker, worktreesInsideCheckout } from "./loop-local-batch.mjs";
-import { createDockerCli, preflightDocker, removeWorkerContainer } from "./loop-local-docker.mjs";
+import { CONTAINER_PREFIX, createDockerCli, preflightDocker, PROJECT_LABEL_KEY, projectLabelValue, removeWorkerContainer } from "./loop-local-docker.mjs";
+import { BRANCH_PREFIX, jobDisposition, removeJobArtifacts, SNAPSHOT_SUFFIX } from "./loop-local-disposal.mjs";
 import {
   batchCauses,
   batchFailureMessage,
@@ -34,10 +37,7 @@ const HEARTBEAT_MIN_INTERVAL_MS = 500;
 const HEARTBEAT_LEASE_DIVISOR = 3;
 const SESSION_HOME_MODE = 0o700;
 const SESSION_HOME_PREFIX = "aidlc-local-home-";
-const CONTAINER_PREFIX = "aidlc-worker-";
 const CONTAINER_WORKSPACE = "/workspace";
-const BRANCH_PREFIX = "aidlc/local/";
-const SNAPSHOT_SUFFIX = "-snapshot";
 const WORKFLOW_DATA_DIR = ".agents/data";
 const INTEGRATOR_IDENTITY = Object.freeze(["-c", "user.name=AI-DLC integrator", "-c", "user.email=aidlc-integrator@localhost"]);
 const CANCEL_MESSAGE = "Worker batch cancelled by daemon shutdown";
@@ -101,10 +101,10 @@ async function prepareJob({ root, taskId, worktreesRoot, base, leaseMs, claim },
 }
 
 /** Undo a failed preparation: no worker was started, so release only claims whose worktree was never run. */
-async function discardPrepared({ root, taskId, release }, prepared) {
+async function discardPrepared({ root, taskId, worktreesRoot, release }, prepared) {
   for (const entry of prepared) {
-    if (entry.created) git(root, "worktree", "remove", entry.workspace);
-    rmSync(entry.snapshot, { recursive: true, force: true });
+    const { workspace, branch, snapshot, created } = entry;
+    removeJobArtifacts({ git, root, worktreesRoot, workspace: created ? workspace : undefined, branch: created ? branch : undefined, snapshot });
     await release(root, taskId, entry.assignment.id);
   }
 }
@@ -125,7 +125,7 @@ async function claimJobs(stage, jobs) {
 
 /**
  * Stage 1: validate the batch, check Docker, claim the jobs, and create their worktrees and snapshots.
- * Returns `{ root, base, initialBranch, jobs, prepared, worker, dockerCli }`; on failure it releases what it created.
+ * Returns `{ root, base, initialBranch, jobs, prepared, worker, dockerCli, worktreesRoot }`; on failure it releases what it created.
  */
 export async function prepareBatch({
   root: inputRoot,
@@ -167,7 +167,7 @@ export async function prepareBatch({
     throw new Error("Worker worktree root must be outside the integration checkout");
   }
   const prepared = await claimJobs({ root, taskId, worktreesRoot, base, leaseMs, claim, release }, jobs);
-  return { root, base, initialBranch, jobs, prepared, worker, dockerCli };
+  return { root, base, initialBranch, jobs, prepared, worker, dockerCli, worktreesRoot };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -219,7 +219,7 @@ function createLeaseGuard(context) {
  * Container record and raw output tee under the task's runtime directory (.agents/data/tasks/<task>/runtime/workers).
  * Best-effort: a log failure is reported once as a diagnostic and never fails or delays the worker.
  */
-function openJobLog({ root, taskId, assignment, job, onEvent }) {
+function openJobLog({ root, taskId, assignment, job, onEvent, forwardedKeys }) {
   const logDiagnostic = (error) => {
     const message = `Worker log unavailable for assignment ${assignment.id}: ${errorText(error)}`;
     Promise.resolve().then(() => onEvent({ type: LOOP_EVENT.DIAGNOSTIC, taskId, itemId: job.itemId, message })).catch(() => {});
@@ -227,6 +227,7 @@ function openJobLog({ root, taskId, assignment, job, onEvent }) {
   try {
     return openWorkerLog({
       root, taskId, assignmentId: assignment.id, itemId: job.itemId, workerId: job.workerId, agent: job.agent, mode: LOOP_MODE.LOCAL, onError: logDiagnostic,
+      secrets: secretValues([...providerOf(job.agent).credentialKeys(process.env), ...forwardedKeys], process.env),
     });
   } catch (error) {
     logDiagnostic(error);
@@ -238,7 +239,13 @@ function openJobLog({ root, taskId, assignment, job, onEvent }) {
 async function runWorkerTurn({ entry, run, guard, workerEvent, workerLog, home, sessionId, turn }) {
   const { job, assignment, snapshot } = entry;
   const { root, taskId, leaseMs, worker } = run;
-  const labels = { "aidlc.task": taskId, "aidlc.item": job.itemId, "aidlc.worker": job.workerId, "aidlc.assignment": assignment.id };
+  const labels = {
+    "aidlc.task": taskId,
+    "aidlc.item": job.itemId,
+    "aidlc.worker": job.workerId,
+    "aidlc.assignment": assignment.id,
+    [PROJECT_LABEL_KEY]: projectLabelValue(root),
+  };
   const containerName = `${CONTAINER_PREFIX}${randomUUID()}`;
   const spawnProcess = (command, args, options) => {
     const invocation = workerDockerInvocation({
@@ -360,7 +367,7 @@ async function executeJob(entry, run) {
     Math.max(HEARTBEAT_MIN_INTERVAL_MS, Math.floor(leaseMs / HEARTBEAT_LEASE_DIVISOR)),
     { controller: guard.controller, onFailure: guard.fail },
   );
-  const workerLog = openJobLog({ root, taskId, assignment, job, onEvent });
+  const workerLog = openJobLog({ root, taskId, assignment, job, onEvent, forwardedKeys: run.worker.credentialsFor(job) ?? [] });
   try {
     const result = await runWorkerTurns({ entry, run, guard, workerEvent, workerLog });
     return await finalizeJob({ entry, run, guard, workerEvent, result });
@@ -464,16 +471,62 @@ async function integrateFulfilled(batch, results, seams) {
 export async function integrateResults(batch, results, seams) {
   const { root, taskId, release, onEvent } = seams;
   const { integrated, blocked } = await integrateFulfilled(batch, results, seams);
+  for (const entry of batch.prepared) entry.integrated = integrated.some((outcome) => outcome.assignmentId === entry.assignment.id);
   const rejected = results.filter((result) => result.status === "rejected");
   if (!rejected.length && !blocked.length) return integrated;
   const outcomes = batch.prepared.map((entry, index) => ({
     assignmentId: entry.assignment.id, itemId: entry.job.itemId, reported: entry.reported === true, settled: results[index],
   }));
   const { released, held } = await releaseFailedAssignments({ root, taskId, release, outcomes });
+  for (const entry of batch.prepared) entry.released = released.includes(entry.job.itemId);
   if (!integrated.length) throw new Error(batchFailureMessage({ causes: batchCauses(rejected, blocked), released, held }));
   const message = partialSummaryMessage({ integratedCount: integrated.length, totalCount: results.length, prepared: batch.prepared, results, blocked });
   await onEvent({ type: LOOP_EVENT.BUILD_PARTIAL, taskId, message });
   return integrated;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Stage 4: disposeBatch
+
+/**
+ * Remove the worktree, branch and snapshot of every job that is fully settled; keep the ones a human or a retry still needs
+ * (the rule is `jobDisposition`). Best effort: a removal problem or a kept job is announced as a `diagnostic` event, never thrown.
+ * `git` and `remove` are injectable for tests. Returns `{ removed: itemId[], kept: [{ itemId, reason }] }`.
+ */
+export async function disposeBatch(batch, results, { taskId, onEvent = () => {}, git: runGit = git, remove } = {}) {
+  const removed = [];
+  const kept = [];
+  const announce = async (itemId, message) => {
+    try {
+      await onEvent({ type: LOOP_EVENT.DIAGNOSTIC, taskId, itemId, message });
+    } catch { /* a diagnostic must not fail the batch */ }
+  };
+  for (const [index, entry] of batch.prepared.entries()) {
+    const itemId = entry.job.itemId;
+    const { keep, reason } = jobDisposition({
+      integrated: entry.integrated === true,
+      reported: entry.reported === true,
+      released: entry.released === true,
+      settled: results[index],
+    });
+    if (keep) {
+      kept.push({ itemId, reason });
+      await announce(itemId, `Kept worktree ${entry.workspace} (branch ${entry.branch}) of item ${itemId}: ${reason}`);
+      continue;
+    }
+    const { failures } = removeJobArtifacts({
+      git: runGit,
+      root: batch.root,
+      worktreesRoot: batch.worktreesRoot,
+      workspace: entry.created ? entry.workspace : undefined,
+      branch: entry.created ? entry.branch : undefined,
+      snapshot: entry.snapshot,
+      remove,
+    });
+    removed.push(itemId);
+    for (const failure of failures) await announce(itemId, `Could not remove ${failure.step} of item ${itemId}: ${failure.message}`);
+  }
+  return { removed, kept };
 }
 
 /**
@@ -525,5 +578,9 @@ export async function runLocalWorkerBatch({
     dockerCli: batch.dockerCli,
   };
   const results = await executeJobs(batch.prepared, run);
-  return integrateResults(batch, results, { root: batch.root, taskId, release, recordIntegration, onEvent });
+  try {
+    return await integrateResults(batch, results, { root: batch.root, taskId, release, recordIntegration, onEvent });
+  } finally {
+    await disposeBatch(batch, results, { taskId, onEvent });
+  }
 }

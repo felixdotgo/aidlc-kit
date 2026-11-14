@@ -1,11 +1,27 @@
 import { randomUUID } from "node:crypto";
-import { MCP_HTTP_TIMEOUT_MS } from "./constants/index.mjs";
+import { ENV, MCP_HTTP_TIMEOUT_MS } from "./constants/index.mjs";
 
 const SSE_CONTENT_TYPE = "text/event-stream";
 const SSE_DATA_PREFIX = "data:";
 const SSE_DONE = "[DONE]";
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 const ACCEPT_HEADER = `application/json, ${SSE_CONTENT_TYPE}`;
+const MCP_TIMEOUT_MIN_MS = 1000;
+const MCP_TIMEOUT_MAX_MS = 600000;
+
+/**
+ * The HTTP timeout of MCP calls from `AIDLC_MCP_TIMEOUT_MS` (integer 1000-600000), or the default when unset.
+ * Call it once where a client is created and pass the result as `timeoutMs`; an invalid value throws a clear error.
+ */
+export function resolveMcpTimeoutMs(env = process.env) {
+  const raw = env[ENV.AIDLC_MCP_TIMEOUT_MS];
+  if (raw === undefined || String(raw).trim() === "") return MCP_HTTP_TIMEOUT_MS;
+  const value = Number(raw);
+  if (!/^\d+$/.test(String(raw).trim()) || !Number.isSafeInteger(value) || value < MCP_TIMEOUT_MIN_MS || value > MCP_TIMEOUT_MAX_MS) {
+    throw new Error(`${ENV.AIDLC_MCP_TIMEOUT_MS} must be an integer from ${MCP_TIMEOUT_MIN_MS} to ${MCP_TIMEOUT_MAX_MS}`);
+  }
+  return value;
+}
 
 /** Message texts and matching rules of the fleet command line client (the default profile). */
 export const FLEET_PROFILE = Object.freeze({

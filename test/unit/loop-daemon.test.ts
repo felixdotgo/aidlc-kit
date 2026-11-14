@@ -374,3 +374,29 @@ test("createLoopAuthority fails fast on a bad roster or limits and never falls b
     assert.equal((await createLoopAuthority({ root, config: { loop: { mode: "local", ...roster } } })).mode, "local");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("runLoopDaemon sweeps leftovers once before the first poll and survives a failing sweep", async () => {
+  const { runLoopDaemon } = await load();
+  const root = mkdtempSync(join(tmpdir(), "aidlc-daemon-sweep-"));
+  try {
+    applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false }));
+    const order: string[] = [];
+    const stop = new AbortController();
+    const authority = { mode: "local", listActionable: async () => { order.push("poll"); stop.abort(); return []; }, runTask: async () => ({ status: "stopped" }) };
+    const sweep = (args: any) => { order.push("sweep"); assert.equal(args.root, root); args.onEvent({ type: "diagnostic", message: "Leftover sweep: x" }); };
+    const events: any[] = [];
+    await runLoopDaemon({ root, authority, signal: stop.signal, sweep, onEvent: (event: any) => events.push(event) });
+    assert.deepEqual(order, ["sweep", "poll"]);
+    assert.ok(events.some((event) => event.message === "Leftover sweep: x"));
+    const again = new AbortController();
+    const failing: string[] = [];
+    const second = { mode: "local", listActionable: async () => { again.abort(); return []; }, runTask: async () => ({ status: "stopped" }) };
+    await runLoopDaemon({ root, authority: second, signal: again.signal, sweep: () => { throw new Error("sweep broke"); }, onEvent: (event: any) => failing.push(event.message ?? event.type) });
+    assert.ok(failing.some((message) => /Leftover sweep failed: sweep broke/.test(message)), JSON.stringify(failing));
+    const third = new AbortController();
+    const calls: string[] = [];
+    const fleet = { mode: "fleet", listActionable: async () => { third.abort(); calls.push("poll"); return []; }, runTask: async () => ({ status: "stopped" }) };
+    await runLoopDaemon({ root, authority: fleet, signal: third.signal, onEvent: (event: any) => calls.push(event.type) });
+    assert.ok(!calls.includes("diagnostic"), "a fleet authority has no local leftovers to sweep");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

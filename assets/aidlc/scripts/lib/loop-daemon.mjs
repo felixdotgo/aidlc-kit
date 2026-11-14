@@ -1,9 +1,13 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { acquireHolder, describeHolder, LEASE_TTL_MS, readHolder } from "./loop-holder.mjs";
 import { validateRoot } from "./loop-runtime.mjs";
 import { migrateAllTaskRuntime } from "./task-runtime-migrate.mjs";
-import { HOLDER_KIND, LEASE_STATE, LOOP_EVENT, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE } from "./constants/index.mjs";
+import { git as runGit } from "./loop-local-git.mjs";
+import { createDockerCli } from "./loop-local-docker.mjs";
+import { defaultWorktreesRoot } from "./loop-local-disposal.mjs";
+import { sweepLocalLeftovers } from "./loop-local-sweep.mjs";
+import { HOLDER_KIND, LEASE_STATE, LOOP_EVENT, LOOP_MODE, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE } from "./constants/index.mjs";
 
 export const DAEMON_POLL_MIN = LOOP_POLL_MS.MIN;
 export const DAEMON_POLL_MAX = LOOP_POLL_MS.MAX;
@@ -43,6 +47,16 @@ export function acquireDaemonLock(root, { onWarning = () => {}, onLost } = {}) {
   return () => handle.release();
 }
 
+/** Sweep leftovers of dead runs once, before the first poll; a failing sweep is a diagnostic, never a start failure. */
+function sweepLeftoversOnStart({ root, env, onEvent, sweep }) {
+  if (typeof sweep !== "function") return;
+  try {
+    sweep({ root, env, onEvent });
+  } catch (error) {
+    onEvent({ type: LOOP_EVENT.DIAGNOSTIC, message: `Leftover sweep failed: ${error instanceof Error ? error.message : String(error)}` });
+  }
+}
+
 /** Move pre-runtime per-task files under `runtime/` once at daemon start; one
  * diagnostic summarises the result, nothing when there was nothing to move. */
 function migrateTaskRuntimeOnStart(root, onEvent) {
@@ -50,6 +64,11 @@ function migrateTaskRuntimeOnStart(root, onEvent) {
   try { result = migrateAllTaskRuntime(root); }
   catch (error) { onEvent({ type: LOOP_EVENT.DIAGNOSTIC, message: `Task runtime migration failed: ${error.message}` }); return; }
   if (result.moved || result.skipped) onEvent({ type: LOOP_EVENT.DIAGNOSTIC, message: `Task runtime migration: moved ${result.moved} file(s) under .agents/data/tasks/<id>/runtime/, skipped ${result.skipped} (run loop-entry.mjs migrate-data --dry-run --json for details)` });
+}
+
+/** The default start-up sweep of a local authority: leftover worktrees, branches, snapshots and containers of dead runs. */
+export function defaultLeftoverSweep({ root, env = process.env, onEvent }) {
+  return sweepLocalLeftovers({ root, worktreesRoot: resolve(defaultWorktreesRoot(env)), git: runGit, docker: createDockerCli(), onEvent });
 }
 
 export const DAEMON_BACKOFF_MAX_MS = 600000;
@@ -67,7 +86,17 @@ export function backoffDelay(pollMs, failures) {
  * from `loop-authority.mjs` (`listActionable` + `runTask`). The authority alone
  * decides which tasks are loop-owned and how one bounded run executes.
  */
-export async function runLoopDaemon({ root: rootInput, authority, pollMs = DEFAULT_DAEMON_POLL_MS, signal, cancelSignal, onEvent = () => {}, now = Date.now } = {}) {
+export async function runLoopDaemon({
+  root: rootInput,
+  authority,
+  pollMs = DEFAULT_DAEMON_POLL_MS,
+  signal,
+  cancelSignal,
+  onEvent = () => {},
+  now = Date.now,
+  env = process.env,
+  sweep
+} = {}) {
   const root = validateRoot(rootInput);
   if (!authority || typeof authority.listActionable !== "function" || typeof authority.runTask !== "function") throw new Error("Loop daemon requires a loop authority");
   const poll = validateDaemonPollMs(pollMs);
@@ -76,6 +105,7 @@ export async function runLoopDaemon({ root: rootInput, authority, pollMs = DEFAU
   try {
     onEvent({ type: LOOP_EVENT.DAEMON_START, authority: authority.mode ?? "unknown", pid: process.pid });
     migrateTaskRuntimeOnStart(root, onEvent);
+    sweepLeftoversOnStart({ root, env, onEvent, sweep: sweep ?? (authority.mode === LOOP_MODE.LOCAL ? defaultLeftoverSweep : null) });
     return await daemonLoop({ poll, signal: signal ? AbortSignal.any([signal, lost.signal]) : lost.signal, cancelSignal, onEvent, now, listActionable: () => authority.listActionable(), turn: ({ taskId, signal: runSignal, cancelSignal: runCancel, onEvent: runEvent }) => authority.runTask({ taskId, signal: runSignal, cancelSignal: runCancel, onEvent: runEvent }) });
   } finally { releaseLock(); }
 }

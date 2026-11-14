@@ -13,16 +13,19 @@
  * into the caller: the first failure is reported through `onError`, later ones
  * are swallowed. The `runtime/` directory is operational and never committed.
  */
-import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { assertNoSymlinkPath, writeAtomic } from "./fs-safe.mjs";
+import { createStreamRedactor } from "./loop-redact.mjs";
 import { taskRuntimeDir } from "./task-runtime.mjs";
 import { ID_PATTERN, LOOP_MODE } from "./constants/index.mjs";
 
 export const WORKER_LOG_MAX_BYTES = 5 * 1024 * 1024;
 export const WORKER_INDEX_MAX_ENTRIES = 500;
-const WORKER_LOG_FILE_MODE = 0o644;
+/** Logs and the index are private to the user: worker output can echo secrets. */
+const WORKER_LOG_FILE_MODE = 0o600;
+const GROUP_OTHER_BITS = 0o077;
 const MODES = new Set([LOOP_MODE.LOCAL, LOOP_MODE.FLEET]);
 const safeId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`); return value; };
 const iso = () => new Date().toISOString();
@@ -68,8 +71,10 @@ function writeWorkerIndex(directory, entries) {
  * entry; `tee` appends every stdout/stderr chunk unmodified; `turnEnd` appends a
  * trailer and records `endedAt`/`exitCode`; `close` ends a dangling turn
  * (exitCode null) and releases the file descriptor. Methods never throw.
+ * Files are created with mode 0o600 (an existing wider log is tightened when opened). Every teed chunk is redacted of the
+ * `secrets` values (and secret-looking text), also across chunk boundaries; the held-back tail is flushed at turn end and close.
  */
-export function openWorkerLog({ root, taskId, assignmentId, itemId, workerId, agent, mode, onError, maxBytes = WORKER_LOG_MAX_BYTES } = {}) {
+export function openWorkerLog({ root, taskId, assignmentId, itemId, workerId, agent, mode, onError, maxBytes = WORKER_LOG_MAX_BYTES, secrets = [] } = {}) {
   if (typeof root !== "string" || !root) throw new Error("Worker log root is required");
   safeId(taskId, "task id"); safeId(assignmentId, "assignment id"); safeId(itemId, "item id"); safeId(workerId, "worker id"); safeId(agent, "agent");
   if (!MODES.has(mode)) throw new Error("Worker log mode must be local or fleet");
@@ -88,6 +93,7 @@ export function openWorkerLog({ root, taskId, assignmentId, itemId, workerId, ag
     const path = workerLogPath(base, taskId, assignmentId);
     directory();
     fd = openSync(path, "a", WORKER_LOG_FILE_MODE);
+    if ((fstatSync(fd).mode & GROUP_OTHER_BITS) !== 0) fchmodSync(fd, WORKER_LOG_FILE_MODE);
     try { size = lstatSync(path).size; } catch { size = 0; }
   };
   const write = (chunk) => {
@@ -111,8 +117,13 @@ export function openWorkerLog({ root, taskId, assignmentId, itemId, workerId, ag
     const entries = readWorkerIndex(base, taskId);
     writeWorkerIndex(dir, mutate(entries));
   };
+  const redactors = new Set();
+  const flushRedactors = () => {
+    for (const redactor of redactors) guard(() => write(redactor.flush()));
+  };
   const finish = (exitCode) => {
     if (!current) return;
+    flushRedactors();
     const entry = current; current = null;
     const endedAt = iso(), code = Number.isSafeInteger(exitCode) ? exitCode : null;
     try { write(`--- end turn ${entry.turn} container ${entry.name} exit ${code === null ? "signal" : code} ${endedAt} ---\n`); }
@@ -139,13 +150,18 @@ export function openWorkerLog({ root, taskId, assignmentId, itemId, workerId, ag
       });
     },
     tee(child) {
-      const listener = (chunk) => guard(() => write(chunk));
-      for (const stream of [child?.stdout, child?.stderr]) { if (stream && typeof stream.on === "function") stream.on("data", listener); }
+      for (const stream of [child?.stdout, child?.stderr]) {
+        if (!stream || typeof stream.on !== "function") continue;
+        const redactor = createStreamRedactor({ secrets });
+        redactors.add(redactor);
+        stream.on("data", (chunk) => guard(() => write(redactor.push(chunk))));
+      }
       return child;
     },
     turnEnd(exitCode) { guard(() => finish(exitCode)); },
     close() {
       guard(() => finish(null));
+      guard(flushRedactors);
       closed = true;
       if (fd !== null) { const handle = fd; fd = null; try { closeSync(handle); } catch (error) { report(error); } }
     }

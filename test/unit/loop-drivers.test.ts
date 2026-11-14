@@ -367,3 +367,18 @@ test("OpenCode summarizes tool input and shell commands", { skip: process.platfo
     assert.doesNotMatch(JSON.stringify(events), /abc|privateoutput/);
   });
 });
+
+test("agent_text events never carry the provider credential value", { skip: process.platform === "win32" }, async () => {
+  const secret = "zz-plain-secret-4711";
+  const body = `console.log(JSON.stringify({type:'thread.started',thread_id:'thread-9'})); console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'token is ${secret}\\nnext'}})); console.log(JSON.stringify({type:'turn.completed'}));`;
+  await fixture("codex", body, async (root) => {
+    const { runAgentTurn } = await load();
+    const texts: string[] = [];
+    await runAgentTurn({
+      agent: "codex", root, prompt: "phase", timeoutMs: 2000, env: { PATH: process.env.PATH, OPENAI_API_KEY: secret },
+      onEvent: (event: { type: string; text?: string }) => { if (event.type === "agent_text") texts.push(String(event.text)); }
+    });
+    assert.equal(texts.length, 1);
+    assert.equal(texts[0], "token is [REDACTED]\nnext");
+  });
+});
