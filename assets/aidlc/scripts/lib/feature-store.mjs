@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { assertNoSymlinkPath, writeProjection } from "./fs-safe.mjs";
-import { nextAction } from "./store.mjs";
+import { nextAction, ownEntry } from "./store.mjs";
 import { listFeaturesFromDb, loadFeatureFromDb, openStateDb, saveFeatureToDb } from "./store-sqlite.mjs";
 import { ID_PATTERN, NEXT_ACTION, TASK_STATUS } from "./constants/index.mjs";
 
@@ -13,12 +13,15 @@ const safePath = (root, id) => {
   return pathOf(root, id);
 };
 
+/** The live or archived task named `id` (own entries only: ids such as `constructor` are not inherited members). */
+const taskOf = (state, id) => ownEntry(state.tasks, id) ?? ownEntry(state.archive, id);
+
 export const validateFeature = (feature, state) => {
   if (!feature || feature.schemaVersion !== 1 || !ID_PATTERN.test(feature.id ?? "") || typeof feature.integrationBranch !== "string" || !feature.integrationBranch.trim() || !Array.isArray(feature.tasks)) throw new Error("Invalid feature manifest");
   const byId = new Map();
   for (const item of feature.tasks) {
     if (!ID_PATTERN.test(item?.id ?? "") || !Array.isArray(item.dependsOn) || new Set(item.dependsOn).size !== item.dependsOn.length || byId.has(item.id)) throw new Error(`Invalid feature task: ${item?.id}`);
-    if (!state.tasks[item.id] && !state.archive?.[item.id]) throw new Error(`Unknown feature task: ${item.id}`);
+    if (!taskOf(state, item.id)) throw new Error(`Unknown feature task: ${item.id}`);
     byId.set(item.id, item);
   }
   const visiting = new Set(); const visited = new Set();
@@ -69,12 +72,12 @@ export const readyFeatureTasks = (feature, state) => {
   validateFeature(feature, state);
   const ready = []; const blocked = [];
   for (const item of feature.tasks) {
-    const task = state.tasks[item.id] ?? state.archive?.[item.id];
+    const task = taskOf(state, item.id);
     if (task.status === TASK_STATUS.DONE) continue;
     if (task.status === TASK_STATUS.CLOSED || task.status === TASK_STATUS.SUPERSEDED) { blocked.push({ id: item.id, waitingOn: [], reason: `Task is ${task.status}` }); continue; }
-    const waitingOn = item.dependsOn.filter((id) => (state.tasks[id] ?? state.archive?.[id])?.status !== TASK_STATUS.DONE);
+    const waitingOn = item.dependsOn.filter((id) => taskOf(state, id)?.status !== TASK_STATUS.DONE);
     if (waitingOn.length) blocked.push({ id: item.id, waitingOn });
-    else ready.push({ id: item.id, nextAction: state.tasks[item.id] ? nextAction(state.tasks[item.id]) : { classification: NEXT_ACTION.TERMINAL, outcome: task.status } });
+    else ready.push({ id: item.id, nextAction: ownEntry(state.tasks, item.id) ? nextAction(ownEntry(state.tasks, item.id)) : { classification: NEXT_ACTION.TERMINAL, outcome: task.status } });
   }
   return { id: feature.id, ready, blocked };
 };

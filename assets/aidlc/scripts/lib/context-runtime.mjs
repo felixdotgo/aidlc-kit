@@ -64,7 +64,8 @@ export const builtInProfiles = {
   "topology/git-submodules": profile("git-submodules", [".gitmodules"])
 };
 
-const profileAlias = (id) => builtInProfiles[id] ? id : builtInProfiles[`topology/${id}`] ? `topology/${id}` : id;
+const builtIn = (id) => (Object.hasOwn(builtInProfiles, id) ? builtInProfiles[id] : undefined);
+const profileAlias = (id) => builtIn(id) ? id : builtIn(`topology/${id}`) ? `topology/${id}` : id;
 
 export const loadConfig = (root) => {
   const path = join(resolve(root), ".agents/config.json");
@@ -88,7 +89,7 @@ export const loadConfig = (root) => {
 
 const loadProfile = (root, id) => {
   const resolvedId = profileAlias(id);
-  if (builtInProfiles[resolvedId]) return builtInProfiles[resolvedId];
+  if (builtIn(resolvedId)) return builtIn(resolvedId);
   const path = join(resolve(root), ".agents/project/profiles", safeRelative(id, "profile id"), "profile.json");
   if (!existsSync(path)) throw new Error(`Unknown profile: ${id}`);
   if (lstatSync(path).isSymbolicLink() || !realpathSync(path).startsWith(`${realpathSync(resolve(root))}${separator}`)) throw new Error(`Profile escapes the project: ${id}`);

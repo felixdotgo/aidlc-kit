@@ -14,6 +14,7 @@ Symptom- and error-code recovery for the AI-DLC workflow and the loop: lifecycle
 
 - Messages: `Corrupt local assignments for <task-id>`, `Corrupt loop run record`, `Corrupt <lease|lock> file <path> (modified <age> ago)` ([leases](#loop-leases-locks-and-claims)), `<label> is corrupted or unreadable: ...` (state JSON or the SQLite state row).
 - Canonical state lives in the SQLite database `.agents/data/state/aidlc.db`; `.agents/data/state/aidlc-state.json` and `archive/*.json` are checkpoint projections regenerated on every save. To recover, either restore those JSON files from `.agents/data/state/backups/upgrade-<timestamp>` (created by `upgrade`/migration) or git and delete the database (it re-imports on next access), or restore the database itself. Never hand-edit canonical state or its checkpoint.
+- A dangling symlink at a state path (for example `.agents/data/state/aidlc-state.json`) is now refused with `State path crosses a symlink: <path>`; the previous version silently replaced the link with a regular file. Remove or repair the link, then retry.
 
 ## Committed checkpoint differs from the local database
 
@@ -39,6 +40,7 @@ Symptom- and error-code recovery for the AI-DLC workflow and the loop: lifecycle
 ## `Task already exists` / actionable-task guard
 
 - `Task already exists: <id>` — resume with `task next <id>`.
+- Task ids that are also JavaScript object member names (`constructor`, `toString`, …) are ordinary ids: such a task can be created and looked up (`__proto__` is still rejected as an invalid id).
 - `Task create is blocked while other work is actionable: ...` — another task has `nextAction: run_phase`. Pass `--switch-from <task-id>` **only** with explicit user direction; the acknowledged task keeps its state, remains the resume target (a resume-marker diagnostic is stamped), and is never paused or mutated.
 - Local-CLI enforcement only; the coordination service does not enforce it.
 

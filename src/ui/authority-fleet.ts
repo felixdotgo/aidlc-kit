@@ -3,7 +3,7 @@
  * speaks to the coordination service). The reviewer credential reaches only the approve child, through
  * its environment: never argv, never logged.
  */
-import { COMMAND_TIMEOUT_MS, ENV, LOOP_MODE, STATE_SCHEMA_VERSION } from "../model.js";
+import { COMMAND_TIMEOUT_MS, ENV, LOOP_ACTION, LOOP_MODE, STATE_SCHEMA_VERSION } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
 import type { FleetGate, GatePayload, UiAuthority } from "./authority.js";
 import { runNode } from "./daemon.js";
@@ -62,7 +62,7 @@ export const createFleetAuthority = (root: string, reviewerToken: string | undef
         timeout: COMMAND_TIMEOUT_MS,
       })) as unknown,
     resume: async (taskId: string): Promise<unknown> =>
-      JSON.parse(await runNode(root, loopArgs(root, "resume-task", taskId), { timeout: COMMAND_TIMEOUT_MS })) as unknown,
+      JSON.parse(await runNode(root, loopArgs(root, LOOP_ACTION.RESUME_TASK, taskId), { timeout: COMMAND_TIMEOUT_MS })) as unknown,
     integrationCommit: async (taskId: string): Promise<unknown> => (await readGate(taskId, 0)).snapshot?.integrationCommit,
   };
 };

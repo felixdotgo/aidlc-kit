@@ -20,7 +20,7 @@ import { secretValues } from "./loop-redact.mjs";
 import { assertCleanCheckout, commitPaths, git, nulSeparated, statusPaths } from "./loop-local-git.mjs";
 import { jobModelEnv, scoped, validateBatchParameters, validateJobs, resolveWorkerDocker, worktreesInsideCheckout } from "./loop-local-batch.mjs";
 import { CONTAINER_PREFIX, createDockerCli, preflightDocker, PROJECT_LABEL_KEY, projectLabelValue, removeWorkerContainer } from "./loop-local-docker.mjs";
-import { BRANCH_PREFIX, jobDisposition, removeJobArtifacts, SNAPSHOT_SUFFIX } from "./loop-local-disposal.mjs";
+import { BRANCH_PREFIX, createWorkerBranchSuffix, jobDisposition, removeJobArtifacts, SNAPSHOT_SUFFIX } from "./loop-local-disposal.mjs";
 import {
   batchCauses,
   batchFailureMessage,
@@ -86,7 +86,7 @@ export async function releaseFailedAssignments({ root, taskId, outcomes, release
 
 /** Claim one job and create its worktree and snapshot; `prepared` already holds the entry when a later step fails. */
 async function prepareJob({ root, taskId, worktreesRoot, base, leaseMs, claim }, job, prepared) {
-  const token = randomUUID();
+  const token = createWorkerBranchSuffix();
   const branch = `${BRANCH_PREFIX}${token}`;
   const workspace = resolve(worktreesRoot, token);
   const snapshot = resolve(worktreesRoot, `${token}${SNAPSHOT_SUFFIX}`);

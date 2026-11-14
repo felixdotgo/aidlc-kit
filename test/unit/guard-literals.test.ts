@@ -10,6 +10,7 @@ import {
   formatHits,
   listSources,
   readRepoFile,
+  stripSource,
   type GuardedValues,
   type LiteralHit
 } from "./guard-support.js";
@@ -45,6 +46,9 @@ const ALLOWED: readonly Allowed[] = [
   { file: "src/project-migration.ts", literal: "lead", count: 1, reason: "key of the legacy loop config being migrated" },
   { file: "src/ui/security.ts", literal: "none", count: 1, reason: "Sec-Fetch-Site header value" },
   { file: "src/ui/task-detail.ts", literal: "none", count: 2, reason: "dashboard GateDetail discriminant, not a gate" },
+  { file: "src/installer.ts", literal: "legacy", count: 1, reason: "displayed schema label of a pre-manifest install" },
+  { file: "src/installer.ts", literal: "none", count: 1, reason: "displayed schema label when nothing is installed" },
+  { file: "src/ui/views/task-panels.ts", literal: "ERROR", count: 1, reason: "badge label text of a failing gate check" },
   { file: "dev/evaluator/release.ts", literal: "completed", count: 1, reason: "name of a field in the release report" }
 ];
 
@@ -140,4 +144,77 @@ test("detector: ignores platform literals, prose, types, constant definitions an
 test("detector: still matches a literal inside a template expression", () => {
   const guarded = buildGuardedValues();
   assert.deepEqual(findInlineLiterals('const t = `${s === "paused" ? 1 : 2}`;', guarded).map((hit) => hit.literal), ["paused"]);
+});
+
+const detect = (code: string): string[] => findInlineLiterals(code, buildGuardedValues()).map((hit) => hit.literal);
+const positions = (code: string): string[] => findInlineLiterals(code, buildGuardedValues()).map((hit) => hit.position);
+
+test("detector: a return value or arrow body that is a domain value is a hit", () => {
+  assert.deepEqual(detect('function f() {\n  return "blocked_on_user";\n}'), ["blocked_on_user"]);
+  assert.deepEqual(detect('const f = () => "paused";'), ["paused"]);
+  assert.deepEqual(detect('const f = (x) => { return "closed" }'), ["closed"]);
+  assert.deepEqual(detect('function f() { return "Task is blocked_on_user"; }'), [], "message text is not a domain value");
+  assert.deepEqual(detect('function f() { return "blocked_on_user" + suffix; }'), [], "a concatenation prefix is text");
+});
+
+test("detector: a call argument is a hit for domain-named callees, membership calls and identifier-like values", () => {
+  assert.deepEqual(detect('setStatus(task, "done");'), ["done"]);
+  assert.deepEqual(detect('if (modes.includes("fleet")) {}'), ["fleet"]);
+  assert.deepEqual(detect('const i = modes.indexOf("fleet");'), ["fleet"]);
+  assert.deepEqual(detect('emit("turn_start", payload);'), ["turn_start"]);
+  assert.deepEqual(detect('console.log("done");'), [], "logging is not a domain call");
+  assert.deepEqual(detect('const p = join(root, "state");'), [], "a path segment is not a domain value");
+  assert.deepEqual(detect('throw new Error("blocked_on_user");'), []);
+  assert.deepEqual(detect('const m = import("blocked_on_user");'), []);
+  assert.deepEqual(detect('const m = require("fleet");'), []);
+});
+
+test("detector: both branches of a ternary are hits, even for plain words", () => {
+  assert.deepEqual(detect('const mode = cond ? "local" : "fleet";'), ["local", "fleet"]);
+  assert.deepEqual(detect("const mode = cond ? 'local' : 'fleet';"), ["local", "fleet"], "single quotes");
+  assert.deepEqual(detect("const mode = cond ? 'local' : other;"), [], "a plain word next to an expression is display text");
+  assert.deepEqual(detect('const o = { a: cond ? 1 : 2, b: "x" };'), []);
+  assert.deepEqual(detect('const subject = id ? id.trim() : "update";'), [], "a plain word next to an expression is display text");
+  assert.deepEqual(detect('const shown = ok ? "blocked_on_user" : name;'), ["blocked_on_user"], "an identifier-like value is a domain value anywhere");
+  assert.deepEqual(detect('const o = cond?.value ?? "none";'), [], "optional chaining and nullish default are not ternaries");
+});
+
+test("detector: a substitution-free template literal is a string literal", () => {
+  assert.deepEqual(detect("if (x === `done`) {}"), ["done"]);
+  assert.deepEqual(detect("if (`done` === x) {}"), ["done"]);
+  assert.deepEqual(detect("const m = `${a} done`;"), []);
+  assert.deepEqual(detect("const m = `the task is done`;"), []);
+  assert.deepEqual(detect("const m = tag`done`;"), [], "a tagged template is not a plain string");
+});
+
+test("detector: computed keys, bracket access and keyed property values are hits", () => {
+  assert.deepEqual(detect('const o = { ["done"]: 1 };'), ["done"]);
+  assert.deepEqual(detect('const o = { a: 1, ["done"]: 1 };'), ["done"]);
+  assert.deepEqual(detect('const n = statusCounts["done"];'), ["done"]);
+  assert.deepEqual(detect('const n = fields["done"];'), [], "a receiver that is not a domain table may use any key");
+  assert.deepEqual(detect('type P = TaskState["done"];'), []);
+  assert.deepEqual(detect('const p = (x: TaskState["done"]) => 1;'), [], "an indexed access type is not a lookup");
+  assert.deepEqual(detect('setState("paused");'), [], "generic UI plumbing is not a domain callee");
+  assert.deepEqual(detect('const t = { status: "done" };'), ["done"]);
+  assert.deepEqual(detect('const t = { outcome: "done" };'), ["done"]);
+  assert.deepEqual(detect('const t = { label: "done" };'), [], "an unrelated property name may hold text");
+  assert.deepEqual(detect('const a = ["done"];'), [], "a one element array is not a computed key");
+  assert.deepEqual(detect('f(x, ["done"]);'), []);
+  assert.deepEqual(detect('const a = x["name"];'), []);
+});
+
+/** The same-length run of blanks a stripped regular expression leaves. */
+const blanks = (text: string): string => " ".repeat(text.length);
+
+test("stripSource: ++ and -- end an operand, so a following slash divides", () => {
+  assert.equal(stripSource('a++ / 2; b = "x"; c = d / 3;'), 'a++ / 2; b = "x"; c = d / 3;');
+  assert.equal(stripSource('a-- / 2; b = "x";'), 'a-- / 2; b = "x";');
+  assert.equal(stripSource('x = y + /re"/.test(z);'), `x = y + ${blanks('/re"/')}.test(z);`, "a regex after a binary plus is still blanked");
+  assert.equal(stripSource('i++; /a"b/.test(s);'), `i++; ${blanks('/a"b/')}.test(s);`, "a regex after a statement is still blanked");
+});
+
+test("stripSource: a slash after a block closing brace starts a regex, after an object literal it divides", () => {
+  assert.equal(stripSource('if (a) {\n  b();\n}\n/x"y/.test(s);'), `if (a) {\n  b();\n}\n${blanks('/x"y/')}.test(s);`);
+  assert.equal(stripSource('const n = { a: 1 }.a / 2; const s = "k"; const r = n / 4;'), 'const n = { a: 1 }.a / 2; const s = "k"; const r = n / 4;');
+  assert.equal(stripSource('const t = `${a}/${b}`; const s = "k";'), 'const t = `${a} ${b}`; const s = "k";');
 });

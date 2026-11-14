@@ -176,7 +176,7 @@ async function runLeasesAction(argv) {
 
 /** `migrate-data [root] [--dry-run] [--json]`: move pre-runtime per-task files under `runtime/`. */
 function runMigrateDataAction(argv) {
-  const { flagSet, positionals } = parseSwitches(argv, [FLAG_JSON, FLAG_DRY_RUN], "migrate-data");
+  const { flagSet, positionals } = parseSwitches(argv, [FLAG_JSON, FLAG_DRY_RUN], LOOP_ACTION.MIGRATE_DATA);
   const [rootValue = ""] = positionals;
   const migrateRoot = resolve(rootValue || ".");
   const result = migrateAllTaskRuntime(migrateRoot, { dryRun: flagSet.has(FLAG_DRY_RUN) });

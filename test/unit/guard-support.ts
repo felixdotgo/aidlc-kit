@@ -42,29 +42,48 @@ export const listSources = (directory: string, extensions: readonly string[]): s
 
 const REGEX_PRECEDERS = new Set(["", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);
 const REGEX_KEYWORDS = new Set(["return", "typeof", "case", "in", "of", "void", "delete", "throw", "new"]);
+/** Words after which a `{` opens an object literal (an expression); after any other word it opens a block. */
+const EXPRESSION_BRACE_KEYWORDS = new Set(["return", "typeof", "case", "in", "of", "void", "delete", "throw", "new", "yield", "await"]);
+/** Last code character before a `{` that make it an object literal rather than a block. */
+const EXPRESSION_BRACE_PRECEDERS = new Set(["=", "(", ",", ":", "[", "?", "+", "-", "*", "%", "|", "&", "!", "<", "~", "^", "`", '"', "'"]);
+/** The character recorded after a closing brace or `++`/`--` so a following `/` is a division. */
+const OPERAND_END = ")";
 const BLANK = " ";
+
+/** Options of `stripSource`. */
+export interface StripOptions {
+  /** Keep a template literal without substitutions, escapes or line breaks as a double-quoted string (so it is matched like one). */
+  simpleTemplatesAsStrings?: boolean;
+}
 
 /**
  * Blank out comments, regular expression literals and the prose text of template literals, keeping every line break.
  * String literals and the code inside `${…}` stay, so literals can still be matched at their original line.
  */
-export const stripSource = (source: string): string => {
+export const stripSource = (source: string, options: StripOptions = {}): string => {
   let out = "";
   let index = 0;
   let braceDepth = 0;
   const templateDepths: number[] = [];
+  /** One entry per open `{`: true for a block, false for an object literal or template substitution. */
+  const braceIsBlock: boolean[] = [];
   let lastCode = "";
   let lastWord = "";
   const blank = (text: string): string => text.replace(/[^\n]/g, BLANK);
-  const readTemplate = (): void => {
+  const readTemplate = (opening: boolean): void => {
     // Positioned just after a backtick or just after the closing brace of a `${…}` expression.
+    const start = index;
+    const tagged = opening && /[A-Za-z0-9_$)\]]/.test(lastCode);
     while (index < source.length) {
       const char = source[index] as string;
       if (char === "\\") {
         out += blank(source.slice(index, index + 2));
         index += 2;
       } else if (char === "`") {
-        out += char;
+        const content = source.slice(start, index);
+        if (options.simpleTemplatesAsStrings && opening && !tagged && !/[\\\n"$]/.test(content)) {
+          out = `${out.slice(0, out.length - 1 - (index - start))}"${content}"`;
+        } else out += char;
         index += 1;
         lastCode = "`";
         return;
@@ -72,6 +91,7 @@ export const stripSource = (source: string): string => {
         out += "${";
         index += 2;
         templateDepths.push(braceDepth);
+        braceIsBlock.push(false);
         braceDepth += 1;
         lastCode = "{";
         return;
@@ -104,7 +124,7 @@ export const stripSource = (source: string): string => {
     } else if (char === "`") {
       out += char;
       index += 1;
-      readTemplate();
+      readTemplate(true);
     } else if (char === "/" && (REGEX_PRECEDERS.has(lastCode) || REGEX_KEYWORDS.has(lastWord))) {
       let stop = index + 1;
       let inClass = false;
@@ -121,14 +141,19 @@ export const stripSource = (source: string): string => {
       lastCode = ")";
       lastWord = "";
     } else {
-      if (char === "{") braceDepth += 1;
+      let closedBlock: boolean | undefined;
+      if (char === "{") {
+        braceIsBlock.push(!EXPRESSION_BRACE_KEYWORDS.has(lastWord) && !EXPRESSION_BRACE_PRECEDERS.has(lastCode));
+        braceDepth += 1;
+      }
       if (char === "}") {
         braceDepth -= 1;
+        closedBlock = braceIsBlock.pop();
         if (templateDepths.length > 0 && templateDepths[templateDepths.length - 1] === braceDepth) {
           templateDepths.pop();
           out += char;
           index += 1;
-          readTemplate();
+          readTemplate(false);
           continue;
         }
       }
@@ -141,6 +166,10 @@ export const stripSource = (source: string): string => {
         lastWord = "";
       }
       lastCode = char;
+      // `a++ / 2` and `{}.a / 2` divide; only a block's closing brace can be followed by a regular expression
+      // (a function expression's closing brace is not told apart from a block's: a `/` straight after it is read as a regex).
+      if ((char === "+" || char === "-") && source[index - 2] === char) lastCode = OPERAND_END;
+      if (char === "}" && closedBlock === false) lastCode = OPERAND_END;
     }
   }
   return out;
@@ -213,7 +242,45 @@ const UNION_AFTER = /^\s*\|(?!\|)/;
 const IDENTIFIER_LIKE = /[_\-.A-Z0-9]/;
 const NAMED_LIST_BEFORE = /\b[A-Z][A-Z0-9_]*\s*=\s*(?:Object\.freeze\(\s*)?(?:new\s+Set\s*\(\s*)?$/;
 /** Property names that hold a domain value: a plain word assigned to one of them is a domain assignment, not prose. */
-const KEYED_VALUE_BEFORE = /\b(?:status|state|phase|gate|mode|role|provider|kind|level|verdict|action|decision)\s*[:=]\s*$/;
+const KEYED_VALUE_BEFORE = /\b(?:status|state|phase|gate|mode|role|provider|kind|level|verdict|action|decision|outcome|classification|severity|disposition|operation|intent|category)\s*[:=]\s*$/;
+const RETURN_BEFORE = /\breturn\s*$/;
+const ARROW_BEFORE = /=>\s*$/;
+/** A literal that is the whole value: followed by a terminator, a closing bracket, a comma or the end of the line. */
+const VALUE_END_AFTER = /^\s*(?:$|[;,)\]}])/;
+const TERNARY_THEN_BEFORE = /(?<![?.])\?\s*$/;
+const COLON_AFTER = /^\s*:/;
+const COLON_BEFORE = /:\s*$/;
+const COMPUTED_KEY_BEFORE = /[{,]\s*\[\s*$/;
+const COMPUTED_KEY_AFTER = /^\s*\]\s*:/;
+const ACCESS_BEFORE = /([\w$)\]])\s*\[\s*$/;
+const CLOSE_BRACKET_AFTER = /^\s*\]/;
+const PROPERTY_KEY_BEFORE = /[{,]\s*$/;
+const ARGUMENT_END_AFTER = /^\s*[,)]/;
+/** Words that may precede a `[` which opens an array literal, not a member access. */
+const ARRAY_LITERAL_KEYWORDS = new Set(["return", "typeof", "case", "in", "of", "void", "delete", "throw", "new", "yield", "await", "default"]);
+/**
+ * Callees whose arguments are never domain values, whatever their text: module loading, path building, errors, logging,
+ * test frameworks, type conversion, and DOM/event plumbing. Only identifier-like values are checked against this list.
+ */
+const NON_DOMAIN_CALLEES = new Set([
+  "require", "import", "join", "resolve", "relative", "normalize", "dirname", "basename", "extname", "Error", "TypeError", "RangeError",
+  "SyntaxError", "log", "warn", "error", "info", "debug", "describe", "test", "it", "assert", "ok", "equal", "deepEqual", "throws",
+  "match", "Symbol", "String", "Number", "Boolean", "parseInt", "stringify", "parse", "readFileSync", "existsSync", "writeFileSync",
+  "getElementById", "querySelector", "querySelectorAll", "createElement", "addEventListener", "removeEventListener", "setAttribute",
+  "getAttribute", "hasAttribute", "removeAttribute", "toggle", "contains", "startsWith", "endsWith", "padStart", "padEnd", "replace",
+  "split", "fetch", "env", "get", "getItem", "setItem"
+]);
+/** Callees that test membership or equality: a plain-word argument there is a domain comparison. */
+const MEMBERSHIP_CALLEES = new Set(["includes", "indexOf", "lastIndexOf", "has", "equals"]);
+/** A callee name that carries a domain noun (`setStatus`, `transitionTask` is not one; `isPhase`, `assertGate` are): its plain-word argument is a domain value. */
+/** A receiver name that holds values keyed by a domain value (`statusCounts["done"]`): a plain-word bracket key there is a domain key. */
+const DOMAIN_RECEIVER = /(?:status|phase|gate|mode|role|provider|kind|level|state|count|total|byStatus|byPhase)/i;
+const DOMAIN_CALLEE = /(?:status|phase|gate|mode|role|provider|kind|level|verdict|action|decision|outcome|classification)/i;
+/** The string literal of the other branch of a ternary, after the then-branch / before the else-branch. */
+const SIBLING_AFTER = /^\s*:\s*(["'])([^"'\n]*)\1/;
+const SIBLING_BEFORE = /\?\s*(["'])([^"'\n]*)\1\s*:\s*$/;
+/** A PascalCase name is a type: `TaskState["phase"]` is an indexed access type, not a lookup. */
+const TYPE_NAME = /^[A-Z][a-z]/;
 const ENV_PROPERTY = /\benv\s*\??\.\s*([A-Z][A-Z0-9_]+)\b/g;
 const HAS_BEFORE = /\.has\(\s*$/;
 const HAS_AFTER = /^\s*\)/;
@@ -265,7 +332,7 @@ const typeDeclarationLines = (lines: string[]): Set<number> => {
  * Prose (comments, template text), TypeScript type declarations and unions, and CONSTANT_CASE definitions are not hits.
  */
 export const findInlineLiterals = (source: string, guarded: GuardedValues): LiteralHit[] => {
-  const text = stripSource(source);
+  const text = stripSource(source, { simpleTemplatesAsStrings: true });
   const starts = lineStarts(text);
   const lines = text.split("\n");
   const typeLines = typeDeclarationLines(lines);
@@ -279,7 +346,7 @@ export const findInlineLiterals = (source: string, guarded: GuardedValues): Lite
     if (typeLines.has(line)) continue;
     const before = text.slice(Math.max(0, offset - 120), offset);
     const after = text.slice(offset + match[0].length, offset + match[0].length + 120);
-    const position = classify(before, after, text, offset, value);
+    const position = classify(before, after, text, offset, value, guarded);
     if (position) hits.push({ line, literal: value, position, suggestion: names.join(" | ") });
   }
   for (const match of text.matchAll(ENV_PROPERTY)) {
@@ -294,15 +361,103 @@ export const findInlineLiterals = (source: string, guarded: GuardedValues): Lite
 /** Values with an underscore, dash, dot, digit or capital are identifiers, never prose, so assignments of them are guarded too. */
 const isIdentifierLike = (value: string): boolean => IDENTIFIER_LIKE.test(value);
 
-const classify = (before: string, after: string, text: string, offset: number, literal: string): string | undefined => {
+/** Replace every string literal by an empty one, so brackets and operators inside strings do not confuse the backward scans. */
+const collapseStrings = (code: string): string => code.replace(STRING_LITERAL, '""');
+
+/** True when the `:` that ends `before` is the else-branch colon of a ternary (not an object key, `case`, label or optional property). */
+const endsWithTernaryColon = (before: string): boolean => {
+  const code = collapseStrings(before).replace(/\s+$/, "");
+  if (!code.endsWith(":")) return false;
+  let depth = 0;
+  for (let cursor = code.length - 2; cursor >= 0; cursor -= 1) {
+    const char = code[cursor] as string;
+    if (")]}".includes(char)) depth += 1;
+    else if ("([{".includes(char)) {
+      if (depth === 0) return false;
+      depth -= 1;
+    } else if (depth === 0 && (char === ";" || char === ",")) return false;
+    else if (depth === 0 && char === "?" && code[cursor + 1] !== "?" && code[cursor - 1] !== "?" && code[cursor + 1] !== ".") {
+      return cursor !== code.length - 2;
+    }
+  }
+  return false;
+};
+
+/** Name of the function whose argument list directly contains the end of `before`, when the literal is a whole argument. */
+const calleeOf = (before: string): string | undefined => {
+  const code = collapseStrings(before).replace(/\s+$/, "");
+  if (!code.endsWith("(") && !code.endsWith(",")) return undefined;
+  let depth = 0;
+  for (let cursor = code.length - 1; cursor >= 0; cursor -= 1) {
+    const char = code[cursor] as string;
+    if (")]}".includes(char)) depth += 1;
+    else if ("([{".includes(char)) {
+      if (depth > 0) depth -= 1;
+      else if (char !== "(") return undefined;
+      else return /([A-Za-z_$][\w$]*)\s*$/.exec(code.slice(0, cursor))?.[1];
+    } else if (depth === 0 && char === ";") return undefined;
+  }
+  return undefined;
+};
+
+/**
+ * A ternary branch is a domain value when it is identifier-like or when the other branch is a guarded literal too
+ * (`c ? "local" : "fleet"`); a plain word next to an expression (`c ? "update" : name`) is usually display text.
+ */
+const isTernaryBranch = (before: string, after: string, lineAfter: string, literal: string, guarded: GuardedValues): boolean => {
+  const then = TERNARY_THEN_BEFORE.test(before) && COLON_AFTER.test(after);
+  const otherwise = !then && COLON_BEFORE.test(before) && endsWithTernaryColon(before) && (VALUE_END_AFTER.test(lineAfter) || COLON_AFTER.test(after));
+  if (!then && !otherwise) return false;
+  if (isIdentifierLike(literal)) return true;
+  const sibling = then ? SIBLING_AFTER.exec(after) : SIBLING_BEFORE.exec(before);
+  return sibling !== null && guarded.has(sibling[2] as string);
+};
+
+/**
+ * `obj["x"]` with a string key: an identifier-like key is a hit unless the receiver is a type name (`TaskState["phase"]`);
+ * a plain-word key only when the receiver is named after a domain table (`statusCounts["done"]`).
+ */
+const isDomainBracketKey = (before: string, after: string, literal: string): boolean => {
+  const access = ACCESS_BEFORE.exec(before);
+  if (!access || !CLOSE_BRACKET_AFTER.test(after)) return false;
+  const receiver = wordBefore(before.replace(/\s*\[\s*$/, ""));
+  if (ARRAY_LITERAL_KEYWORDS.has(receiver) || TYPE_NAME.test(receiver)) return false;
+  return isIdentifierLike(literal) || DOMAIN_RECEIVER.test(receiver);
+};
+
+/** The word directly before the end of `before` (the `return` of `return [`). */
+const wordBefore = (before: string): string => /([A-Za-z_$][\w$]*)\s*$/.exec(before)?.[1] ?? "";
+
+/**
+ * The position kind of a guarded literal, or undefined when it is not in a domain position. Rules, in order:
+ * - comparison (`===`, `!==`, `==`, `!=`), `case`, `env[...]`, `.has(x)` and `.includes(` / `new Set(` array lists: always.
+ * - keyed assignment: the property or variable is named like a domain (`status:`, `mode =`, ...): always.
+ * - return / arrow body: `return "x";`, `=> "x"` when the literal is the whole value (a concatenation is text).
+ * - ternary branch: `c ? "x" : y` and `c ? y : "x"`: always (both are value positions).
+ * - computed key `{ ["x"]: 1 }` and bracket access `obj["x"]`; a quoted object key `{ "x": 1 }`: always.
+ * - call argument: a plain word only for membership calls (`includes`, `indexOf`, `has`) and callees named after a domain
+ *   (`setStatus`, `assertGate`; `setState` is generic UI plumbing and is not one); an identifier-like value for any callee except NON_DOMAIN_CALLEES (paths, errors, logging, DOM).
+ * - other assignments, defaults and `? :` values: identifier-like values only (plain words collide with ordinary text).
+ */
+const classify = (before: string, after: string, text: string, offset: number, literal: string, guarded: GuardedValues): string | undefined => {
   const lineBefore = before.slice(before.lastIndexOf("\n") + 1);
-  if (UNION_BEFORE.test(lineBefore) || UNION_AFTER.test(after.split("\n")[0] as string)) return undefined;
+  const lineAfter = after.split("\n")[0] as string;
+  if (UNION_BEFORE.test(lineBefore) || UNION_AFTER.test(lineAfter)) return undefined;
   if (COMPARISON_BEFORE.test(before) || COMPARISON_AFTER.test(after)) return "comparison";
   if (CASE_BEFORE.test(before) && CASE_AFTER.test(after)) return "case";
   if (ENV_ACCESS_BEFORE.test(before)) return "env access";
   if (HAS_BEFORE.test(before) && HAS_AFTER.test(after)) return "membership";
   if (insideMembershipList(text, offset)) return "membership";
   if (KEYED_VALUE_BEFORE.test(before)) return "assignment";
+  if ((RETURN_BEFORE.test(before) || ARROW_BEFORE.test(before)) && VALUE_END_AFTER.test(lineAfter)) return "return value";
+  if (isTernaryBranch(before, after, lineAfter, literal, guarded)) return "ternary";
+  if (COMPUTED_KEY_BEFORE.test(before) && COMPUTED_KEY_AFTER.test(after)) return "computed key";
+  if (isDomainBracketKey(before, after, literal)) return "bracket access";
+  if (PROPERTY_KEY_BEFORE.test(before) && COLON_AFTER.test(after)) return "property key";
+  const callee = ARGUMENT_END_AFTER.test(after) ? calleeOf(before) : undefined;
+  if (callee !== undefined) {
+    if (isIdentifierLike(literal) ? !NON_DOMAIN_CALLEES.has(callee) : MEMBERSHIP_CALLEES.has(callee) || DOMAIN_CALLEE.test(callee)) return "call argument";
+  }
   if (isIdentifierLike(literal) && VALUE_BEFORE.test(before) && !NAMED_DEFINITION_BEFORE.test(before)) return "assignment";
   return undefined;
 };

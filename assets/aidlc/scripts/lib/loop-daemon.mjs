@@ -5,7 +5,7 @@ import { validateRoot } from "./loop-runtime.mjs";
 import { migrateAllTaskRuntime } from "./task-runtime-migrate.mjs";
 import { git as runGit } from "./loop-local-git.mjs";
 import { createDockerCli } from "./loop-local-docker.mjs";
-import { defaultWorktreesRoot } from "./loop-local-disposal.mjs";
+import { resolveWorktreesRoot } from "./loop-env.mjs";
 import { sweepLocalLeftovers } from "./loop-local-sweep.mjs";
 import { HOLDER_KIND, LEASE_STATE, LOOP_EVENT, LOOP_MODE, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE } from "./constants/index.mjs";
 
@@ -68,7 +68,7 @@ function migrateTaskRuntimeOnStart(root, onEvent) {
 
 /** The default start-up sweep of a local authority: leftover worktrees, branches, snapshots and containers of dead runs. */
 export function defaultLeftoverSweep({ root, env = process.env, onEvent }) {
-  return sweepLocalLeftovers({ root, worktreesRoot: resolve(defaultWorktreesRoot(env)), git: runGit, docker: createDockerCli(), onEvent });
+  return sweepLocalLeftovers({ root, worktreesRoot: resolve(resolveWorktreesRoot({ env })), git: runGit, docker: createDockerCli(), onEvent });
 }
 
 export const DAEMON_BACKOFF_MAX_MS = 600000;

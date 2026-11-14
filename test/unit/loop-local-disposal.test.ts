@@ -58,21 +58,22 @@ test("removeJobArtifacts refuses paths outside the worktrees root and foreign br
   assert.deepEqual(failing.failures, [{ step: "worktree", message: "locked" }]);
 });
 
-test("realPathInside is strict and defaultWorktreesRoot honours the environment", async (t) => {
-  const { parent, worktreesRoot } = fixture(t), { realPathInside, defaultWorktreesRoot } = await load();
+test("realPathInside is strict", async (t) => {
+  const { parent, worktreesRoot } = fixture(t), { realPathInside } = await load();
   mkdirSync(join(worktreesRoot, "a"));
   assert.ok(realPathInside(worktreesRoot, join(worktreesRoot, "a")));
   assert.equal(realPathInside(worktreesRoot, worktreesRoot), null, "the root itself is not inside");
   assert.equal(realPathInside(worktreesRoot, parent), null);
   assert.equal(realPathInside(worktreesRoot, join(worktreesRoot, "missing")), null);
-  assert.equal(defaultWorktreesRoot({ AIDLC_LOCAL_WORKTREES_ROOT: "/custom/root" }), "/custom/root");
-  assert.match(defaultWorktreesRoot({}), /aidlc-local-worktrees$/);
 });
 
-test("defaultWorktreesRoot is the resolveWorktreesRoot of loop-env (one definition)", async () => {
-  const { defaultWorktreesRoot } = await load();
-  const { resolveWorktreesRoot } = await import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-env.mjs"));
-  for (const env of [{}, { AIDLC_LOCAL_WORKTREES_ROOT: "/custom/root" }, { AIDLC_LOCAL_WORKTREES_ROOT: "relative/root" }]) {
-    assert.equal(defaultWorktreesRoot(env), resolveWorktreesRoot({ env }));
+test("createWorkerBranchSuffix generates what WORKER_BRANCH_SUFFIX_PATTERN accepts", async () => {
+  const { createWorkerBranchSuffix, WORKER_BRANCH_SUFFIX_PATTERN } = await load();
+  const suffixes = new Set<string>();
+  for (let index = 0; index < 20; index += 1) {
+    const suffix = createWorkerBranchSuffix();
+    assert.match(suffix, WORKER_BRANCH_SUFFIX_PATTERN);
+    suffixes.add(suffix);
   }
+  assert.equal(suffixes.size, 20);
 });
