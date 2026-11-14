@@ -3,8 +3,9 @@
  * labels, pills, phase stepper, relative time, and the structured gate view.
  */
 import { escapeHtml } from "../http.js";
+import { DECISION_STATUS, DIAGNOSTIC_LEVEL, EVIDENCE_RESULT, GATE, ITEM_STATUS, PHASE, RISK_LEVEL, TASK_STATUS } from "../../model.js";
 
-export const PHASES = ["clarify", "plan", "build", "wrap", "done"] as const;
+export const PHASES = [PHASE.CLARIFY, PHASE.PLAN, PHASE.BUILD, PHASE.WRAP, PHASE.DONE] as const;
 
 export const summarize = (counts: Record<string, number> | undefined): string => Object.entries(counts ?? {}).map(([k, n]) => `${n} ${k}`).join(" · ") || "none";
 
@@ -14,23 +15,23 @@ export const summarize = (counts: Record<string, number> | undefined): string =>
  * ------------------------------------------------------------------------- */
 
 export const GATE_LABELS: Record<string, string> = {
-  G0_confirm: "Confirm requirements",
-  G1_review: "Approve plan",
-  G2_codereview: "Review implementation",
+  [GATE.G0_CONFIRM]: "Confirm requirements",
+  [GATE.G1_REVIEW]: "Approve plan",
+  [GATE.G2_CODEREVIEW]: "Review implementation",
 };
-export const PHASE_GATE: Record<string, string> = { clarify: "G0_confirm", plan: "G1_review", build: "G2_codereview" };
+export const PHASE_GATE: Record<string, string> = { [PHASE.CLARIFY]: GATE.G0_CONFIRM, [PHASE.PLAN]: GATE.G1_REVIEW, [PHASE.BUILD]: GATE.G2_CODEREVIEW };
 export const STATUS_META: Record<string, { label: string; tone: string }> = {
-  active: { label: "Active", tone: "is-info" },
-  blocked_on_user: { label: "Needs review", tone: "is-warning" },
-  paused: { label: "Paused", tone: "" },
-  done: { label: "Done", tone: "is-success" },
-  closed: { label: "Closed", tone: "is-danger" },
-  superseded: { label: "Superseded", tone: "is-danger" },
+  [TASK_STATUS.ACTIVE]: { label: "Active", tone: "is-info" },
+  [TASK_STATUS.BLOCKED_ON_USER]: { label: "Needs review", tone: "is-warning" },
+  [TASK_STATUS.PAUSED]: { label: "Paused", tone: "" },
+  [TASK_STATUS.DONE]: { label: "Done", tone: "is-success" },
+  [TASK_STATUS.CLOSED]: { label: "Closed", tone: "is-danger" },
+  [TASK_STATUS.SUPERSEDED]: { label: "Superseded", tone: "is-danger" },
 };
-export const RISK_TONE: Record<string, string> = { low: "is-success", normal: "", high: "is-warning", regulated: "is-danger" };
-export const RESULT_TONE: Record<string, string> = { pass: "is-success", fail: "is-danger", skip: "is-warning" };
-export const DECISION_TONE: Record<string, string> = { approved: "is-success", changed: "is-info", dropped: "is-ghost", unresolved: "is-warning" };
-export const ITEM_TONE: Record<string, string> = { done: "is-success", in_progress: "is-info", todo: "", deferred: "is-warning" };
+export const RISK_TONE: Record<string, string> = { [RISK_LEVEL.LOW]: "is-success", [RISK_LEVEL.NORMAL]: "", [RISK_LEVEL.HIGH]: "is-warning", [RISK_LEVEL.REGULATED]: "is-danger" };
+export const RESULT_TONE: Record<string, string> = { [EVIDENCE_RESULT.PASS]: "is-success", [EVIDENCE_RESULT.FAIL]: "is-danger", [EVIDENCE_RESULT.SKIP]: "is-warning" };
+export const DECISION_TONE: Record<string, string> = { [DECISION_STATUS.APPROVED]: "is-success", [DECISION_STATUS.CHANGED]: "is-info", [DECISION_STATUS.DROPPED]: "is-ghost", [DECISION_STATUS.UNRESOLVED]: "is-warning" };
+export const ITEM_TONE: Record<string, string> = { [ITEM_STATUS.DONE]: "is-success", [ITEM_STATUS.IN_PROGRESS]: "is-info", [ITEM_STATUS.TODO]: "", [ITEM_STATUS.DEFERRED]: "is-warning" };
 
 export const gateLabel = (gate: string): string => GATE_LABELS[gate] ?? gate;
 
@@ -43,7 +44,7 @@ export const statusPill = (status: string, handedOff = false): string => {
   return pill(meta.label, meta.tone, `status: ${status}`);
 };
 
-export const gatePill = (gate: string): string => gate && gate !== "none" ? pill(gateLabel(gate), "is-ghost", `gate: ${gate}`, false) : "";
+export const gatePill = (gate: string): string => gate && gate !== GATE.NONE ? pill(gateLabel(gate), "is-ghost", `gate: ${gate}`, false) : "";
 /** Human feedback recorded at a gate and not yet followed by that gate's approval. */
 export const feedbackPill = (count: number): string => count > 0 ? `<span class="ad-pill is-info" data-feedback-pending="${count}" title="${count} human feedback item${count === 1 ? "" : "s"} not yet followed by an approval">✎ feedback pending${count > 1 ? ` · ${count}` : ""}</span>` : "";
 
@@ -51,7 +52,7 @@ export const riskPill = (risk: string): string => pill(`${risk} risk`, RISK_TONE
 
 export const phaseSteps = (phase: string): string => {
   const current = (PHASES as readonly string[]).indexOf(phase);
-  const done = phase === "done";
+  const done = phase === PHASE.DONE;
   const bars = PHASES.map((name, index) => {
     const state = done || index < current ? "is-complete" : index === current ? "is-current" : "";
     return `<span class="${state}" title="${escapeHtml(name)}"></span>`;
@@ -61,7 +62,7 @@ export const phaseSteps = (phase: string): string => {
 
 /** Terminal-but-not-done statuses: the task keeps its canonical phase, only the
  * presentation changes (last kanban column, closed-at hint). */
-export const CLOSED_STATUSES = new Set(["closed", "superseded"]);
+export const CLOSED_STATUSES = new Set<string>([TASK_STATUS.CLOSED, TASK_STATUS.SUPERSEDED]);
 export const isClosedStatus = (status: string): boolean => CLOSED_STATUSES.has(status);
 
 /** Visible hint text for a closed/superseded task: "closed at <phase>" ("" otherwise). */
@@ -70,22 +71,22 @@ export const closedAtText = (status: string, phase: string): string =>
 
 /** Statuses whose current step shows the "radioactive" pulse: the task is moving
  * (`active`) or waiting for a human (`blocked_on_user`, pulsed in the warning tone). */
-const PULSE_STATUSES = new Set(["active", "blocked_on_user"]);
+const PULSE_STATUSES = new Set<string>([TASK_STATUS.ACTIVE, TASK_STATUS.BLOCKED_ON_USER]);
 
 /** Horizontal phase stepper shown above the artifacts (detail page and drawer). A pulse
  * ring marks the current step while the task is live; `stalled` (handed off) suppresses it. */
 export const phaseStepper = (phase: string, gate: string, status: string, stalled = false): string => {
   const current = (PHASES as readonly string[]).indexOf(phase);
-  const pulse = !stalled && phase !== "done" && PULSE_STATUSES.has(status)
-    ? `<span class="ad-pulse${status === "blocked_on_user" ? " is-waiting" : ""}" aria-hidden="true"></span>`
+  const pulse = !stalled && phase !== PHASE.DONE && PULSE_STATUSES.has(status)
+    ? `<span class="ad-pulse${status === TASK_STATUS.BLOCKED_ON_USER ? " is-waiting" : ""}" aria-hidden="true"></span>`
     : "";
   return `<ol class="ad-stepper" aria-label="Progress">${PHASES.map((name, index) => {
-    const complete = phase === "done" || index < current;
+    const complete = phase === PHASE.DONE || index < current;
     const isCurrent = !complete && index === current;
     const phaseGate = PHASE_GATE[name];
-    const note = isCurrent && status === "blocked_on_user" && gate !== "none"
+    const note = isCurrent && status === TASK_STATUS.BLOCKED_ON_USER && gate !== GATE.NONE
       ? `waiting at ${gateLabel(gate)}`
-      : phaseGate ? `gate · ${gateLabel(phaseGate)}` : name === "done" ? "complete" : "no gate";
+      : phaseGate ? `gate · ${gateLabel(phaseGate)}` : name === PHASE.DONE ? "complete" : "no gate";
     return `<li class="${complete ? "is-complete" : isCurrent ? "is-current" : ""}"${isCurrent ? ' aria-current="step"' : ""}><span class="ad-stepper-marker">${isCurrent ? pulse : ""}${complete ? "✓" : index + 1}</span><span class="ad-stepper-text"><strong>${escapeHtml(name)}</strong><small>${escapeHtml(note)}</small></span></li>`;
   }).join("")}</ol>`;
 };
@@ -127,7 +128,7 @@ export const renderGateViewHtml = (view: unknown, actions = ""): string => {
   const artifacts = v.artifacts ?? [];
   const evidence = v.evidence ?? [];
   const diagnostics = v.diagnostics ?? [];
-  const levelTone = (level?: string): string => level === "ERROR" ? "is-danger" : level === "WARN" ? "is-warning" : "is-info";
+  const levelTone = (level?: string): string => level === DIAGNOSTIC_LEVEL.ERROR ? "is-danger" : level === DIAGNOSTIC_LEVEL.WARN ? "is-warning" : "is-info";
   const cell = (label: string, value: string): string => `<div class="ad-gate-cell"><small>${escapeHtml(label)}</small><span>${value}</span></div>`;
   return `<section class="ad-panel is-warning" data-key="gate-view">
     <header class="ad-panel-head"><span aria-hidden="true">${escapeHtml(String(v.icon ?? ""))}</span><h2>${escapeHtml(String(v.title ?? ""))}</h2><span class="ad-pill is-warning ad-panel-tools" title="gate">${escapeHtml(String(v.gate ?? ""))}</span></header>

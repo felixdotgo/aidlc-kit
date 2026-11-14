@@ -6,6 +6,7 @@ import { execFile, spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { TASK_STATUS, TRANSITION_MODE } from "../model.js";
 import { readRange } from "./files.js";
 import { daemonLockPath, daemonLogPath, eventsLogPath, loopArgs, loopDataDir, scrubbedEnv, stateScriptPath } from "./options.js";
 
@@ -13,7 +14,7 @@ import { daemonLockPath, daemonLogPath, eventsLogPath, loopArgs, loopDataDir, sc
  * blocking the event loop; rejects with the child's stderr attached. */
 export const runNode = (root: string, args: string[], options: { input?: string; timeout: number; env?: Record<string, string> }): Promise<string> =>
   new Promise((resolveRun, rejectRun) => {
-    const child = execFile(process.execPath, args, { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: options.timeout, env: scrubbedEnv(options.env) }, (error, stdout, stderr) => {
+    const child = execFile(process.execPath, args, { cwd: root, encoding: "utf8", maxBuffer: CHILD_MAX_BUFFER_BYTES, timeout: options.timeout, env: scrubbedEnv(options.env) }, (error, stdout, stderr) => {
       if (error) { rejectRun(Object.assign(error, { stderr })); return; }
       resolveRun(stdout);
     });
@@ -60,6 +61,17 @@ export const daemonStatus = (root: string): DaemonStatus => {
 export interface DaemonError { taskId?: string; message: string; at?: string; failures?: number; retryInMs?: number }
 /** How much of the event-log tail the daemon health check scans. */
 const HEALTH_TAIL_BYTES = 64 * 1024;
+/** Event names the loop daemon writes to the event-log sidecar. */
+const DAEMON_EVENT = Object.freeze({ START: "daemon_start", POLL_ERROR: "daemon_poll_error", POLL: "daemon_poll", TURN: "daemon_turn", TURN_ERROR: "daemon_turn_error" } as const);
+/** Timeouts, in milliseconds, of child loop commands, and the output cap of a child process. */
+const LOOP_COMMAND_TIMEOUT_MS = 30000;
+const LOOP_STATUS_TIMEOUT_MS = 5000;
+const INTAKE_TIMEOUT_MS = 120000;
+const CHILD_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+/** Defaults of `stopDaemon`: overall wait, wait poll interval, and pause between shutdown signals. */
+const STOP_TIMEOUT_MS = 15000;
+const STOP_POLL_MS = 200;
+const STOP_STAGE_DELAY_MS = 100;
 
 /**
  * Unresolved daemon errors from the tail of the event-log sidecar: a task's
@@ -92,16 +104,16 @@ export const daemonHealth = (root: string): DaemonError[] => {
       ...(typeof event.retryInMs === "number" ? { retryInMs: event.retryInMs } : {}),
     });
     switch (event.type) {
-      case "daemon_start": turnErrors.clear(); pollError = null; break;
-      case "daemon_poll_error": pollError = record(); break;
-      case "daemon_poll": {
+      case DAEMON_EVENT.START: turnErrors.clear(); pollError = null; break;
+      case DAEMON_EVENT.POLL_ERROR: pollError = record(); break;
+      case DAEMON_EVENT.POLL: {
         pollError = null;
         const actionable = Array.isArray(event.actionable) ? event.actionable : [];
         for (const id of [...turnErrors.keys()]) if (!actionable.includes(id)) turnErrors.delete(id);
         break;
       }
-      case "daemon_turn": if (taskId) turnErrors.delete(taskId); break;
-      case "daemon_turn_error": if (taskId) turnErrors.set(taskId, record()); break;
+      case DAEMON_EVENT.TURN: if (taskId) turnErrors.delete(taskId); break;
+      case DAEMON_EVENT.TURN_ERROR: if (taskId) turnErrors.set(taskId, record()); break;
       default: break;
     }
   }
@@ -155,7 +167,7 @@ const requestedStage = (root: string, status: DaemonStatus): number => {
  * (`stop`, then `stop --now`, or `stop` twice) send only the missing signals and never a
  * third. Waits up to `timeoutMs`; on Windows the signal ends the process immediately.
  */
-export const stopDaemon = async (root: string, { now = false, timeoutMs = 15000, pollMs = 200 }: { now?: boolean; timeoutMs?: number; pollMs?: number } = {}): Promise<StopResult> => {
+export const stopDaemon = async (root: string, { now = false, timeoutMs = STOP_TIMEOUT_MS, pollMs = STOP_POLL_MS }: { now?: boolean; timeoutMs?: number; pollMs?: number } = {}): Promise<StopResult> => {
   const status = daemonStatus(root);
   if (!status.running || status.pid === null) { rmSync(stopMarkerPath(root), { force: true }); return { wasRunning: false, stopped: true, pid: status.pid }; }
   if (status.host && status.host !== hostname()) throw new Error(`The loop daemon runs on host ${status.host} (pid ${status.pid}); stop it there`);
@@ -164,7 +176,7 @@ export const stopDaemon = async (root: string, { now = false, timeoutMs = 15000,
   for (let stage = requestedStage(root, status); stage < target; stage += 1) {
     try { process.kill(pid, "SIGTERM"); } catch { break; /* already exited */ }
     writeFileSync(stopMarkerPath(root), `${JSON.stringify({ pid, startedAt: status.startedAt, stage: stage + 1, at: new Date().toISOString() })}\n`);
-    if (stage + 1 < target) await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+    if (stage + 1 < target) await new Promise((resolveWait) => setTimeout(resolveWait, STOP_STAGE_DELAY_MS));
   }
   for (let waited = 0; waited < timeoutMs && pidAlive(pid); waited += pollMs) await new Promise((resolveWait) => setTimeout(resolveWait, pollMs));
   const stopped = !pidAlive(pid);
@@ -178,20 +190,20 @@ export const stopDaemon = async (root: string, { now = false, timeoutMs = 15000,
  * The long timeout covers lead-model latency. */
 export const intakeTask = async (root: string, requirement: string, title?: string): Promise<{ taskId: string; title: string }> => {
   const args = [...loopArgs(root, "intake"), "--derive-model", ...(typeof title === "string" && title.trim() ? ["--title", title.trim()] : [])];
-  const output = await runNode(root, args, { input: requirement, timeout: 120000 });
+  const output = await runNode(root, args, { input: requirement, timeout: INTAKE_TIMEOUT_MS });
   const parsed = JSON.parse(output) as { taskId?: unknown; title?: unknown };
   if (typeof parsed.taskId !== "string" || typeof parsed.title !== "string") throw new Error("loop intake returned no task id");
   return { taskId: parsed.taskId, title: parsed.title };
 };
 
 export const activateTask = async (root: string, taskId: string): Promise<unknown> =>
-  JSON.parse(await runNode(root, [stateScriptPath(root), "task", "status", taskId, "--status", "active", "--root", root], { timeout: 30000 })) as unknown;
+  JSON.parse(await runNode(root, [stateScriptPath(root), "task", "status", taskId, "--status", TASK_STATUS.ACTIVE, "--root", root], { timeout: LOOP_COMMAND_TIMEOUT_MS })) as unknown;
 
 export const loopStatusJson = async (root: string, taskId: string): Promise<unknown> =>
-  JSON.parse(await runNode(root, loopArgs(root, "status", taskId), { timeout: 5000 })) as unknown;
+  JSON.parse(await runNode(root, loopArgs(root, "status", taskId), { timeout: LOOP_STATUS_TIMEOUT_MS })) as unknown;
 
 export const approveGate = async (root: string, taskId: string, gate: string, source: string): Promise<unknown> =>
-  JSON.parse(await runNode(root, [stateScriptPath(root), "gate", "approve", taskId, "--gate", gate, "--source", source, "--root", root], { timeout: 30000 })) as unknown;
+  JSON.parse(await runNode(root, [stateScriptPath(root), "gate", "approve", taskId, "--gate", gate, "--source", source, "--root", root], { timeout: LOOP_COMMAND_TIMEOUT_MS })) as unknown;
 
 /** Human feedback keeps the task at its current gate. The audited status cancel
  * records `Cancelled gate wait at <gate>: <feedback>` evidence and sets the task
@@ -199,4 +211,4 @@ export const approveGate = async (root: string, taskId: string, gate: string, so
  * re-present the gate" prompt — the same mechanism as typing feedback in the
  * trusted terminal (`loop-gate.mjs`). It never approves anything. */
 export const feedbackGate = async (root: string, taskId: string, feedback: string, source: string): Promise<unknown> =>
-  JSON.parse(await runNode(root, [stateScriptPath(root), "task", "status", taskId, "--status", "active", "--mode", "audited", "--reason", feedback, "--source", source, "--root", root], { timeout: 30000 })) as unknown;
+  JSON.parse(await runNode(root, [stateScriptPath(root), "task", "status", taskId, "--status", TASK_STATUS.ACTIVE, "--mode", TRANSITION_MODE.AUDITED, "--reason", feedback, "--source", source, "--root", root], { timeout: LOOP_COMMAND_TIMEOUT_MS })) as unknown;

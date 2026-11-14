@@ -3,8 +3,12 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { ID_PATTERN, LOOP_MODE } from "../model.js";
 
-export type UiAuthorityMode = "local" | "fleet";
+export type UiAuthorityMode = typeof LOOP_MODE.LOCAL | typeof LOOP_MODE.FLEET;
+/** Length bounds of a credential file's token. */
+const CREDENTIAL_MIN_LENGTH = 16;
+const CREDENTIAL_MAX_LENGTH = 256;
 
 export interface UiOptions {
   root: string;
@@ -47,7 +51,7 @@ export const readCredentialFile = (root: string, path: string, { create }: { cre
   if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Credential file must be a regular file, not a symlink");
   if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) throw new Error(`Credential file must be private to its owner (chmod 600 ${target})`);
   const token = readFileSync(target, "utf8").trim();
-  if (token.length < 16 || token.length > 256 || /\s/.test(token)) throw new Error("Credential file must contain one token of 16–256 non-whitespace characters");
+  if (token.length < CREDENTIAL_MIN_LENGTH || token.length > CREDENTIAL_MAX_LENGTH || /\s/.test(token)) throw new Error("Credential file must contain one token of 16–256 non-whitespace characters");
   return token;
 };
 
@@ -60,17 +64,17 @@ export const openBrowser = (url: string): void => {
 
 /** The configured loop authority: `fleet` only when `loop.mode` says so; everything else reads local state. */
 export const resolveUiMode = (root: string): UiAuthorityMode => {
-  try { return (JSON.parse(readFileSync(join(root, ".agents", "config.json"), "utf8")) as { loop?: { mode?: unknown } })?.loop?.mode === "fleet" ? "fleet" : "local"; }
-  catch { return "local"; }
+  try { return (JSON.parse(readFileSync(join(root, ".agents", "config.json"), "utf8")) as { loop?: { mode?: unknown } })?.loop?.mode === LOOP_MODE.FLEET ? LOOP_MODE.FLEET : LOOP_MODE.LOCAL; }
+  catch { return LOOP_MODE.LOCAL; }
 };
-export const uiMode = (options: UiOptions): UiAuthorityMode => options.mode ?? "local";
+export const uiMode = (options: UiOptions): UiAuthorityMode => options.mode ?? LOOP_MODE.LOCAL;
 
 export const loopEntryPath = (root: string): string => join(root, ".agents", "aidlc", "scripts", "loop-entry.mjs");
 export const stateScriptPath = (root: string): string => join(root, ".agents", "aidlc", "scripts", "state.mjs");
 export const loopDataDir = (root: string): string => join(root, ".agents", "data", "loop");
 export const eventsLogPath = (root: string): string => join(loopDataDir(root), "ui-events.jsonl");
 /** Canonical task id (orchestrator §Turn routing); also the only names the per-task event logs use. */
-export const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export const TASK_ID_PATTERN = ID_PATTERN;
 /** `.agents/data/tasks`: one directory per task (review artifacts at its root, operational data under `runtime/`). */
 export const tasksDataDir = (root: string): string => join(root, ".agents", "data", "tasks");
 /** `.agents/data/tasks/<taskId>/runtime`: the task's operational files (validate with TASK_ID_PATTERN first). */

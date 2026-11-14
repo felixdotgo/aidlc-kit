@@ -1,19 +1,32 @@
 /** HTTP response helpers, HTML escaping, and request-body parsing. */
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { UI_BODY_LIMIT_BYTES } from "../model.js";
+
+/** HTTP status codes the dashboard answers with. */
+export const HTTP_STATUS = Object.freeze({
+  OK: 200,
+  CREATED: 201,
+  BAD_REQUEST: 400,
+  FORBIDDEN: 403,
+  NOT_FOUND: 404,
+  CONFLICT: 409,
+  INTERNAL_ERROR: 500,
+  BAD_GATEWAY: 502
+} as const);
 
 export const sendJson = (res: ServerResponse, status: number, body: unknown): void => {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   res.end(JSON.stringify(body));
 };
 
-export const sendHtml = (res: ServerResponse, body: string, status = 200): void => {
+export const sendHtml = (res: ServerResponse, body: string, status: number = HTTP_STATUS.OK): void => {
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
   res.end(body);
 };
 
 /** Static assets (CSS, client JS) are cacheable; script URLs carry a content hash to bust upgrades. */
 export const sendAsset = (res: ServerResponse, contentType: string, body: string): void => {
-  res.writeHead(200, { "content-type": contentType, "cache-control": "public, max-age=3600" });
+  res.writeHead(HTTP_STATUS.OK, { "content-type": contentType, "cache-control": "public, max-age=3600" });
   res.end(body);
 };
 
@@ -32,7 +45,7 @@ export class BadRequest extends Error {}
 
 /** Reads a request body up to `limit` bytes (default 8 KiB). Routes that carry an 8192-byte
  * text field pass a larger limit so JSON escaping does not count against the field. */
-export const readBody = (req: IncomingMessage, limit = 8192): Promise<string> =>
+export const readBody = (req: IncomingMessage, limit = UI_BODY_LIMIT_BYTES): Promise<string> =>
   new Promise((resolveBody, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;

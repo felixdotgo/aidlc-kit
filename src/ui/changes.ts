@@ -26,11 +26,14 @@
 import { execFile } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { CLAIM_STATUS, ID_PATTERN, LOOP_MODE } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
 import { fleetGate, readUiState, readUiTask } from "./data.js";
+import { HTTP_STATUS } from "./http.js";
 import { scrubbedEnv, uiMode, type UiOptions } from "./options.js";
+import { DIFF_WHITESPACE } from "./ui-constants.js";
 
-export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export { ID_PATTERN };
 export const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
 export const MAX_FILES = 300;
 export const MAX_PATCH_BYTES = 1024 * 1024;
@@ -38,13 +41,16 @@ export const MAX_PATCH_BYTES = 1024 * 1024;
 export const MAX_TASK_PATCH_BYTES = 4 * 1024 * 1024;
 const GIT_TIMEOUT_MS = 15000;
 const STATS_MAX_BUFFER = 8 * 1024 * 1024;
+const GIT_REV_PARSE_MAX_BUFFER = 4096;
 
 /** Pseudo item ids for sources without per-item records. */
 export const WORKING_TREE_ITEM = "working-tree";
 export const INTEGRATION_ITEM = "integration";
 export const TASK_RANGE_ITEM = "task";
 
-export type ChangeSource = "assignments" | "fleet" | "task-range" | "working-tree" | "none";
+/** Where a changes payload came from. */
+const CHANGE_SOURCE = Object.freeze({ ASSIGNMENTS: "assignments", FLEET: "fleet", TASK_RANGE: "task-range", WORKING_TREE: "working-tree", NONE: "none" } as const);
+export type ChangeSource = (typeof CHANGE_SOURCE)[keyof typeof CHANGE_SOURCE];
 /** `whitespaceOnly`: listed by git but without a diff while whitespace is ignored (`ws=ignore`). */
 export interface ChangedFile { path: string; oldPath?: string; status: string; added: number; removed: number; binary: boolean; whitespaceOnly?: boolean }
 /** `workingTree`: the diff ends at the working tree (uncommitted tracked changes and untracked files included) rather than at `commit`. */
@@ -88,21 +94,21 @@ const runGit = (root: string, args: string[], maxBuffer = STATS_MAX_BUFFER): Pro
 /** Full SHA of a recorded commit, or undefined when the value is not a SHA or the object is missing. */
 const resolveCommit = async (root: string, sha: string): Promise<string | undefined> => {
   if (!SHA_PATTERN.test(sha)) return undefined;
-  const result = await runGit(root, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`], 4096);
+  const result = await runGit(root, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`], GIT_REV_PARSE_MAX_BUFFER);
   const full = result.ok ? result.stdout.toString("utf8").trim() : "";
   return SHA_PATTERN.test(full) ? full : undefined;
 };
 
 /** Full SHA of HEAD (the only fixed revision used; validated like any recorded value), or undefined without commits. */
 const resolveHead = async (root: string): Promise<string | undefined> => {
-  const resolved = await runGit(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 4096);
+  const resolved = await runGit(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], GIT_REV_PARSE_MAX_BUFFER);
   const sha = resolved.ok ? resolved.stdout.toString("utf8").trim() : "";
   return SHA_PATTERN.test(sha) ? sha : undefined;
 };
 
 /** First parent of a resolved commit (undefined for a root commit). */
 const firstParent = async (root: string, full: string): Promise<string | undefined> => {
-  const result = await runGit(root, ["rev-parse", "--verify", "--quiet", `${full}^1`], 4096);
+  const result = await runGit(root, ["rev-parse", "--verify", "--quiet", `${full}^1`], GIT_REV_PARSE_MAX_BUFFER);
   const parent = result.ok ? result.stdout.toString("utf8").trim() : "";
   return SHA_PATTERN.test(parent) ? parent : undefined;
 };
@@ -182,7 +188,7 @@ const IGNORE_WS_FLAGS = [...DIFF_FLAGS, "-w"];
 /** Diff flags for a request, or an error for any `ws` value other than empty or `ignore`. */
 const diffFlags = (query: ChangesQuery): { flags: string[] } | { error: string } =>
   query.ws === undefined || query.ws === null || query.ws === "" ? { flags: DIFF_FLAGS }
-    : query.ws === "ignore" ? { flags: IGNORE_WS_FLAGS }
+    : query.ws === DIFF_WHITESPACE.IGNORE ? { flags: IGNORE_WS_FLAGS }
       : { error: "Invalid ws parameter (expected `ignore`)" };
 
 type DiffCommand = (output: string[]) => string[];
@@ -280,7 +286,7 @@ const latestAssignments = (records: AssignmentRecord[]): AssignmentRecord[] => {
   const latest = new Map<string, AssignmentRecord>();
   for (const record of records) {
     if (typeof record.itemId !== "string" || !ID_PATTERN.test(record.itemId)) continue;
-    if (record.state !== "reported" && record.state !== "integrated") continue;
+    if (record.state !== CLAIM_STATUS.REPORTED && record.state !== CLAIM_STATUS.INTEGRATED) continue;
     const attempt = (value: AssignmentRecord | undefined): number => Number.isSafeInteger(value?.attempt) ? value!.attempt as number : 0;
     const previous = latest.get(record.itemId);
     if (!previous || attempt(record) >= attempt(previous)) latest.set(record.itemId, record);
@@ -416,26 +422,26 @@ export const capTaskPatch = (items: ChangeItem[], focus: string | null): ChangeI
  * as a 500. `focusItem` is the page's selected item (kept in full by `capTaskPatch`).
  */
 export const taskChanges = async (options: UiOptions, taskId: string, itemId: string | null, known?: WorkflowState, focusItem: string | null = null, query: ChangesQuery = {}): Promise<ChangesResult> => {
-  if (!ID_PATTERN.test(taskId)) return { status: 400, payload: { ok: false, error: "Invalid task id" } };
-  if (itemId !== null && !ID_PATTERN.test(itemId)) return { status: 400, payload: { ok: false, error: "Invalid item id" } };
+  if (!ID_PATTERN.test(taskId)) return { status: HTTP_STATUS.BAD_REQUEST, payload: { ok: false, error: "Invalid task id" } };
+  if (itemId !== null && !ID_PATTERN.test(itemId)) return { status: HTTP_STATUS.BAD_REQUEST, payload: { ok: false, error: "Invalid item id" } };
   const diff = diffFlags(query);
-  if ("error" in diff) return { status: 400, payload: { ok: false, error: diff.error } };
+  if ("error" in diff) return { status: HTTP_STATUS.BAD_REQUEST, payload: { ok: false, error: diff.error } };
   const { flags } = diff;
   const state = known ?? await readUiState(options);
   const task = readUiTask(options, taskId, state);
-  if (!task) return { status: 404, payload: { ok: false, error: `Task not found: ${taskId}` } };
+  if (!task) return { status: HTTP_STATUS.NOT_FOUND, payload: { ok: false, error: `Task not found: ${taskId}` } };
   const root = options.root;
   const done = (payload: Omit<ChangesPayload, "ok">): ChangesResult => {
-    if (itemId !== null && !payload.items.some((item) => item.itemId === itemId)) return { status: 404, payload: { ok: false, error: `Item not found: ${itemId}` } };
-    return { status: 200, payload: { ok: true, ...payload }, task, state };
+    if (itemId !== null && !payload.items.some((item) => item.itemId === itemId)) return { status: HTTP_STATUS.NOT_FOUND, payload: { ok: false, error: `Item not found: ${itemId}` } };
+    return { status: HTTP_STATUS.OK, payload: { ok: true, ...payload }, task, state };
   };
   const joinNotes = (...parts: Array<string | undefined>): string | undefined => { const kept = parts.filter((part): part is string => Boolean(part)); return kept.length ? kept.join("; ") : undefined; };
 
-  const repo = await runGit(root, ["rev-parse", "--is-inside-work-tree"], 4096);
+  const repo = await runGit(root, ["rev-parse", "--is-inside-work-tree"], GIT_REV_PARSE_MAX_BUFFER);
   if (!repo.ok || repo.stdout.toString("utf8").trim() !== "true") {
     const note = repo.missing ? "git is not available" : repo.timedOut ? "git timed out" : "the project is not a git repository";
-    if (itemId !== null) return { status: 404, payload: { ok: false, error: `Item not found: ${itemId}` } };
-    return done({ source: "none", items: [], note });
+    if (itemId !== null) return { status: HTTP_STATUS.NOT_FOUND, payload: { ok: false, error: `Item not found: ${itemId}` } };
+    return done({ source: CHANGE_SOURCE.NONE, items: [], note });
   }
 
   /** Sources 3 and 4: the task range when the task records a usable base commit, else the working tree. `reason` explains why the earlier source was skipped. */
@@ -444,33 +450,33 @@ export const taskChanges = async (options: UiOptions, taskId: string, itemId: st
     if (task.baseCommit !== undefined && task.baseCommit !== "") {
       const range = await taskRangeItem(root, task, flags);
       if ("item" in range) {
-        if (itemId !== null && itemId !== TASK_RANGE_ITEM) return done({ source: "task-range", items: [] });
+        if (itemId !== null && itemId !== TASK_RANGE_ITEM) return done({ source: CHANGE_SOURCE.TASK_RANGE, items: [] });
         const note = joinNotes(fallback, fallback ? "showing the task range instead" : undefined);
-        return done({ source: "task-range", items: [range.item], ...(note ? { note } : {}) });
+        return done({ source: CHANGE_SOURCE.TASK_RANGE, items: [range.item], ...(note ? { note } : {}) });
       }
       fallback = joinNotes(fallback, range.fallback);
     }
-    if (itemId !== null && itemId !== WORKING_TREE_ITEM) return done({ source: "working-tree", items: [] });
+    if (itemId !== null && itemId !== WORKING_TREE_ITEM) return done({ source: CHANGE_SOURCE.WORKING_TREE, items: [] });
     const note = joinNotes(fallback, fallback ? "showing the working tree instead" : undefined);
-    return done({ source: "working-tree", items: [await workingTreeItem(root, flags)], ...(note ? { note } : {}) });
+    return done({ source: CHANGE_SOURCE.WORKING_TREE, items: [await workingTreeItem(root, flags)], ...(note ? { note } : {}) });
   };
 
-  if (uiMode(options) === "fleet") {
+  if (uiMode(options) === LOOP_MODE.FLEET) {
     let recorded: unknown;
     let note = "No integration commit in the current review snapshot yet (it is recorded at the code review gate)";
     try { recorded = (await fleetGate(options, taskId)).snapshot?.integrationCommit; }
     catch { note = "The fleet review snapshot is unavailable"; }
     const sha = recordedSha(recorded);
-    if (sha.invalid) return done({ source: "fleet", items: [], note: "The snapshot's integration commit is not a valid SHA; ignored" });
+    if (sha.invalid) return done({ source: CHANGE_SOURCE.FLEET, items: [], note: "The snapshot's integration commit is not a valid SHA; ignored" });
     if (!sha.sha) {
       // Before the gate (or without a snapshot) the task range stands in; tasks without a base commit keep the plain note.
       if (task.baseCommit) return rangeOrWorkingTree(note);
-      return done({ source: "fleet", items: [], note });
+      return done({ source: CHANGE_SOURCE.FLEET, items: [], note });
     }
     // An integration commit the local repository does not have (not fetched yet, or gone) falls to the task range too.
     if (task.baseCommit && !(await resolveCommit(root, sha.sha))) return rangeOrWorkingTree("The snapshot's integration commit is not in the local repository");
-    if (itemId !== null && itemId !== INTEGRATION_ITEM) return done({ source: "fleet", items: [] });
-    return done({ source: "fleet", items: [await commitItem(root, INTEGRATION_ITEM, sha.sha, flags)] });
+    if (itemId !== null && itemId !== INTEGRATION_ITEM) return done({ source: CHANGE_SOURCE.FLEET, items: [] });
+    return done({ source: CHANGE_SOURCE.FLEET, items: [await commitItem(root, INTEGRATION_ITEM, sha.sha, flags)] });
   }
 
   const records = readAssignments(root, taskId);
@@ -482,7 +488,7 @@ export const taskChanges = async (options: UiOptions, taskId: string, itemId: st
     const wanted = itemId === null ? latest : latest.filter((record) => record.itemId === itemId);
     const items: ChangeItem[] = [];
     for (const record of wanted) items.push(await assignmentItem(root, record, flags));
-    return done({ source: "assignments", items: itemId === null ? capTaskPatch(items, focusItem) : items });
+    return done({ source: CHANGE_SOURCE.ASSIGNMENTS, items: itemId === null ? capTaskPatch(items, focusItem) : items });
   }
   const reason = records && "error" in records ? records.error
     : latest.length ? "No reported or integrated assignment commit of this task is in the local repository"

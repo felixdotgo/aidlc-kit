@@ -6,6 +6,7 @@
  * with `?ws=ignore`, which the server maps to `git diff -w`).
  */
 import { ID_PATTERN, INTEGRATION_ITEM, MAX_FILES, MAX_PATCH_BYTES, MAX_TASK_PATCH_BYTES, TASK_RANGE_ITEM, taskChanges, WORKING_TREE_ITEM, type ChangedFile, type ChangeItem, type ChangesPayload, type ChangesQuery } from "../changes.js";
+import { DIFF_WHITESPACE, CLIENT_SCRIPT } from "../ui-constants.js";
 import { readUiState } from "../data.js";
 import { escapeHtml } from "../http.js";
 import { uiMode, type UiOptions } from "../options.js";
@@ -106,7 +107,7 @@ const renderItem = (item: ChangeItem, index: number, hidden: boolean): string =>
 };
 
 const errorPage = (options: UiOptions, title: string, message: string, reviews: ReturnType<typeof reviewQueue>): string =>
-  `${pageHead(`${title} · Loop`)}${renderHeader(options.root, uiMode(options), reviews)}<main class="section ad-main"><div class="container is-fluid"><div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><a class="button" href="/">← Back to dashboard</a></div></div></main>${renderModals()}${pageScripts("common")}</body></html>`;
+  `${pageHead(`${title} · Loop`)}${renderHeader(options.root, uiMode(options), reviews)}<main class="section ad-main"><div class="container is-fluid"><div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><a class="button" href="/">← Back to dashboard</a></div></div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
 
 /** Diff display styles the page needs beyond dashboard.css: `is-wrapped` is toggled by changes.js from the `diffWrap` setting. */
 /** The full changes page and its HTTP status (400 malformed id or `ws` value, 404 unknown task/item). */
@@ -121,7 +122,7 @@ export const renderChangesPage = async (options: UiOptions, taskId: string, item
   if (itemId !== null && !payload.items.some((item) => item.itemId === itemId)) return { status: 404, html: errorPage(options, "Item not found", `No changes recorded for item ${itemId}`, reviews) };
   const taskHref = `/tasks/${encodeURIComponent(task.id)}`;
   const itemOptions = payload.items.map((item) => `<option value="${escapeHtml(item.itemId)}"${item.itemId === itemId ? " selected" : ""}>${escapeHtml(itemTitle(item))}${item.workerId ? ` · ${escapeHtml(item.workerId)}` : ""}</option>`).join("");
-  const ignoreWs = query.ws === "ignore";
+  const ignoreWs = query.ws === DIFF_WHITESPACE.IGNORE;
   const selector = payload.items.length > 1 || itemId !== null
     ? `<form class="ad-changes-form" method="get" action="${changesHref(task.id)}" data-changes-form>
       <label class="label is-small mb-0" for="changes-item">Show</label>
@@ -154,7 +155,7 @@ ${renderHeader(options.root, uiMode(options), reviews, task.id)}
   </div>
 </main>
 ${renderModals()}
-${pageScripts("common", "changes", "live-log")}
+${pageScripts(CLIENT_SCRIPT.COMMON, CLIENT_SCRIPT.CHANGES, CLIENT_SCRIPT.LIVE_LOG)}
 </body>
 </html>`;
   return { status: 200, html };

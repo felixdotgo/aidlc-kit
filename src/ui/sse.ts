@@ -2,7 +2,7 @@
 import { lstatSync, statSync, type Stats } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readRange } from "./files.js";
-import { sendJson } from "./http.js";
+import { HTTP_STATUS, sendJson } from "./http.js";
 import { join } from "node:path";
 import { eventsLogPath, legacyTaskEventsDir, legacyTaskEventsLogPath, loopDataDir, TASK_ID_PATTERN, taskEventsLogPath, taskRuntimeDir, tasksDataDir, type UiOptions } from "./options.js";
 
@@ -10,6 +10,9 @@ import { eventsLogPath, legacyTaskEventsDir, legacyTaskEventsLogPath, loopDataDi
 export const SSE_REPLAY_LINES = 200;
 const SSE_REPLAY_BYTES = 256 * 1024;
 const SSE_CHUNK_BYTES = 1024 * 1024;
+/** Poll interval of the event stream, and idle polls between keep-alive comments. */
+const SSE_POLL_MS = 500;
+const SSE_KEEPALIVE_TICKS = 30;
 
 /** Read position in one log file; `discarding` is set inside an oversized line that was skipped. */
 interface Cursor { position: number; discarding: boolean }
@@ -194,8 +197,8 @@ const taskLogTicker = (root: string, taskId: string, lastEventId: string, send: 
  */
 export const streamEvents = (options: UiOptions, res: ServerResponse, req: IncomingMessage, url: URL): void => {
   const taskId = url.searchParams.get("task-id") ?? "";
-  if (taskId && !TASK_ID_PATTERN.test(taskId)) return sendJson(res, 400, { ok: false, error: "task-id must be a canonical task id" });
-  res.writeHead(200, {
+  if (taskId && !TASK_ID_PATTERN.test(taskId)) return sendJson(res, HTTP_STATUS.BAD_REQUEST, { ok: false, error: "task-id must be a canonical task id" });
+  res.writeHead(HTTP_STATUS.OK, {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-store",
     "connection": "keep-alive",
@@ -217,8 +220,8 @@ export const streamEvents = (options: UiOptions, res: ServerResponse, req: Incom
   const timer = setInterval(() => {
     emit();
     idleTicks += 1;
-    if (idleTicks >= 30) { idleTicks = 0; res.write(": keep-alive\n\n"); }
-  }, 500);
+    if (idleTicks >= SSE_KEEPALIVE_TICKS) { idleTicks = 0; res.write(": keep-alive\n\n"); }
+  }, SSE_POLL_MS);
   const cleanup = (): void => clearInterval(timer);
   req.on("close", cleanup);
   res.on("close", cleanup);

@@ -7,6 +7,7 @@ import { readUiState } from "../data.js";
 import { escapeHtml } from "../http.js";
 import { markdownToHtml } from "../markdown.js";
 import { uiMode, type UiOptions } from "../options.js";
+import { CLIENT_SCRIPT } from "../ui-constants.js";
 import { pageHead, pageScripts, renderHeader, renderModals, reviewQueue } from "./layout.js";
 
 const REPO_DOCS = "https://github.com/felixdotgo/aidlc-kit/blob/main/docs/";
@@ -66,7 +67,7 @@ ${renderHeader(options.root, uiMode(options), reviewQueue(state))}
   </div>
 </main>
 ${renderModals()}
-${pageScripts("common")}
+${pageScripts(CLIENT_SCRIPT.COMMON)}
 </body>
 </html>`;
 };

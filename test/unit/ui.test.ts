@@ -67,8 +67,9 @@ const withScripts = async (base: string, html: string): Promise<string> => {
   return [html, ...bodies].join("\n");
 };
 
-test("usage documents the ui command", () => {
-  assert.match(source("src/cli/argv.ts"), /aidlc-kit ui \[path\] \[--port 4173\] \[--host 127\.0\.0\.1\]/);
+test("usage documents the ui command", async () => {
+  const { usage } = await import("../../src/cli/argv.js");
+  assert.match(usage, /aidlc-kit ui \[path\] \[--port 4173\] \[--host 127\.0\.0\.1\]/);
 });
 
 test("runUi rejects a non-integer --port", () => {
@@ -460,8 +461,8 @@ test("task detail page declares `post` exactly once so the approve handler is no
     // (regression guard for the UI bug).
     const sources = scriptSources(html);
     assert.equal(sources.filter((src) => src.startsWith("/assets/common.js?")).length, 1, "the shared script is referenced exactly once");
-    assert.deepEqual(sources.map((src) => src.replace(/\?v=[0-9a-f]+$/, "")), ["/assets/common.js", "/assets/detail.js", "/assets/live-log.js"], "shared script first, then the detail-page scripts");
-    const common = await (await fetch(`${fixture.base}${sources[0]}`)).text();
+    assert.deepEqual(sources.map((src) => src.replace(/\?v=[0-9a-f]+$/, "")), ["/assets/constants.js", "/assets/common.js", "/assets/detail.js", "/assets/live-log.js"], "constants, then the shared script, then the detail-page scripts");
+    const common = await (await fetch(`${fixture.base}${sources[1]}`)).text();
     assert.equal((common.match(/const post\s*=/g) ?? []).length, 1, "the shared script defines post");
     const all = await withScripts(fixture.base, html);
     assert.equal((all.match(/const post\s*=/g) ?? []).length, 1);
@@ -477,9 +478,9 @@ test("client scripts are whitelisted static assets served as JavaScript with cac
   try {
     const home = await (await fetch(`${fixture.base}/`)).text();
     assert.doesNotMatch(home.slice(home.indexOf("<body")), /<script>/, "no inline script in the page body");
-    assert.deepEqual(scriptSources(home).map((src) => src.replace(/\?v=[0-9a-f]{12}$/, "")), ["/assets/common.js", "/assets/dashboard.js", "/assets/live-log.js"], "dashboard loads the shared script, then its own (live-log for the side panel's compact log)");
+    assert.deepEqual(scriptSources(home).map((src) => src.replace(/\?v=[0-9a-f]{12}$/, "")), ["/assets/constants.js", "/assets/common.js", "/assets/dashboard.js", "/assets/live-log.js"], "dashboard loads the constants, the shared script, then its own (live-log for the side panel's compact log)");
     assert.match(home, /<body data-notify-page="5">/, "the notification page size comes from the server");
-    for (const name of ["common", "dashboard", "detail", "live-log"]) {
+    for (const name of ["constants", "common", "dashboard", "detail", "live-log"]) {
       const res = await fetch(`${fixture.base}/assets/${name}.js`);
       assert.equal(res.status, 200, name);
       assert.equal(res.headers.get("content-type"), "text/javascript; charset=utf-8", name);

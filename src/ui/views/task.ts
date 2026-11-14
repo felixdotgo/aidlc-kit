@@ -1,9 +1,10 @@
-import type { TaskState, WorkflowState } from "../../model.js";
+import { GATE, ITEM_STATUS, LOOP_MODE, TASK_STATUS, type TaskState, type WorkflowState } from "../../model.js";
 import { taskContainers, type ContainerEntry } from "../containers.js";
 import { ARTIFACT_NAMES, artifactPayload, pendingFeedback, readUiState, readUiTask, taskGatePayload } from "../data.js";
 import { escapeHtml } from "../http.js";
 import { markdownToHtml } from "../markdown.js";
 import { uiMode, type UiOptions } from "../options.js";
+import { CLIENT_SCRIPT } from "../ui-constants.js";
 import { closedAtText, DECISION_TONE, feedbackPill, GATE_LABELS, gateLabel, gatePill, ITEM_TONE, phaseStepper, pill, relativeTime, renderGateViewHtml, RESULT_TONE, riskPill, statusPill } from "./components.js";
 import { changesHref } from "./changes.js";
 import { liveRegion, pageHead, pageScripts, renderHeader, renderModals, reviewQueue } from "./layout.js";
@@ -13,7 +14,7 @@ import { liveRegion, pageHead, pageScripts, renderHeader, renderModals, reviewQu
  * ------------------------------------------------------------------------- */
 
 /** The artifact a reviewer most likely needs at each gate opens by default. */
-const GATE_ARTIFACT: Record<string, string> = { G0_confirm: "intent", G1_review: "design", G2_codereview: "workplan" };
+const GATE_ARTIFACT: Record<string, string> = { [GATE.G0_CONFIRM]: "intent", [GATE.G1_REVIEW]: "design", [GATE.G2_CODEREVIEW]: "workplan" };
 /** Lines kept by the task page's live log and shown by the side panel's compact one. */
 const FULL_LOG_LINES = 2000;
 export const DRAWER_LOG_LINES = 20;
@@ -88,15 +89,15 @@ export const renderContainersPanel = (entries: ContainerEntry[], docker: "ok" | 
  */
 export const renderTaskBody = async (options: UiOptions, state: WorkflowState, id: string, fragment: boolean, maxAgeMs = 0): Promise<{ task: TaskState; html: string } | undefined> => {
   const task = readUiTask(options, id, state);
-  const fleet = uiMode(options) === "fleet";
+  const fleet = uiMode(options) === LOOP_MODE.FLEET;
   if (!task) return undefined;
 
-  const waiting = task.status === "blocked_on_user" && task.gate !== "none";
+  const waiting = task.status === TASK_STATUS.BLOCKED_ON_USER && task.gate !== GATE.NONE;
   // A gate whose structural checks now fail (e.g. an artifact edited after the
   // wait was set) makes gateView throw; show the diagnostics instead of a 500.
   let gateBlock = "";
   // At code review the reviewer needs the diff: link the changes page from the gate panel.
-  const gateChanges = task.gate === "G2_codereview"
+  const gateChanges = task.gate === GATE.G2_CODEREVIEW
     ? `<p class="mt-3"><a class="button is-small is-link is-light" href="${changesHref(task.id)}" data-changes-link="gate">View code changes →</a></p>`
     : "";
   if (waiting) {
@@ -221,7 +222,7 @@ node .agents/aidlc/scripts/remote-state.mjs gate approve ${escapeHtml(task.id)} 
   const decisions = table(["decision", "status", "resolution"], task.decisions.map((decision) =>
     `<tr><td><code>${escapeHtml(decision.id)}</code><div class="is-size-7 has-text-grey mt-1">${escapeHtml(decision.label ?? "")}</div></td><td>${pill(decision.status, DECISION_TONE[decision.status] ?? "")}</td><td class="is-size-7">${escapeHtml(decision.resolution ?? "")}</td></tr>`), "No decisions recorded");
 
-  const doneItems = task.tasks.filter((item) => item.status === "done").length;
+  const doneItems = task.tasks.filter((item) => item.status === ITEM_STATUS.DONE).length;
   const workItems = table(["item", "status", "label"], task.tasks.map((item) =>
     `<tr><td><code>${escapeHtml(item.id)}</code></td><td>${pill(item.status.replace("_", " "), ITEM_TONE[item.status] ?? "")}</td><td class="is-size-7">${escapeHtml(item.label ?? "")}</td></tr>`), "No work items yet");
   const workProgress = task.tasks.length
@@ -245,7 +246,7 @@ node .agents/aidlc/scripts/remote-state.mjs gate approve ${escapeHtml(task.id)} 
 
   const meta = `<dl class="ad-meta">
     <dt>Status</dt><dd>${statusPill(task.status, Boolean(task.handoff))}</dd>
-    <dt>Gate</dt><dd>${task.gate === "none" ? '<span class="has-text-grey">none</span>' : `${escapeHtml(gateLabel(task.gate))}<div class="is-size-7 has-text-grey">${escapeHtml(task.gate)}</div>`}</dd>
+    <dt>Gate</dt><dd>${task.gate === GATE.NONE ? '<span class="has-text-grey">none</span>' : `${escapeHtml(gateLabel(task.gate))}<div class="is-size-7 has-text-grey">${escapeHtml(task.gate)}</div>`}</dd>
     <dt>Risk</dt><dd>${riskPill(task.risk)}</dd>
     <dt>Type</dt><dd>${escapeHtml(task.type)}</dd>
     <dt>Language</dt><dd>${escapeHtml(task.language)}</dd>
@@ -319,7 +320,7 @@ ${fragment ? liveLog : ""}
 };
 
 export const taskNotFound = (options: UiOptions, id: string): string =>
-  `<div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>Task not found</h2><p><code>${escapeHtml(id)}</code> is not in the ${uiMode(options) === "fleet" ? "fleet" : "local"} canonical state.</p><a class="button" href="/">← Back to dashboard</a></div>`;
+  `<div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>Task not found</h2><p><code>${escapeHtml(id)}</code> is not in the ${uiMode(options) === LOOP_MODE.FLEET ? "fleet" : "local"} canonical state.</p><a class="button" href="/">← Back to dashboard</a></div>`;
 export const drawerNotFound = (id: string): string => `<p class="has-text-danger">Task not found: ${escapeHtml(id)}</p>`;
 
 export const renderTaskDetail = async (options: UiOptions, id: string, fragment = false): Promise<string> => {
@@ -327,7 +328,7 @@ export const renderTaskDetail = async (options: UiOptions, id: string, fragment 
   const rendered = await renderTaskBody(options, state, id, fragment);
   if (fragment) return rendered ? rendered.html : drawerNotFound(id);
   const reviews = reviewQueue(state);
-  if (!rendered) return `${pageHead("Task not found · Loop")}${renderHeader(options.root, uiMode(options), reviews)}<main class="section ad-main"><div class="container is-fluid">${taskNotFound(options, id)}</div></main>${renderModals()}${pageScripts("common")}</body></html>`;
+  if (!rendered) return `${pageHead("Task not found · Loop")}${renderHeader(options.root, uiMode(options), reviews)}<main class="section ad-main"><div class="container is-fluid">${taskNotFound(options, id)}</div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
   return `${pageHead(`${rendered.task.title} · Loop`, rendered.task.id)}
 ${renderHeader(options.root, uiMode(options), reviews, rendered.task.id)}
 <main class="section ad-main">
@@ -337,7 +338,7 @@ ${renderHeader(options.root, uiMode(options), reviews, rendered.task.id)}
   </div>
 </main>
 ${renderModals()}
-${pageScripts("common", "detail", "live-log")}
+${pageScripts(CLIENT_SCRIPT.COMMON, CLIENT_SCRIPT.DETAIL, CLIENT_SCRIPT.LIVE_LOG)}
 </body>
 </html>`;
 };

@@ -21,6 +21,7 @@ import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { readUiState, readUiTask } from "./data.js";
 import { readRange } from "./files.js";
+import { HTTP_STATUS } from "./http.js";
 import { TASK_ID_PATTERN, type UiOptions } from "./options.js";
 
 /** Canonical id pattern shared by task, assignment, item, and worker ids (`loop-worker-log.mjs`). */
@@ -156,9 +157,9 @@ const sharedDockerRunning = (root: string, taskId: string): Promise<Set<string> 
  * 404 for an unknown task; a missing or corrupt index is an empty list, never an error.
  */
 export const taskContainers = async (options: UiOptions, taskId: string): Promise<ContainersResult> => {
-  if (!ID_PATTERN.test(taskId)) return { status: 400, payload: { ok: false, error: "Invalid task id" } };
+  if (!ID_PATTERN.test(taskId)) return { status: HTTP_STATUS.BAD_REQUEST, payload: { ok: false, error: "Invalid task id" } };
   const task = readUiTask(options, taskId, await readUiState(options));
-  if (!task) return { status: 404, payload: { ok: false, error: `Task not found: ${taskId}` } };
+  if (!task) return { status: HTTP_STATUS.NOT_FOUND, payload: { ok: false, error: `Task not found: ${taskId}` } };
   const entries = readWorkerIndex(options.root, taskId);
   const live = await sharedDockerRunning(options.root, taskId);
   const host = hostname();
@@ -167,7 +168,7 @@ export const taskContainers = async (options: UiOptions, taskId: string): Promis
     running: !entry.endedAt && (live === undefined || live.has(entry.name)),
     local: entry.host === host,
   }));
-  return { status: 200, payload: { ok: true, docker: live === undefined ? "unavailable" : "ok", host, containers } };
+  return { status: HTTP_STATUS.OK, payload: { ok: true, docker: live === undefined ? "unavailable" : "ok", host, containers } };
 };
 
 /**
@@ -179,12 +180,12 @@ export const taskContainers = async (options: UiOptions, taskId: string): Promis
 export const containerLog = async (options: UiOptions, taskId: string, assignmentId: string, tailBytes: number = DEFAULT_TAIL_BYTES): Promise<ContainerLogResult> => {
   const contentType = "text/plain; charset=utf-8";
   const fail = (status: 400 | 404, body: string): ContainerLogResult => ({ status, body, contentType, truncated: false, size: 0 });
-  if (!ID_PATTERN.test(taskId)) return fail(400, "Invalid task id");
-  if (!ID_PATTERN.test(assignmentId)) return fail(400, "Invalid assignment id");
-  if (!Number.isSafeInteger(tailBytes) || tailBytes < 1) return fail(400, "Invalid tail: expected a positive number of bytes");
+  if (!ID_PATTERN.test(taskId)) return fail(HTTP_STATUS.BAD_REQUEST, "Invalid task id");
+  if (!ID_PATTERN.test(assignmentId)) return fail(HTTP_STATUS.BAD_REQUEST, "Invalid assignment id");
+  if (!Number.isSafeInteger(tailBytes) || tailBytes < 1) return fail(HTTP_STATUS.BAD_REQUEST, "Invalid tail: expected a positive number of bytes");
   const tail = Math.min(tailBytes, MAX_TAIL_BYTES);
   const task = readUiTask(options, taskId, await readUiState(options));
-  if (!task) return fail(404, `Task not found: ${taskId}`);
+  if (!task) return fail(HTTP_STATUS.NOT_FOUND, `Task not found: ${taskId}`);
 
   let path: string | undefined;
   let size = 0;
@@ -194,13 +195,13 @@ export const containerLog = async (options: UiOptions, taskId: string, assignmen
       const stat = lstatNoFollow(candidate);
       if (stat?.isFile()) { path = candidate; size = stat.size; break; }
     }
-  } catch { return fail(404, "Container log not found"); }
-  if (path === undefined) return fail(404, "Container log not found");
+  } catch { return fail(HTTP_STATUS.NOT_FOUND, "Container log not found"); }
+  if (path === undefined) return fail(HTTP_STATUS.NOT_FOUND, "Container log not found");
 
   const truncated = size > tail;
   let buffer: Buffer;
   try { buffer = readRange(path, truncated ? size - tail : 0, size, true); }
-  catch { return fail(404, "Container log not found"); }
+  catch { return fail(HTTP_STATUS.NOT_FOUND, "Container log not found"); }
   let body = buffer.toString("utf8");
   if (truncated) {
     // Drop the partial first line; a tail with no newline at all is kept as is.
@@ -208,5 +209,5 @@ export const containerLog = async (options: UiOptions, taskId: string, assignmen
     if (newline >= 0) body = body.slice(newline + 1);
     body = TRUNCATED_PREFIX + body;
   }
-  return { status: 200, body, contentType, truncated, size };
+  return { status: HTTP_STATUS.OK, body, contentType, truncated, size };
 };

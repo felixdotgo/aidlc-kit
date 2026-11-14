@@ -3,12 +3,13 @@
  * wrappers, header (daemon pill, review bell), dialogs, and client script tags.
  */
 import { createHash } from "node:crypto";
-import type { WorkflowState } from "../../model.js";
+import { GATE, LOOP_MODE, TASK_STATUS, UI_BODY_LIMIT_BYTES, type WorkflowState } from "../../model.js";
 import { scriptTag, stylesheetTag, type ClientScript } from "../assets.js";
 import { daemonHealth, daemonStatus, type DaemonError } from "../daemon.js";
 import { pendingFeedback } from "../data.js";
 import { escapeHtml } from "../http.js";
 import type { UiAuthorityMode } from "../options.js";
+import { CLIENT_SCRIPT, LOG_FILTER, OPEN_CARDS, STORAGE_KEY, THEME, VIEW_MODE } from "../ui-constants.js";
 import { feedbackPill, gateLabel, pill, relativeTime } from "./components.js";
 
 /** `task` marks a task detail page: live updates refresh that task's regions. The
@@ -24,13 +25,13 @@ export const pageHead = (title: string, task = ""): string => `<!doctype html>
 <meta name="color-scheme" content="light dark">
 ${stylesheetTag("bulma")}
 ${stylesheetTag("dashboard")}
-<script>try { document.documentElement.setAttribute("data-view", localStorage.getItem("aidlc-view") === "list" ? "list" : "kanban"); } catch (error) { /* storage disabled */ }</script>
-<script>try { const theme = JSON.parse(localStorage.getItem("aidlc-settings") || "{}").theme; if (theme === "light" || theme === "dark") document.documentElement.setAttribute("data-theme", theme); } catch (error) { /* storage disabled or malformed */ }</script>
+<script>try { document.documentElement.setAttribute("data-view", localStorage.getItem("${STORAGE_KEY.VIEW}") === "${VIEW_MODE.LIST}" ? "${VIEW_MODE.LIST}" : "${VIEW_MODE.KANBAN}"); } catch (error) { /* storage disabled */ }</script>
+<script>try { const theme = JSON.parse(localStorage.getItem("${STORAGE_KEY.SETTINGS}") || "{}").theme; if (theme === "${THEME.LIGHT}" || theme === "${THEME.DARK}") document.documentElement.setAttribute("data-theme", theme); } catch (error) { /* storage disabled or malformed */ }</script>
 </head>
 <body${task ? ` data-task="${escapeHtml(task)}"` : ""} data-notify-page="${NOTIFY_PAGE}">`;
 
 /** Classic `<script src>` tags in load order (`common` first; page scripts after it). */
-export const pageScripts = (...names: ClientScript[]): string => names.map(scriptTag).join("\n");
+export const pageScripts = (...names: ClientScript[]): string => [CLIENT_SCRIPT.CONSTANTS, ...names.filter((name) => name !== CLIENT_SCRIPT.CONSTANTS)].map(scriptTag).join("\n");
 
 /* ---------------------------------------------------------------------------
  * Live regions: server-rendered fragments the client polls and morphs in place.
@@ -68,7 +69,7 @@ export interface ReviewItem { id: string; title: string; gate: string; updatedAt
  * handoff actions instead, and terminal (archived) tasks never wait at a gate. */
 export const reviewQueue = (state: WorkflowState): ReviewItem[] =>
   Object.values(state.tasks)
-    .filter((task) => task.status === "blocked_on_user" && task.gate !== "none" && !task.handoff)
+    .filter((task) => task.status === TASK_STATUS.BLOCKED_ON_USER && task.gate !== GATE.NONE && !task.handoff)
     .map((task) => ({ id: task.id, title: task.title, gate: task.gate, updatedAt: task.updatedAt, feedbackPending: pendingFeedback(task).length }))
     .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
 
@@ -109,10 +110,10 @@ export const renderNotifications = (reviews: ReviewItem[], currentTask = "", lim
     </div>`;
 };
 
-export const renderHeader = (root: string, mode: UiAuthorityMode = "local", reviews: ReviewItem[] = [], currentTask = ""): string => `<header class="ad-header">
+export const renderHeader = (root: string, mode: UiAuthorityMode = LOOP_MODE.LOCAL, reviews: ReviewItem[] = [], currentTask = ""): string => `<header class="ad-header">
   <div class="container is-fluid ad-header-inner">
     <a class="ad-brand" href="/" title="Loop · AI-DLC dashboard"><span class="ad-logo" aria-hidden="true">L</span>Loop</a>
-    <span class="ad-pill ${mode === "fleet" ? "is-link" : "is-ghost"}" data-authority="${mode}" title="${mode === "fleet" ? "Canonical state lives in the coordination service" : "Canonical state lives in this checkout"}">authority · ${mode}</span>
+    <span class="ad-pill ${mode === LOOP_MODE.FLEET ? "is-link" : "is-ghost"}" data-authority="${mode}" title="${mode === LOOP_MODE.FLEET ? "Canonical state lives in the coordination service" : "Canonical state lives in this checkout"}">authority · ${mode}</span>
     ${liveRegion("daemon", renderDaemonPill(root))}
     <span id="live-status" class="ad-pill is-warning" role="status" title="Live updates paused: the dashboard server is unreachable; retrying" hidden><span class="ad-dot"></span>reconnecting…</span>
     <div class="ad-header-actions">
@@ -141,9 +142,9 @@ export const renderModals = (): string => `
           <legend class="label">Appearance</legend>
           <div class="field">
             <div class="control ad-settings-radios" role="radiogroup" aria-label="Theme">
-              <label class="radio"><input type="radio" name="settings-theme" id="settings-theme-system" value="system" data-autofocus> System</label>
-              <label class="radio"><input type="radio" name="settings-theme" id="settings-theme-light" value="light"> Light</label>
-              <label class="radio"><input type="radio" name="settings-theme" id="settings-theme-dark" value="dark"> Dark</label>
+              <label class="radio"><input type="radio" name="settings-theme" id="settings-theme-system" value="${THEME.SYSTEM}" data-autofocus> System</label>
+              <label class="radio"><input type="radio" name="settings-theme" id="settings-theme-light" value="${THEME.LIGHT}"> Light</label>
+              <label class="radio"><input type="radio" name="settings-theme" id="settings-theme-dark" value="${THEME.DARK}"> Dark</label>
             </div>
             <p class="help">System follows the operating system's light/dark preference.</p>
           </div>
@@ -164,7 +165,7 @@ export const renderModals = (): string => `
           <legend class="label">Live log</legend>
           <div class="field">
             <label class="label is-small" for="settings-logFilter">Default filter</label>
-            <div class="control"><div class="select is-small"><select id="settings-logFilter"><option value="important">Important</option><option value="all">All events</option></select></div></div>
+            <div class="control"><div class="select is-small"><select id="settings-logFilter"><option value="${LOG_FILTER.IMPORTANT}">Important</option><option value="${LOG_FILTER.ALL}">All events</option></select></div></div>
           </div>
           <div class="field">
             <label class="checkbox"><input type="checkbox" id="settings-logRaw"> Show raw JSON by default</label>
@@ -191,7 +192,7 @@ export const renderModals = (): string => `
           <legend class="label">Board</legend>
           <div class="field">
             <label class="label is-small" for="settings-openCards">Clicking a card opens</label>
-            <div class="control"><div class="select is-small"><select id="settings-openCards"><option value="panel">The side panel</option><option value="page">The task page</option></select></div></div>
+            <div class="control"><div class="select is-small"><select id="settings-openCards"><option value="${OPEN_CARDS.PANEL}">The side panel</option><option value="${OPEN_CARDS.PAGE}">The task page</option></select></div></div>
             <p class="help">Ctrl/Cmd-click and middle-click always open the task page in a new tab; shift-click in this tab.</p>
           </div>
         </fieldset>
@@ -229,7 +230,7 @@ export const renderModals = (): string => `
         <textarea id="new-task-requirement" class="ad-editor-input" rows="16" spellcheck="true" placeholder="Short title on the first line&#10;&#10;What should change, why, and how to tell it works. Markdown is supported." data-autofocus></textarea>
         <div id="new-task-preview" class="ad-editor-preview content artifact" role="tabpanel" aria-labelledby="new-task-tab-preview" hidden></div>
       </div>
-      <div class="ad-field-hint"><span>Markdown · <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>I</kbd> <kbd>K</kbd> · the draft is kept in this browser</span><span id="new-task-count">0 / 8192 bytes</span></div>
+      <div class="ad-field-hint"><span>Markdown · <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>I</kbd> <kbd>K</kbd> · the draft is kept in this browser</span><span id="new-task-count">0 / ${UI_BODY_LIMIT_BYTES} bytes</span></div>
     </div>
     <footer class="ad-drawer-foot">
       <span class="ad-foot-start"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> to create</span>

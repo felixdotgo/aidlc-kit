@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkGate, gateView } from "../gate.js";
+import { EVIDENCE_KIND, EVIDENCE_RESULT, GATE, LOOP_MODE, TASK_STATUS } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
 import { assertTaskArtifactPath, loadState, loadTask } from "../state.js";
 import { runNode } from "./daemon.js";
@@ -19,11 +20,11 @@ const FEEDBACK_DETAIL = /^Cancelled gate wait at (G0_confirm|G1_review|G2_codere
 export const pendingFeedback = (task: Pick<TaskState, "evidence">): Array<{ gate: string; text: string; recordedAt: string }> => {
   const pending: Array<{ gate: string; text: string; recordedAt: string }> = [];
   task.evidence.forEach((entry, index) => {
-    if (entry.kind !== "diagnostic" || typeof entry.detail !== "string") return;
+    if (entry.kind !== EVIDENCE_KIND.DIAGNOSTIC || typeof entry.detail !== "string") return;
     const match = FEEDBACK_DETAIL.exec(entry.detail);
     if (!match) return;
     const gate = match[1] ?? "";
-    const approvedAfter = task.evidence.slice(index + 1).some((later) => later.kind === "approval" && later.result === "pass" && later.gate === gate);
+    const approvedAfter = task.evidence.slice(index + 1).some((later) => later.kind === EVIDENCE_KIND.APPROVAL && later.result === EVIDENCE_RESULT.PASS && later.gate === gate);
     if (!approvedAfter) pending.push({ gate, text: entry.detail.slice(match[0].length), recordedAt: entry.recordedAt });
   });
   return pending;
@@ -44,28 +45,30 @@ const sharedFleetRead = <T>(key: string, maxAgeMs: number, read: () => Promise<T
 };
 /** How stale a fleet read on the live-update path may be. Mutations always read fresh. */
 export const LIVE_FLEET_MAX_AGE_MS = 1000;
+/** Timeout of one fleet read spawned through the loop entry. */
+const FLEET_READ_TIMEOUT_MS = 15000;
 
 export const readUiState = async (options: UiOptions, maxAgeMs = 0): Promise<WorkflowState> => {
-  if (uiMode(options) === "local") return loadState(options.root);
+  if (uiMode(options) === LOOP_MODE.LOCAL) return loadState(options.root);
   return sharedFleetRead(`${options.root}\0tasks`, maxAgeMs, async () => {
-    const parsed = JSON.parse(await runNode(options.root, loopArgs(options.root, "tasks"), { timeout: 15000 })) as { tasks?: TaskState[] };
+    const parsed = JSON.parse(await runNode(options.root, loopArgs(options.root, "tasks"), { timeout: FLEET_READ_TIMEOUT_MS })) as { tasks?: TaskState[] };
     if (!Array.isArray(parsed.tasks)) throw new Error("Fleet task list is unavailable");
     return { schemaVersion: 4, tasks: Object.fromEntries(parsed.tasks.map((task) => [task.id, task])), archive: {} } as WorkflowState;
   });
 };
 export const readUiTask = (options: UiOptions, id: string, state: WorkflowState): TaskState | undefined =>
-  uiMode(options) === "local" ? loadTask(options.root, id, state) : state.tasks[id];
+  uiMode(options) === LOOP_MODE.LOCAL ? loadTask(options.root, id, state) : state.tasks[id];
 
 export interface FleetGate { ok?: boolean; gate?: string; status?: string; checkpoint?: { snapshotId?: string; status?: string } | null; snapshot?: { id?: string; reviewText?: string; integrationCommit?: string | null } | null }
 export const fleetGate = (options: UiOptions, id: string, maxAgeMs = 0): Promise<FleetGate> =>
-  sharedFleetRead(`${options.root}\0gate\0${id}`, maxAgeMs, async () => JSON.parse(await runNode(options.root, loopArgs(options.root, "gate", id), { timeout: 15000 })) as FleetGate);
+  sharedFleetRead(`${options.root}\0gate\0${id}`, maxAgeMs, async () => JSON.parse(await runNode(options.root, loopArgs(options.root, "gate", id), { timeout: FLEET_READ_TIMEOUT_MS })) as FleetGate);
 
 export const taskGatePayload = async (options: UiOptions, id: string, known?: WorkflowState, maxAgeMs = 0): Promise<{ ok: boolean; error?: string; gate?: string; view?: unknown; snapshot?: FleetGate["snapshot"] }> => {
   const state = known ?? await readUiState(options, maxAgeMs);
   const task = readUiTask(options, id, state);
   if (!task) return { ok: false, error: `Task not found: ${id}` };
-  if (task.status !== "blocked_on_user" || task.gate === "none") return { ok: false, error: "Task is not waiting at a human gate" };
-  if (uiMode(options) === "fleet") {
+  if (task.status !== TASK_STATUS.BLOCKED_ON_USER || task.gate === GATE.NONE) return { ok: false, error: "Task is not waiting at a human gate" };
+  if (uiMode(options) === LOOP_MODE.FLEET) {
     const gate = await fleetGate(options, id, maxAgeMs);
     return gate.snapshot ? { ok: true, gate: task.gate, snapshot: gate.snapshot } : { ok: false, error: "No current review snapshot for this gate yet" };
   }

@@ -1,8 +1,9 @@
-import type { WorkflowState } from "../../model.js";
+import { PHASE, RISK_LEVEL, TASK_STATUS, type WorkflowState } from "../../model.js";
 import { listTaskSummaries } from "../../state.js";
 import { pendingFeedback, readUiState } from "../data.js";
 import { escapeHtml } from "../http.js";
 import { uiMode, type UiOptions } from "../options.js";
+import { CLIENT_SCRIPT } from "../ui-constants.js";
 import { CLOSED_STATUSES, closedAtText, feedbackPill, gateLabel, gatePill, isClosedStatus, PHASES, phaseSteps, relativeTime, RISK_TONE, riskPill, STATUS_META, statusPill } from "./components.js";
 import { liveRegion, pageHead, pageScripts, renderHeader, renderModals, reviewQueue } from "./layout.js";
 
@@ -17,8 +18,8 @@ interface CardTask { id: string; title: string; phase: string; gate: string; sta
  * waiting at a human gate links to the detail page that hosts gate approval. */
 const taskAction = (task: { id: string; status: string }, handedOff = false): string => {
   if (handedOff) return `<a class="button is-small is-danger ad-soft" href="/tasks/${encodeURIComponent(task.id)}" title="handed off: follow the handoff actions">handoff</a>`;
-  if (task.status === "paused") return `<button class="button is-small is-link ad-soft" data-resume="${escapeHtml(task.id)}">resume</button>`;
-  if (task.status === "blocked_on_user") return `<a class="button is-small is-warning" href="/tasks/${encodeURIComponent(task.id)}" title="open the review: send feedback or approve">review</a>`;
+  if (task.status === TASK_STATUS.PAUSED) return `<button class="button is-small is-link ad-soft" data-resume="${escapeHtml(task.id)}">resume</button>`;
+  if (task.status === TASK_STATUS.BLOCKED_ON_USER) return `<a class="button is-small is-warning" href="/tasks/${encodeURIComponent(task.id)}" title="open the review: send feedback or approve">review</a>`;
   return "";
 };
 
@@ -34,7 +35,7 @@ const itemAttrs = (task: CardTask, handedOff: boolean): string =>
 
 /** Statuses a kanban column cannot express (the column already says the phase, and
  * "needs review" is the card's attention ring plus its review button). */
-const CARD_FLAG_STATUSES = new Set(["paused", "closed", "superseded"]);
+const CARD_FLAG_STATUSES = new Set<string>([TASK_STATUS.PAUSED, TASK_STATUS.CLOSED, TASK_STATUS.SUPERSEDED]);
 const cardFlag = (status: string, handedOff: boolean): string =>
   handedOff || CARD_FLAG_STATUSES.has(status) ? statusPill(status, handedOff) : "";
 
@@ -47,8 +48,8 @@ const cardClosedHint = (task: CardTask): string =>
  * click opens the side panel, ctrl/cmd/middle-click a new tab, shift-click this tab. */
 const renderTaskCard = (task: CardTask, handedOff = false): string => {
   const href = `/tasks/${encodeURIComponent(task.id)}`;
-  const attention = task.status === "blocked_on_user" && !handedOff;
-  const meta = [cardFlag(task.status, handedOff), cardClosedHint(task), task.risk !== "normal" ? riskPill(task.risk) : "", feedbackPill(task.feedbackPending ?? 0)].join("");
+  const attention = task.status === TASK_STATUS.BLOCKED_ON_USER && !handedOff;
+  const meta = [cardFlag(task.status, handedOff), cardClosedHint(task), task.risk !== RISK_LEVEL.NORMAL ? riskPill(task.risk) : "", feedbackPill(task.feedbackPending ?? 0)].join("");
   return `<article class="ad-card${attention ? " is-attention" : ""}" data-key="card:${escapeHtml(task.id)}" data-card-href="${href}" ${itemAttrs(task, handedOff)}>
     <div class="ad-card-title"><a href="${href}" data-task-link="${escapeHtml(task.id)}" title="${escapeHtml(task.id)}">${escapeHtml(task.title)}</a></div>
     ${meta ? `<div class="ad-card-meta">${meta}</div>` : ""}
@@ -126,8 +127,8 @@ export const renderBoard = (state: WorkflowState): string => {
         : task.phase === phase && !CLOSED_STATUSES.has(task.status));
     const cards = tasks.map((task) => renderTaskCard(task, handedOff.has(task.id))).join("\n");
     // The client hides cards past the limit (unless expanded or filtering) and labels the button.
-    const collapse = phase === "done" ? ` data-collapse="${DONE_COLUMN_LIMIT}"` : "";
-    const more = phase === "done" ? `<button type="button" class="ad-column-more" data-column-more${tasks.length > DONE_COLUMN_LIMIT ? "" : " hidden"}>Show ${Math.max(0, tasks.length - DONE_COLUMN_LIMIT)} more</button>` : "";
+    const collapse = phase === PHASE.DONE ? ` data-collapse="${DONE_COLUMN_LIMIT}"` : "";
+    const more = phase === PHASE.DONE ? `<button type="button" class="ad-column-more" data-column-more${tasks.length > DONE_COLUMN_LIMIT ? "" : " hidden"}>Show ${Math.max(0, tasks.length - DONE_COLUMN_LIMIT)} more</button>` : "";
     return `<section class="ad-column" data-key="column:${phase}" data-phase-column="${phase}"${collapse}>
       <header class="ad-column-head"><span class="ad-step-index">${index + 1}</span><span class="ad-column-title">${escapeHtml(last ? "done / closed" : phase)}</span><span class="ad-count" data-column-count>${tasks.length}</span></header>
       <div class="ad-column-body">${cards}<p class="ad-column-empty" data-column-empty${tasks.length ? " hidden" : ""}>No tasks</p>${more}</div>
@@ -157,7 +158,7 @@ ${renderHeader(options.root, uiMode(options), reviewQueue(state))}
   </div>
 </main>
 ${renderModals()}
-${pageScripts("common", "dashboard", "live-log")}
+${pageScripts(CLIENT_SCRIPT.COMMON, CLIENT_SCRIPT.DASHBOARD, CLIENT_SCRIPT.LIVE_LOG)}
 </body>
 </html>`;
 };
