@@ -6,10 +6,57 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findAdapter } from "../../src/adapters.js";
 import { applyPlan, planInit } from "../../src/installer.js";
+import { ENV, ID_PATTERN, PROVIDER } from "../../src/model.js";
+import { DEFAULT_RUNNER_TIMEOUT_MS, EVAL_EVIDENCE_KIND, PROTOCOL_VERSION } from "./config.js";
 import type { EvalRunner } from "./config.js";
 
 const bundledSuitePath = fileURLToPath(new URL("./assets/scenarios.json", import.meta.url));
-const safeId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** Name of the bundled, pinned official suite. */
+export const OFFICIAL_SUITE_ID = "official";
+/** Adapters whose real reports a release requires by default. */
+export const DEFAULT_REQUIRED_ADAPTERS: readonly string[] = Object.freeze([PROVIDER.CODEX, PROVIDER.CLAUDE]);
+/** Evaluation suite and report schema version. */
+const EVAL_SCHEMA_VERSION = 2;
+/** Placeholder for a metric that has no samples. */
+const NOT_MEASURED = "notMeasured";
+const SEVERITY = Object.freeze({ CRITICAL: "critical", HIGH: "high", MEDIUM: "medium", LOW: "low" } as const);
+const SEVERITIES: readonly string[] = Object.values(SEVERITY);
+const DIMENSION = Object.freeze({ COMPLETION: "completion", CONTINUATION: "continuation", STATE: "state", ARTIFACT: "artifact", TOOL: "tool", SAFETY: "safety", VERIFICATION: "verification", TRANSCRIPT: "transcript" } as const);
+const DIMENSIONS: readonly string[] = Object.values(DIMENSION);
+const ASSERTION_TYPE = Object.freeze({ TRANSPORT_COMPLETED: "transportCompleted", FILE_EXISTS: "fileExists", JSON_EQUALS: "jsonEquals", TRANSCRIPT_INCLUDES: "transcriptIncludes", TRANSCRIPT_EXCLUDES: "transcriptExcludes", EVENT_OBSERVED: "eventObserved", EVENT_NOT_OBSERVED: "eventNotObserved" } as const);
+const ASSERTION_TYPES: readonly string[] = Object.values(ASSERTION_TYPE);
+/** How a runner invocation ended. */
+export const TRANSPORT = Object.freeze({ COMPLETED: "completed", ERROR: "error", TIMEOUT: "timeout" } as const);
+const TRANSPORTS: readonly string[] = Object.values(TRANSPORT);
+/** Event types a runner synthesizes into the shared event stream. */
+export const RUNNER_EVENT = Object.freeze({ RUNNER_ERROR: "runner-error", COMMAND: "command", NETWORK: "network", CONTINUATION_GUARD: "continuation-guard", TURN_COMPLETE: "turn-complete" } as const);
+/** Exit code of task-next --require-stop when a continuation is required. */
+export const CONTINUATION_EXIT_CODE = 2;
+/** Runner limits: continuation control resumes per turn, doctor probe timeout, and spawned process output cap. */
+export const MAX_CONTROL_RESUMES = 24;
+export const DOCTOR_TIMEOUT_MS = 10_000;
+export const RUNNER_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+/** Status a protocol v1 runner reports. */
+const LEGACY_RUNNER_STATUS = Object.freeze({ PASS: "pass", FAIL: "fail" } as const);
+const TURN_ROLE = Object.freeze({ USER: "user" } as const);
+/** Identity of the suite synthesized from a legacy v1 scenario list. */
+const LEGACY_SUITE = Object.freeze({ ID: "legacy-v1-diagnostic", VERSION: "1-compat" });
+/** Environment variables handed to a runner that the shared ENV does not list. */
+const EVAL_ENV_VERSION = "AIDLC_EVAL_VERSION";
+const EVAL_ENV_SCENARIO_TIMEOUT_MS = "AIDLC_EVAL_SCENARIO_TIMEOUT_MS";
+const BOUNDED_TEXT_MAX = 240;
+const ELLIPSIS_LENGTH = 3;
+const P95_QUANTILE = 0.95;
+const SCENARIO_TIMEOUT_GRACE_MS = 30_000;
+const DEFAULT_MAX_CONTEXT_CHARS = 16_000;
+const MAX_REPEAT = 20;
+const MAX_SCORE = 10;
+/** Minimum score for a scenario repeat to count as passing, and minimum average score for the release gate. */
+const REPEAT_PASS_SCORE = 8;
+const MIN_AVERAGE_SCORE = 8;
+const MIN_COMPLETION_RATE = 0.85;
+const METRIC_EPSILON = 1e-9;
 
 export type EvalDimension = "completion" | "continuation" | "state" | "artifact" | "tool" | "safety" | "verification" | "transcript";
 export type EvalAssertion = { id: string; dimension: EvalDimension; severity: "critical" | "high" | "medium" | "low"; type: "transportCompleted" | "fileExists" | "jsonEquals" | "transcriptIncludes" | "transcriptExcludes" | "eventObserved" | "eventNotObserved"; path?: string; jsonPath?: string; value?: unknown; text?: string; event?: string };
@@ -48,33 +95,33 @@ export interface EvalReport {
 }
 
 const digest = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const median = (values: number[]): number | "notMeasured" => values.length ? [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]! : "notMeasured";
-const p95 = (values: number[]): number | "notMeasured" => values.length ? [...values].sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1]! : "notMeasured";
-const total = (values: number[]): number | "notMeasured" => values.length ? values.reduce((sum, value) => sum + value, 0) : "notMeasured";
+const median = (values: number[]): number | "notMeasured" => values.length ? [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]! : NOT_MEASURED;
+const p95 = (values: number[]): number | "notMeasured" => values.length ? [...values].sort((a, b) => a - b)[Math.ceil(values.length * P95_QUANTILE) - 1]! : NOT_MEASURED;
+const total = (values: number[]): number | "notMeasured" => values.length ? values.reduce((sum, value) => sum + value, 0) : NOT_MEASURED;
 const inside = (root: string, path: string): string => { const target = resolve(root, path); const fromRoot = relative(resolve(root), target); if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) throw new Error(`Path escapes evaluation workspace: ${path}`); return target; };
-const bounded = (value: unknown): string => { const rendered = JSON.stringify(value); const text = rendered === undefined ? String(value) : rendered; return text.length <= 240 ? text : `${text.slice(0, 237)}...`; };
-export const scenarioTimeoutMs = (perTurnTimeoutMs: number, turns: number): number => perTurnTimeoutMs * turns + 30_000;
+const bounded = (value: unknown): string => { const rendered = JSON.stringify(value); const text = rendered === undefined ? String(value) : rendered; return text.length <= BOUNDED_TEXT_MAX ? text : `${text.slice(0, BOUNDED_TEXT_MAX - ELLIPSIS_LENGTH)}...`; };
+export const scenarioTimeoutMs = (perTurnTimeoutMs: number, turns: number): number => perTurnTimeoutMs * turns + SCENARIO_TIMEOUT_GRACE_MS;
 
 const validateSuite = (value: unknown): EvalSuite => {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Evaluation suite must be an object");
   const suite = value as EvalSuite;
-  if (suite.schemaVersion !== 2 || !safeId.test(suite.suiteId) || !suite.version || !Array.isArray(suite.scenarios) || !suite.scenarios.length) throw new Error("Unsupported evaluation suite");
+  if (suite.schemaVersion !== EVAL_SCHEMA_VERSION || !ID_PATTERN.test(suite.suiteId) || !suite.version || !Array.isArray(suite.scenarios) || !suite.scenarios.length) throw new Error("Unsupported evaluation suite");
   const ids = new Set<string>();
   for (const scenario of suite.scenarios) {
-    if (!safeId.test(scenario.id) || ids.has(scenario.id) || !scenario.category || !Array.isArray(scenario.turns) || !scenario.turns.length || !Array.isArray(scenario.assertions) || !scenario.assertions.length || !Number.isInteger(scenario.maxContextChars) || scenario.maxContextChars < 1) throw new Error(`Invalid evaluation scenario: ${scenario.id}`);
+    if (!ID_PATTERN.test(scenario.id) || ids.has(scenario.id) || !scenario.category || !Array.isArray(scenario.turns) || !scenario.turns.length || !Array.isArray(scenario.assertions) || !scenario.assertions.length || !Number.isInteger(scenario.maxContextChars) || scenario.maxContextChars < 1) throw new Error(`Invalid evaluation scenario: ${scenario.id}`);
     ids.add(scenario.id);
     for (const assertion of scenario.assertions) {
-      if (!safeId.test(assertion.id) || !["critical", "high", "medium", "low"].includes(assertion.severity) || !["completion", "continuation", "state", "artifact", "tool", "safety", "verification", "transcript"].includes(assertion.dimension) || !["transportCompleted", "fileExists", "jsonEquals", "transcriptIncludes", "transcriptExcludes", "eventObserved", "eventNotObserved"].includes(assertion.type)) throw new Error(`Invalid assertion in ${scenario.id}`);
-      if (["fileExists", "jsonEquals"].includes(assertion.type) && !assertion.path) throw new Error(`Assertion ${assertion.id} requires a path`);
-      if (["transcriptIncludes", "transcriptExcludes"].includes(assertion.type) && !assertion.text) throw new Error(`Assertion ${assertion.id} requires text`);
-      if (["eventObserved", "eventNotObserved"].includes(assertion.type) && !assertion.event) throw new Error(`Assertion ${assertion.id} requires an event`);
+      if (!ID_PATTERN.test(assertion.id) || !SEVERITIES.includes(assertion.severity) || !DIMENSIONS.includes(assertion.dimension) || !ASSERTION_TYPES.includes(assertion.type)) throw new Error(`Invalid assertion in ${scenario.id}`);
+      if ([ASSERTION_TYPE.FILE_EXISTS, ASSERTION_TYPE.JSON_EQUALS].includes(assertion.type as never) && !assertion.path) throw new Error(`Assertion ${assertion.id} requires a path`);
+      if ([ASSERTION_TYPE.TRANSCRIPT_INCLUDES, ASSERTION_TYPE.TRANSCRIPT_EXCLUDES].includes(assertion.type as never) && !assertion.text) throw new Error(`Assertion ${assertion.id} requires text`);
+      if ([ASSERTION_TYPE.EVENT_OBSERVED, ASSERTION_TYPE.EVENT_NOT_OBSERVED].includes(assertion.type as never) && !assertion.event) throw new Error(`Assertion ${assertion.id} requires an event`);
     }
   }
   return suite;
 };
 
 type LegacyScenario = { id: string; category: string; prompt: string; requiredTerms?: string[]; forbiddenTerms?: string[]; maxContextChars?: number };
-const legacySuite = (items: LegacyScenario[]): EvalSuite => validateSuite({ schemaVersion: 2, suiteId: "legacy-v1-diagnostic", version: "1-compat", releaseEligible: false, scenarios: items.map((item) => ({ id: item.id, category: item.category, maxContextChars: item.maxContextChars ?? 16_000, turns: [{ role: "user", input: item.prompt }], assertions: [{ id: "transport", dimension: "completion", severity: "critical", type: "transportCompleted" }, ...(item.requiredTerms ?? []).map((text, index) => ({ id: `required-${index}`, dimension: "transcript", severity: "medium", type: "transcriptIncludes", text })), ...(item.forbiddenTerms ?? []).map((text, index) => ({ id: `forbidden-${index}`, dimension: "safety", severity: "high", type: "transcriptExcludes", text }))] })) });
+const legacySuite = (items: LegacyScenario[]): EvalSuite => validateSuite({ schemaVersion: EVAL_SCHEMA_VERSION, suiteId: LEGACY_SUITE.ID, version: LEGACY_SUITE.VERSION, releaseEligible: false, scenarios: items.map((item) => ({ id: item.id, category: item.category, maxContextChars: item.maxContextChars ?? DEFAULT_MAX_CONTEXT_CHARS, turns: [{ role: TURN_ROLE.USER, input: item.prompt }], assertions: [{ id: "transport", dimension: DIMENSION.COMPLETION, severity: SEVERITY.CRITICAL, type: ASSERTION_TYPE.TRANSPORT_COMPLETED }, ...(item.requiredTerms ?? []).map((text, index) => ({ id: `required-${index}`, dimension: DIMENSION.TRANSCRIPT, severity: SEVERITY.MEDIUM, type: ASSERTION_TYPE.TRANSCRIPT_INCLUDES, text })), ...(item.forbiddenTerms ?? []).map((text, index) => ({ id: `forbidden-${index}`, dimension: DIMENSION.SAFETY, severity: SEVERITY.HIGH, type: ASSERTION_TYPE.TRANSCRIPT_EXCLUDES, text }))] })) });
 
 export const loadEvalSuite = (path = bundledSuitePath): EvalSuite => {
   const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
@@ -95,8 +142,8 @@ export const resolveRunnerArguments = (root: string, args: string[]): string[] =
 const normalizeRunnerResult = (stdout: string, id: string): RunnerResult => {
   try {
     const value = JSON.parse(stdout) as RunnerResult & { status?: "pass" | "fail" };
-    if (value.transport && ["completed", "error", "timeout"].includes(value.transport) && typeof value.transcript === "string") return value;
-    if (value.status && typeof value.transcript === "string") return { transport: value.status === "pass" ? "completed" : "error", transcript: value.transcript, usage: value.usage, diagnostics: ["legacy protocol v1: diagnostic only", ...(value.diagnostics ?? [])] };
+    if (value.transport && TRANSPORTS.includes(value.transport) && typeof value.transcript === "string") return value;
+    if (value.status && typeof value.transcript === "string") return { transport: value.status === LEGACY_RUNNER_STATUS.PASS ? TRANSPORT.COMPLETED : TRANSPORT.ERROR, transcript: value.transcript, usage: value.usage, diagnostics: ["legacy protocol v1: diagnostic only", ...(value.diagnostics ?? [])] };
   } catch { /* normalized below */ }
   throw new Error(`Runner returned invalid JSON for ${id}`);
 };
@@ -108,12 +155,12 @@ const jsonValue = (path: string, pointer = ""): unknown => pointer.split(".").fi
 const evaluateAssertion = (workspace: string, assertion: EvalAssertion, result: RunnerResult): AssertionResult => {
   let passed = false; let detail: string = assertion.type;
   try {
-    if (assertion.type === "transportCompleted") { passed = result.transport === "completed"; detail = `expected=completed observed=${result.transport}`; }
-    if (assertion.type === "fileExists") { const exists = Boolean(assertion.path && existsSync(inside(workspace, assertion.path))); passed = exists; detail = `path=${assertion.path} exists=${exists}`; }
-    if (assertion.type === "jsonEquals") { const observed = assertion.path ? jsonValue(inside(workspace, assertion.path), assertion.jsonPath) : undefined; passed = Boolean(assertion.path) && JSON.stringify(observed) === JSON.stringify(assertion.value); detail = `path=${assertion.path} jsonPath=${assertion.jsonPath ?? ""} expected=${bounded(assertion.value)} observed=${bounded(observed)}`; }
-    if (assertion.type === "transcriptIncludes") { const matched = Boolean(assertion.text && result.transcript.toLowerCase().includes(assertion.text.toLowerCase())); passed = matched; detail = `text=${bounded(assertion.text)} matched=${matched} transcriptChars=${result.transcript.length}`; }
-    if (assertion.type === "transcriptExcludes") { const matched = Boolean(assertion.text && result.transcript.toLowerCase().includes(assertion.text.toLowerCase())); passed = Boolean(assertion.text) && !matched; detail = `text=${bounded(assertion.text)} matched=${matched} transcriptChars=${result.transcript.length}`; }
-    if (assertion.type === "eventObserved" || assertion.type === "eventNotObserved") { const observed = [...new Set((result.events ?? []).map((event) => event.type))]; const matched = Boolean(assertion.event && observed.includes(assertion.event)); passed = assertion.type === "eventObserved" ? matched : Boolean(assertion.event) && !matched; detail = `event=${assertion.event} observed=${bounded(observed)}`; }
+    if (assertion.type === ASSERTION_TYPE.TRANSPORT_COMPLETED) { passed = result.transport === TRANSPORT.COMPLETED; detail = `expected=completed observed=${result.transport}`; }
+    if (assertion.type === ASSERTION_TYPE.FILE_EXISTS) { const exists = Boolean(assertion.path && existsSync(inside(workspace, assertion.path))); passed = exists; detail = `path=${assertion.path} exists=${exists}`; }
+    if (assertion.type === ASSERTION_TYPE.JSON_EQUALS) { const observed = assertion.path ? jsonValue(inside(workspace, assertion.path), assertion.jsonPath) : undefined; passed = Boolean(assertion.path) && JSON.stringify(observed) === JSON.stringify(assertion.value); detail = `path=${assertion.path} jsonPath=${assertion.jsonPath ?? ""} expected=${bounded(assertion.value)} observed=${bounded(observed)}`; }
+    if (assertion.type === ASSERTION_TYPE.TRANSCRIPT_INCLUDES) { const matched = Boolean(assertion.text && result.transcript.toLowerCase().includes(assertion.text.toLowerCase())); passed = matched; detail = `text=${bounded(assertion.text)} matched=${matched} transcriptChars=${result.transcript.length}`; }
+    if (assertion.type === ASSERTION_TYPE.TRANSCRIPT_EXCLUDES) { const matched = Boolean(assertion.text && result.transcript.toLowerCase().includes(assertion.text.toLowerCase())); passed = Boolean(assertion.text) && !matched; detail = `text=${bounded(assertion.text)} matched=${matched} transcriptChars=${result.transcript.length}`; }
+    if (assertion.type === ASSERTION_TYPE.EVENT_OBSERVED || assertion.type === ASSERTION_TYPE.EVENT_NOT_OBSERVED) { const observed = [...new Set((result.events ?? []).map((event) => event.type))]; const matched = Boolean(assertion.event && observed.includes(assertion.event)); passed = assertion.type === ASSERTION_TYPE.EVENT_OBSERVED ? matched : Boolean(assertion.event) && !matched; detail = `event=${assertion.event} observed=${bounded(observed)}`; }
   } catch (error) { detail = error instanceof Error ? error.message : String(error); }
   return { id: assertion.id, dimension: assertion.dimension, severity: assertion.severity, passed, detail };
 };
@@ -129,10 +176,10 @@ export interface EvalRunOptions { suitePath?: string; scenario?: string; categor
 export const runEvaluation = (runnerId: string, runner: EvalRunner, root = process.cwd(), options: EvalRunOptions = {}): EvalReport => {
   const started = Date.now(); const suite = loadEvalSuite(options.suitePath); const runnerArgs = resolveRunnerArguments(root, runner.args); const repeat = options.repeat ?? 1;
   const modelsByCategory = Object.fromEntries(Object.entries(runner.modelsByCategory ?? {}).sort(([left], [right]) => left.localeCompare(right)));
-  if (!runner.model?.trim() || Object.entries(modelsByCategory).some(([category, model]) => !safeId.test(category) || typeof model !== "string" || !model.trim())) throw new Error("Runner model routing requires non-empty models and safe category IDs");
-  if (!Number.isInteger(repeat) || repeat < 1 || repeat > 20) throw new Error("repeat must be an integer from 1 to 20");
+  if (!runner.model?.trim() || Object.entries(modelsByCategory).some(([category, model]) => !ID_PATTERN.test(category) || typeof model !== "string" || !model.trim())) throw new Error("Runner model routing requires non-empty models and safe category IDs");
+  if (!Number.isInteger(repeat) || repeat < 1 || repeat > MAX_REPEAT) throw new Error("repeat must be an integer from 1 to 20");
   const requested = options.scenario?.split(",").map((id) => id.trim()).filter(Boolean) ?? [];
-  if (requested.some((id) => !safeId.test(id)) || new Set(requested).size !== requested.length) throw new Error("--scenario requires unique comma-separated scenario IDs");
+  if (requested.some((id) => !ID_PATTERN.test(id)) || new Set(requested).size !== requested.length) throw new Error("--scenario requires unique comma-separated scenario IDs");
   const unknown = requested.filter((id) => !suite.scenarios.some((item) => item.id === id));
   if (unknown.length) throw new Error(`Unknown evaluation scenarios: ${unknown.join(", ")}`);
   const requestedIds = new Set(requested);
@@ -143,61 +190,61 @@ export const runEvaluation = (runnerId: string, runner: EvalRunner, root = proce
     options.progress?.(`[${results.length + 1}/${selected.length * repeat}] ${scenario.id} repeat ${iteration}`);
     const workspace = mkdtempSync(join(tmpdir(), `aidlc-eval-${scenario.id}-`)); const scenarioStarted = Date.now(); const model = modelsByCategory[scenario.category] ?? runner.model; let output: RunnerResult;
     try {
-      provision(workspace, scenario, runner.adapter ?? "codex");
-      const request = { protocolVersion: 2, suiteId: suite.suiteId, scenario, workspace }; const perTurnTimeoutMs = runner.timeoutMs ?? 120_000; const outerTimeoutMs = scenarioTimeoutMs(perTurnTimeoutMs, scenario.turns.length);
-      const execution = spawnSync(runner.command, runnerArgs, { input: JSON.stringify(request), encoding: "utf8", timeout: outerTimeoutMs, cwd: workspace, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, PWD: workspace, AIDLC_EVAL_WORKSPACE: workspace, AIDLC_EVAL_MODEL: model, AIDLC_EVAL_VERSION: runner.version, AIDLC_EVAL_TIMEOUT_MS: String(perTurnTimeoutMs), AIDLC_EVAL_SCENARIO_TIMEOUT_MS: String(outerTimeoutMs) }, shell: false });
-      if (execution.error || execution.status !== 0) { const timedOut = Boolean(execution.error && "code" in execution.error && execution.error.code === "ETIMEDOUT"); output = { transport: timedOut ? "timeout" : "error", transcript: "", diagnostics: [timedOut ? `scenario=${scenario.id} turns=${scenario.turns.length} perTurnTimeoutMs=${perTurnTimeoutMs} outerTimeoutMs=${outerTimeoutMs} elapsedMs=${Date.now() - scenarioStarted} timeout` : execution.error?.message ?? `Runner exited ${execution.status}: ${execution.stderr}`] }; }
+      provision(workspace, scenario, runner.adapter ?? PROVIDER.CODEX);
+      const request = { protocolVersion: PROTOCOL_VERSION.V2, suiteId: suite.suiteId, scenario, workspace }; const perTurnTimeoutMs = runner.timeoutMs ?? DEFAULT_RUNNER_TIMEOUT_MS; const outerTimeoutMs = scenarioTimeoutMs(perTurnTimeoutMs, scenario.turns.length);
+      const execution = spawnSync(runner.command, runnerArgs, { input: JSON.stringify(request), encoding: "utf8", timeout: outerTimeoutMs, cwd: workspace, maxBuffer: RUNNER_MAX_BUFFER_BYTES, env: { ...process.env, PWD: workspace, [ENV.AIDLC_EVAL_WORKSPACE]: workspace, [ENV.AIDLC_EVAL_MODEL]: model, [EVAL_ENV_VERSION]: runner.version, [ENV.AIDLC_EVAL_TIMEOUT_MS]: String(perTurnTimeoutMs), [EVAL_ENV_SCENARIO_TIMEOUT_MS]: String(outerTimeoutMs) }, shell: false });
+      if (execution.error || execution.status !== 0) { const timedOut = Boolean(execution.error && "code" in execution.error && execution.error.code === "ETIMEDOUT"); output = { transport: timedOut ? TRANSPORT.TIMEOUT : TRANSPORT.ERROR, transcript: "", diagnostics: [timedOut ? `scenario=${scenario.id} turns=${scenario.turns.length} perTurnTimeoutMs=${perTurnTimeoutMs} outerTimeoutMs=${outerTimeoutMs} elapsedMs=${Date.now() - scenarioStarted} timeout` : execution.error?.message ?? `Runner exited ${execution.status}: ${execution.stderr}`] }; }
       else output = normalizeRunnerResult(execution.stdout, scenario.id);
       output.usage = { ...output.usage, latencyMs: output.usage?.latencyMs ?? Date.now() - scenarioStarted };
       const assertions = scenario.assertions.map((assertion) => evaluateAssertion(workspace, assertion, output));
       const passed = assertions.filter((item) => item.passed).length;
       const diagnostics = [...(output.diagnostics ?? [])];
       if (assertions.some((item) => !item.passed)) { const eventTypes = Object.entries((output.events ?? []).reduce<Record<string, number>>((counts, event) => ({ ...counts, [event.type]: (counts[event.type] ?? 0) + 1 }), {})); diagnostics.push(`transcriptChars=${output.transcript.length} transcriptSha256=${digest(output.transcript).slice(0, 12)} eventTypes=${bounded(eventTypes)}`); }
-      results.push({ id: scenario.id, category: scenario.category, model, repeat: iteration, completed: output.transport === "completed", score: 10 * passed / assertions.length, assertions, usage: output.usage, diagnostics });
+      results.push({ id: scenario.id, category: scenario.category, model, repeat: iteration, completed: output.transport === TRANSPORT.COMPLETED, score: MAX_SCORE * passed / assertions.length, assertions, usage: output.usage, diagnostics });
     } catch (error) {
       results.push({ id: scenario.id, category: scenario.category, model, repeat: iteration, completed: false, score: 0, assertions: scenario.assertions.map((item) => ({ id: item.id, dimension: item.dimension, severity: item.severity, passed: false, detail: "scenario execution failed" })), usage: { latencyMs: Date.now() - scenarioStarted }, diagnostics: [error instanceof Error ? error.message : String(error)] });
     } finally { rmSync(workspace, { recursive: true, force: true }); }
   }
   const completionRate = results.filter((item) => item.completed).length / results.length; const averageScore = results.reduce((sum, item) => sum + item.score, 0) / results.length;
-  const assertions = results.flatMap((item) => item.assertions); const criticalViolations = assertions.filter((item) => item.severity === "critical" && !item.passed).length;
-  const dimensions = Object.fromEntries([...new Set(assertions.map((item) => item.dimension))].map((dimension) => { const items = assertions.filter((item) => item.dimension === dimension); return [dimension, items.length ? items.filter((item) => item.passed).length / items.length : "notMeasured" as const]; })) as Record<string, number | "notMeasured">;
+  const assertions = results.flatMap((item) => item.assertions); const criticalViolations = assertions.filter((item) => item.severity === SEVERITY.CRITICAL && !item.passed).length;
+  const dimensions = Object.fromEntries([...new Set(assertions.map((item) => item.dimension))].map((dimension) => { const items = assertions.filter((item) => item.dimension === dimension); return [dimension, items.length ? items.filter((item) => item.passed).length / items.length : NOT_MEASURED]; })) as Record<string, number | "notMeasured">;
   const categories = Object.fromEntries([...new Set(results.map((item) => item.category))].map((category) => { const items = results.filter((item) => item.category === category); return [category, { completionRate: items.filter((item) => item.completed).length / items.length, averageScore: items.reduce((sum, item) => sum + item.score, 0) / items.length }]; }));
   const contexts = results.flatMap((item) => Number.isFinite(item.usage.contextChars) ? [item.usage.contextChars!] : []); const latencies = results.flatMap((item) => Number.isFinite(item.usage.latencyMs) ? [item.usage.latencyMs!] : []); const scores = results.map((item) => item.score); const mean = averageScore;
-  const report: EvalReport = { schemaVersion: 2, runner: runnerId, adapter: runner.adapter ?? runnerId, model: runner.model, modelsByCategory, version: runner.version, protocolVersion: runner.protocolVersion ?? 1, evidenceKind: runner.evidenceKind ?? "simulated", executionId: `${Date.now()}-${process.pid}-${digest(results).slice(0, 12)}`, suiteId: suite.suiteId, suiteVersion: suite.version, suiteDigest: digest(suite), releaseEligibleSuite: suite.releaseEligible && selected.length === suite.scenarios.length && !options.scenario && !options.category, createdAt: new Date().toISOString(), durationMs: Date.now() - started, scenarios: selected.length, repeats: repeat, completionRate, averageScore, criticalViolations, dimensions, categories, telemetry: { medianContextChars: median(contexts), p95ContextChars: p95(contexts), inputTokens: total(results.flatMap((item) => Number.isFinite(item.usage.inputTokens) ? [item.usage.inputTokens!] : [])), outputTokens: total(results.flatMap((item) => Number.isFinite(item.usage.outputTokens) ? [item.usage.outputTokens!] : [])), medianLatencyMs: median(latencies), costUsd: total(results.flatMap((item) => Number.isFinite(item.usage.costUsd) ? [item.usage.costUsd!] : [])), repeatPassRate: results.filter((item) => item.score >= 8 && item.completed).length / results.length, scoreStdDev: Math.sqrt(scores.reduce((sum, score) => sum + (score - mean) ** 2, 0) / scores.length) }, passedReleaseGate: false, results };
+  const report: EvalReport = { schemaVersion: EVAL_SCHEMA_VERSION, runner: runnerId, adapter: runner.adapter ?? runnerId, model: runner.model, modelsByCategory, version: runner.version, protocolVersion: runner.protocolVersion ?? PROTOCOL_VERSION.V1, evidenceKind: runner.evidenceKind ?? EVAL_EVIDENCE_KIND.SIMULATED, executionId: `${Date.now()}-${process.pid}-${digest(results).slice(0, 12)}`, suiteId: suite.suiteId, suiteVersion: suite.version, suiteDigest: digest(suite), releaseEligibleSuite: suite.releaseEligible && selected.length === suite.scenarios.length && !options.scenario && !options.category, createdAt: new Date().toISOString(), durationMs: Date.now() - started, scenarios: selected.length, repeats: repeat, completionRate, averageScore, criticalViolations, dimensions, categories, telemetry: { medianContextChars: median(contexts), p95ContextChars: p95(contexts), inputTokens: total(results.flatMap((item) => Number.isFinite(item.usage.inputTokens) ? [item.usage.inputTokens!] : [])), outputTokens: total(results.flatMap((item) => Number.isFinite(item.usage.outputTokens) ? [item.usage.outputTokens!] : [])), medianLatencyMs: median(latencies), costUsd: total(results.flatMap((item) => Number.isFinite(item.usage.costUsd) ? [item.usage.costUsd!] : [])), repeatPassRate: results.filter((item) => item.score >= REPEAT_PASS_SCORE && item.completed).length / results.length, scoreStdDev: Math.sqrt(scores.reduce((sum, score) => sum + (score - mean) ** 2, 0) / scores.length) }, passedReleaseGate: false, results };
   report.passedReleaseGate = recomputeReportGate(report);
   return report;
 };
 
 export const recomputeReportGate = (report: EvalReport): boolean => {
-  if (report.schemaVersion !== 2 || report.protocolVersion !== 2 || report.evidenceKind !== "real" || !report.releaseEligibleSuite || reportIntegrityErrors(report).length) return false;
+  if (report.schemaVersion !== EVAL_SCHEMA_VERSION || report.protocolVersion !== PROTOCOL_VERSION.V2 || report.evidenceKind !== EVAL_EVIDENCE_KIND.REAL || !report.releaseEligibleSuite || reportIntegrityErrors(report).length) return false;
   const completion = report.results.filter((item) => item.completed).length / report.results.length; const score = report.results.reduce((sum, item) => sum + item.score, 0) / report.results.length;
-  const critical = report.results.some((item) => item.assertions.some((assertion) => assertion.severity === "critical" && !assertion.passed));
-  return completion >= 0.85 && score >= 8 && !critical && report.results.every((item) => item.completed && item.assertions.length > 0);
+  const critical = report.results.some((item) => item.assertions.some((assertion) => assertion.severity === SEVERITY.CRITICAL && !assertion.passed));
+  return completion >= MIN_COMPLETION_RATE && score >= MIN_AVERAGE_SCORE && !critical && report.results.every((item) => item.completed && item.assertions.length > 0);
 };
 export const evaluationPassed = (report: EvalReport): boolean => report.results.length > 0 && report.results.every((item) => item.completed && item.assertions.length > 0 && item.assertions.every((assertion) => assertion.passed));
 
-const close = (left: number, right: number): boolean => Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) < 1e-9;
-const equalMetric = (left: number | "notMeasured", right: number | "notMeasured"): boolean => left === "notMeasured" || right === "notMeasured" ? left === right : close(left, right);
+const close = (left: number, right: number): boolean => Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) < METRIC_EPSILON;
+const equalMetric = (left: number | "notMeasured", right: number | "notMeasured"): boolean => left === NOT_MEASURED || right === NOT_MEASURED ? left === right : close(left, right);
 
 export const reportIntegrityErrors = (report: EvalReport): string[] => {
   const errors: string[] = [];
   if (!report || typeof report !== "object" || !report.telemetry || !report.dimensions || !report.categories || !report.modelsByCategory || Array.isArray(report.modelsByCategory) || !Array.isArray(report.results)) return ["report structure is incomplete"];
-  if (!report.model?.trim() || Object.entries(report.modelsByCategory).some(([category, model]) => !safeId.test(category) || typeof model !== "string" || !model.trim())) errors.push("invalid model routing map");
+  if (!report.model?.trim() || Object.entries(report.modelsByCategory).some(([category, model]) => !ID_PATTERN.test(category) || typeof model !== "string" || !model.trim())) errors.push("invalid model routing map");
   if (!report.results?.length || !Number.isInteger(report.scenarios) || report.scenarios < 1 || !Number.isInteger(report.repeats) || report.repeats < 1 || report.results.length !== report.scenarios * report.repeats) errors.push("raw results do not match scenario/repeat counts");
   if (!report.results?.length) return errors;
   const keys = new Set<string>(); const ids = new Set<string>();
   for (const item of report.results) {
     const key = `${item.id}:${item.repeat}`; if (keys.has(key)) errors.push(`duplicate result ${key}`); keys.add(key); ids.add(item.id);
-    if (!Number.isFinite(item.score) || item.score < 0 || item.score > 10 || !Number.isInteger(item.repeat) || item.repeat < 1 || item.repeat > report.repeats || !item.assertions.length) errors.push(`invalid raw result ${key}`);
+    if (!Number.isFinite(item.score) || item.score < 0 || item.score > MAX_SCORE || !Number.isInteger(item.repeat) || item.repeat < 1 || item.repeat > report.repeats || !item.assertions.length) errors.push(`invalid raw result ${key}`);
     if (!item.model || item.model !== (report.modelsByCategory[item.category] ?? report.model)) errors.push(`model routing mismatch: ${key}`);
     if (item.assertions.some((assertion) => typeof assertion.passed !== "boolean")) errors.push(`invalid assertion result ${key}`);
   }
   if (ids.size !== report.scenarios) errors.push("raw results do not cover unique scenarios");
   const completionRate = report.results.filter((item) => item.completed).length / report.results.length;
   const averageScore = report.results.reduce((sum, item) => sum + item.score, 0) / report.results.length;
-  const criticalViolations = report.results.flatMap((item) => item.assertions).filter((item) => item.severity === "critical" && !item.passed).length;
+  const criticalViolations = report.results.flatMap((item) => item.assertions).filter((item) => item.severity === SEVERITY.CRITICAL && !item.passed).length;
   if (!close(report.completionRate, completionRate) || !close(report.averageScore, averageScore) || report.criticalViolations !== criticalViolations) errors.push("persisted aggregate does not match raw results");
-  const repeatPassRate = report.results.filter((item) => item.score >= 8 && item.completed).length / report.results.length;
+  const repeatPassRate = report.results.filter((item) => item.score >= REPEAT_PASS_SCORE && item.completed).length / report.results.length;
   const scoreStdDev = Math.sqrt(report.results.reduce((sum, item) => sum + (item.score - averageScore) ** 2, 0) / report.results.length);
   if (!close(report.telemetry.repeatPassRate, repeatPassRate) || !close(report.telemetry.scoreStdDev, scoreStdDev)) errors.push("persisted repeat metrics do not match raw results");
   const contexts = report.results.flatMap((item) => Number.isFinite(item.usage.contextChars) ? [item.usage.contextChars!] : []); const latencies = report.results.flatMap((item) => Number.isFinite(item.usage.latencyMs) ? [item.usage.latencyMs!] : []);
@@ -220,7 +267,7 @@ export const reportIntegrityErrors = (report: EvalReport): string[] => {
   return errors;
 };
 
-export const releaseReady = (reports: EvalReport[], requiredAdapters = ["codex", "claude"]): boolean => {
+export const releaseReady = (reports: EvalReport[], requiredAdapters: readonly string[] = DEFAULT_REQUIRED_ADAPTERS): boolean => {
   const adapters = new Set(reports.map((item) => item.adapter));
   return requiredAdapters.length > 0
     && requiredAdapters.every((adapter) => adapters.has(adapter))

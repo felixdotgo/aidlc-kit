@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { evaluationPassed, loadEvalSuite, runEvaluation } from "./eval.js";
+import { OFFICIAL_SUITE_ID, evaluationPassed, loadEvalSuite, runEvaluation } from "./eval.js";
 import { loadEvaluatorConfig } from "./config.js";
+
+const COMMAND = Object.freeze({ HELP: "help", HELP_FLAG: "--help", LIST: "list", DOCTOR: "doctor", RUN: "run" } as const);
+const DEFAULT_REPEAT = 1;
 
 const usage = "Usage: node dist/dev/evaluator/cli.js list|doctor|run|verify-release [--config dev/evaluator/config.json]";
 const value = (args: string[], name: string): string | undefined => {
@@ -16,17 +19,17 @@ const outputPath = (root: string, value: string): string => {
   return target;
 };
 const main = (): void => {
-  const [command = "help", ...args] = process.argv.slice(2); if (command === "help" || command === "--help") return void console.log(usage);
+  const [command = COMMAND.HELP, ...args] = process.argv.slice(2); if (command === COMMAND.HELP || command === COMMAND.HELP_FLAG) return void console.log(usage);
   const { config, root: configRoot } = loadEvaluatorConfig(configPath(args));
-  if (command === "list") return void console.log(JSON.stringify({ runners: Object.keys(config.runners), suites: ["official", ...Object.keys(config.suites)] }, null, 2));
-  if (command === "doctor") {
+  if (command === COMMAND.LIST) return void console.log(JSON.stringify({ runners: Object.keys(config.runners), suites: [OFFICIAL_SUITE_ID, ...Object.keys(config.suites)] }, null, 2));
+  if (command === COMMAND.DOCTOR) {
     const suites = [undefined, ...Object.values(config.suites)].map((path) => loadEvalSuite(path ? resolve(configRoot, path) : undefined));
     console.log(JSON.stringify({ runners: Object.keys(config.runners), suites: suites.map((suite) => ({ suiteId: suite.suiteId, version: suite.version, releaseEligible: suite.releaseEligible })) }, null, 2)); return;
   }
-  if (command !== "run") throw new Error(`Unknown evaluator command: ${command}`);
+  if (command !== COMMAND.RUN) throw new Error(`Unknown evaluator command: ${command}`);
   const runnerId = value(args, "--runner"); const runner = runnerId ? config.runners[runnerId] : undefined; if (!runnerId || !runner) throw new Error("run requires a configured --runner");
-  const targetRoot = resolve(value(args, "--root") ?? "."); const suiteId = value(args, "--suite"); const suitePath = suiteId && suiteId !== "official" ? resolve(configRoot, config.suites[suiteId] ?? suiteId) : undefined;
-  const report = runEvaluation(runnerId, runner, targetRoot, { suitePath, scenario: value(args, "--scenario"), category: value(args, "--category"), repeat: value(args, "--repeat") ? Number(value(args, "--repeat")) : 1, progress: (message) => console.error(message) });
+  const targetRoot = resolve(value(args, "--root") ?? "."); const suiteId = value(args, "--suite"); const suitePath = suiteId && suiteId !== OFFICIAL_SUITE_ID ? resolve(configRoot, config.suites[suiteId] ?? suiteId) : undefined;
+  const report = runEvaluation(runnerId, runner, targetRoot, { suitePath, scenario: value(args, "--scenario"), category: value(args, "--category"), repeat: value(args, "--repeat") ? Number(value(args, "--repeat")) : DEFAULT_REPEAT, progress: (message) => console.error(message) });
   const output = value(args, "--output") ?? `.agents/data/evaluation/report-${runnerId}-${report.executionId}.json`; { const target = outputPath(targetRoot, output); if (existsSync(target)) throw new Error(`Refusing to overwrite existing evaluation report: ${output}`); mkdirSync(dirname(target), { recursive: true }); const temporary = `${target}.tmp-${process.pid}`; try { writeFileSync(temporary, `${JSON.stringify(report, null, 2)}\n`); renameSync(temporary, target); } finally { if (existsSync(temporary)) rmSync(temporary, { force: true }); } }
   console.log(JSON.stringify(report, null, 2)); if (!evaluationPassed(report)) process.exitCode = 1;
 };
