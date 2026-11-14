@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 
+// Kept local: an installed project ships this file without the service constants directory.
+const DEFAULT_TIMEOUT_MS = 20000;
+
 const responseMessage = (body, contentType, id) => {
   if (contentType.includes("text/event-stream")) {
     const events = body.split(/\r?\n\r?\n/).flatMap((block) => {
@@ -13,7 +16,7 @@ const responseMessage = (body, contentType, id) => {
   return Array.isArray(parsed) ? parsed.find((item) => item.id === id) : parsed;
 };
 
-export const callTool = async ({ url, token, name, args = {}, timeoutMs = 20000, fetchImpl = fetch }) => {
+export const callTool = async ({ url, token, name, args = {}, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = fetch }) => {
   if (typeof url !== "string" || !/^https?:\/\//.test(url) || typeof token !== "string" || !token || typeof name !== "string" || !name) throw new Error("MCP URL, token, and tool name are required");
   const id = randomUUID();
   const response = await fetchImpl(url, {
