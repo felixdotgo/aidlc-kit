@@ -84,3 +84,6 @@ export const LOOP_ACTION = Object.freeze(/** @type {const} */ ({
   MIGRATE_DATA: "migrate-data",
 }));
 export const LOOP_ACTIONS = Object.freeze(Object.values(LOOP_ACTION));
+
+/** Explanation shown when the removed `loop resume` action is requested. */
+export const LOOP_RESUME_REMOVED_MESSAGE = "loop resume is removed; the daemon auto-resumes actionable tasks — run 'loop start', and re-activate a paused task from the dashboard (resume) or with the task status command";

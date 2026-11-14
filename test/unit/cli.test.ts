@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import test from "node:test";
 
 const source = readFileSync(resolve("src/cli.ts"), "utf8");
@@ -119,4 +120,47 @@ test("CLI doctor --json emits parseable JSON with level, message, and strict", a
     assert.equal(typeof data.message, "string");
     assert.equal(typeof data.strict, "boolean");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("rootArg no longer drops positionals that look like command names", async () => {
+  const { rootArg } = await import("../../src/cli/argv.js");
+  assert.equal(rootArg(["status"]), "status");
+  assert.equal(rootArg(["init"]), "init");
+  assert.equal(rootArg([]), ".");
+  assert.equal(rootArg(["--agent", "codex", "proj"]), "proj");
+  assert.equal(rootArg(["--json"], "fallback"), "fallback");
+});
+
+test("a path after a stripped subcommand resolves as the root, and its absence falls back to the current directory", async () => {
+  const { rootArg } = await import("../../src/cli/argv.js");
+  assert.equal(rootArg(["validate"].slice(1)), ".");
+  assert.equal(rootArg(["validate", "some/dir"].slice(1)), "some/dir");
+  assert.equal(rootArg(["setup", "--dry-run"].slice(1)), ".");
+  assert.equal(rootArg(["setup", "some/dir", "--dry-run"].slice(1)), "some/dir");
+});
+
+test("loop resume is rejected with the removal message before any spawning, and unknown actions keep their message", async () => {
+  const { runLoopCommand } = await import("../../src/cli/commands.js");
+  const { LOOP_RESUME_REMOVED_MESSAGE } = await import("../../src/model.js");
+  const previous = process.cwd();
+  const empty = mkdtempSync(join(tmpdir(), "aidlc-loop-resume-"));
+  try {
+    process.chdir(empty);
+    await assert.rejects(runLoopCommand(["resume"]), (error: Error) => error.message === LOOP_RESUME_REMOVED_MESSAGE);
+    await assert.rejects(runLoopCommand(["bogus"]), { message: "Expected loop up, down, stop, env, start, status, intake, leases, migrate-data, or worker-image" });
+  } finally {
+    process.chdir(previous);
+    rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+test("loop wrappers state the Node major version required by package.json engines", () => {
+  const engines = (JSON.parse(readFileSync(resolve("package.json"), "utf8")) as { engines: { node: string } }).engines.node;
+  const major = /(\d+)/.exec(engines)?.[1];
+  assert.ok(major, "engines.node has a major version");
+  for (const wrapper of ["loop.sh", "loop.cmd"]) {
+    const text = readFileSync(resolve("assets/aidlc/scripts", wrapper), "utf8");
+    assert.ok(text.includes(`Node.js ${major} or newer is required`), `${wrapper} states Node.js ${major}`);
+    assert.ok(!text.includes("20.17"), `${wrapper} has no stale 20.17`);
+  }
 });

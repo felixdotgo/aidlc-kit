@@ -34,7 +34,6 @@ export const value = (args: string[], name: string): string | undefined => {
 
 export const flags = (args: string[]): Set<string> => new Set(args.filter((item) => item.startsWith("--")));
 const valueFlags = new Set(["--agent", "--storage", "--deployment", "--bind", "--workspace", "--poll-ms", "--token-env", "--providers", "--loop-mode", "--loop-lead", "--loop-workers", "--port", "--host", "--reviewer-token-file"]);
-const COMMAND_KEYWORDS = ["init", "upgrade", "uninstall", "status", "doctor", "validate", "run", "list"] as const;
 
 const positional = (args: string[]): string[] => {
   const result: string[] = [];
@@ -46,7 +45,7 @@ const positional = (args: string[]): string[] => {
   return result;
 };
 
-export const rootArg = (args: string[], fallback = "."): string => positional(args).find((item) => !COMMAND_KEYWORDS.includes(item as never)) ?? fallback;
+export const rootArg = (args: string[], fallback = "."): string => positional(args)[0] ?? fallback;
 
 export const INIT_FLAGS = new Set(["--agent", "--all", "--loop-mode", "--loop-lead", "--loop-workers", "--yes", "--dry-run", "--force", "--verbose"]);
 export const UPGRADE_FLAGS = new Set(["--loop-mode", "--loop-lead", "--loop-workers", "--dry-run", "--verbose"]);

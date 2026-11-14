@@ -10,7 +10,7 @@ for %%I in ("%~dp0..\..\..") do set "ROOT=%%~fI"
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo loop.cmd: Node.js 20.17 or newer is required ^(https://nodejs.org^) 1>&2
+  echo loop.cmd: Node.js 24 or newer is required ^(https://nodejs.org^) 1>&2
   exit /b 1
 )
 

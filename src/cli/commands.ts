@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLI_ACTION, DEFAULT_HOST, DEFAULT_UI_PORT, DIAGNOSTIC_LEVEL, ENV, LOOP_ACTION, PROBLEM_LEVEL } from "../model.js";
+import { CLI_ACTION, DEFAULT_HOST, DEFAULT_UI_PORT, DIAGNOSTIC_LEVEL, ENV, LOOP_ACTION, LOOP_RESUME_REMOVED_MESSAGE, PROBLEM_LEVEL } from "../model.js";
 import { doctor, doctorData, status, statusData } from "../installer.js";
 import { applyMcpSetup, planMcpSetup, type McpSetupOptions } from "../mcp-setup.js";
 import { loadProjectConfig, resolveProfiles } from "../profiles.js";
@@ -19,7 +19,7 @@ import { confirmPlan, mcpSetupSelections } from "./prompt.js";
  * loop-entry.mjs as `<action> [task-id] <root> [switches]`. */
 const LOOP_COMMAND_ACTIONS: readonly string[] = [
   LOOP_ACTION.UP, LOOP_ACTION.DOWN, LOOP_ACTION.STOP, LOOP_ACTION.ENV, LOOP_ACTION.START, LOOP_ACTION.STATUS,
-  LOOP_ACTION.RESUME, LOOP_ACTION.INTAKE, LOOP_ACTION.WORKER_IMAGE, LOOP_ACTION.LEASES, LOOP_ACTION.MIGRATE_DATA,
+  LOOP_ACTION.INTAKE, LOOP_ACTION.WORKER_IMAGE, LOOP_ACTION.LEASES, LOOP_ACTION.MIGRATE_DATA,
 ];
 
 const loopDiagnosticArgs = (action: typeof LOOP_ACTION.LEASES | typeof LOOP_ACTION.MIGRATE_DATA, args: string[]): { root: string; argv: string[] } => {
@@ -41,6 +41,7 @@ const loopDiagnosticArgs = (action: typeof LOOP_ACTION.LEASES | typeof LOOP_ACTI
 
 export const runLoopCommand = async (args: string[]): Promise<void> => {
   const action = args[0] ?? "";
+  if (action === LOOP_ACTION.RESUME) throw new Error(LOOP_RESUME_REMOVED_MESSAGE);
   if (!LOOP_COMMAND_ACTIONS.includes(action)) throw new Error("Expected loop up, down, stop, env, start, status, intake, leases, migrate-data, or worker-image");
   if (action === LOOP_ACTION.UP) return loopUp(args.slice(1));
   if (action === LOOP_ACTION.DOWN) return loopDown(args.slice(1));

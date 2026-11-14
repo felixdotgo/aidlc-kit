@@ -43,7 +43,7 @@ import { formatLeases, runLeases } from "./lib/loop-leases.mjs";
 import { migrateAllTaskRuntime } from "./lib/task-runtime-migrate.mjs";
 import { formatLoopEnvReport, loadLoopEnv, loopRoster, publicReport } from "./lib/loop-env.mjs";
 import { callRemoteTool } from "./lib/remote-state-client.mjs";
-import { ENV, ID_PATTERN, LOOP_ACTION, LOOP_MODE, MCP_TOOL, PROBLEM_LEVEL, PROVIDER, REQUIREMENT_MAX_BYTES, RUNTIME_MIGRATION_ACTION } from "./lib/constants/index.mjs";
+import { ENV, ID_PATTERN, LOOP_ACTION, LOOP_MODE, LOOP_RESUME_REMOVED_MESSAGE, MCP_TOOL, PROBLEM_LEVEL, PROVIDER, REQUIREMENT_MAX_BYTES, RUNTIME_MIGRATION_ACTION } from "./lib/constants/index.mjs";
 
 const rawArgv = process.argv.slice(2);
 /** `intake` option flags (the dashboard adds `--derive-model` and `--title`); the
@@ -156,7 +156,7 @@ try {
     const { lead: agent, workers, problems: rosterProblems } = loopRoster(config);
     if (rosterProblems.length) throw new Error(`Loop requires a configured lead and worker providers: ${rosterProblems.join("; ")}`);
     if (!isLoopProvider(agent) || !Object.keys(workers).length) throw new Error("Loop requires a configured lead and worker providers");
-    if (action === LOOP_ACTION.RESUME) throw new Error("loop resume is removed; the daemon auto-resumes actionable tasks — run 'loop start', and re-activate a paused task from the dashboard (resume) or with the task status command");
+    if (action === LOOP_ACTION.RESUME) throw new Error(LOOP_RESUME_REMOVED_MESSAGE);
     if (mode === LOOP_MODE.LOCAL) requireLocalAuthority();
     if (mode === LOOP_MODE.LOCAL && action === LOOP_ACTION.START) {
       // Zero-config start: shell > AIDLC env file > values derived from the providers' own config.

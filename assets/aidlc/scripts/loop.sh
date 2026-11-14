@@ -32,7 +32,7 @@ Configure:
 EOF
 }
 
-command -v node >/dev/null 2>&1 || { echo "loop.sh: Node.js 20.17 or newer is required (https://nodejs.org)" >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "loop.sh: Node.js 24 or newer is required (https://nodejs.org)" >&2; exit 1; }
 
 # The installed workflow version, so hints name the matching package.
 VERSION=$(node -p 'require(process.argv[1]).packageVersion' "$ROOT/.agents/aidlc/manifest.json" 2>/dev/null || echo latest)
