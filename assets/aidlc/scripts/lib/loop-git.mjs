@@ -13,6 +13,8 @@ import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { createWorkerSnapshot, inspectWorkerSnapshot } from "./loop-worker-snapshot.mjs";
 import { COMMAND_TIMEOUT_MS, ID_PATTERN, PROVIDER } from "./constants/index.mjs";
 
+/** Provider assumed for the lead handoff when the caller names none. */
+const DEFAULT_HANDOFF_PROVIDER = PROVIDER.CODEX;
 const SHA = /^[0-9a-f]{40,64}$/;
 const GIT_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,240}$/;
@@ -106,7 +108,7 @@ function normaliseReport(job) {
 }
 
 /** The coordinator calls this from its protected integration checkout. */
-export function createLeadGitHandoff({ root: inputRoot, integrationBranch, remote = "origin", agent = PROVIDER.CODEX }) {
+export function createLeadGitHandoff({ root: inputRoot, integrationBranch, remote = "origin", agent = DEFAULT_HANDOFF_PROVIDER }) {
   // --- Validate inputs and resolve the integration checkout ------------------
   const root = resolve(inputRoot);
   validBranch(integrationBranch); validId(remote, "remote");

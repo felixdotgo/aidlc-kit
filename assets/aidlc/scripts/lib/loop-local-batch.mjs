@@ -2,17 +2,12 @@
 import { isAbsolute, sep } from "node:path";
 import { pathOverlaps } from "./store.mjs";
 import { isLoopProvider } from "./loop-drivers.mjs";
-import { CLAIM_LEASE_MS, ENV, ID_PATTERN, LOOP_LIMIT_BOUNDS, PROVIDER } from "./constants/index.mjs";
+import { envWithModel } from "./loop-providers.mjs";
+import { CLAIM_LEASE_MS, ID_PATTERN, LOOP_LIMIT_BOUNDS } from "./constants/index.mjs";
 
 const MAX_OWNED_PATHS = 64;
 /** Path segments a worker may never own. */
 const FORBIDDEN_SEGMENTS = new Set([".", "..", ".git", ".agents"]);
-/** Environment variable that carries a job's model, per provider (every other provider uses the Anthropic variable). */
-const MODEL_ENV_BY_PROVIDER = Object.freeze({
-  [PROVIDER.OPENCODE]: ENV.AIDLC_OPENCODE_MODEL,
-  [PROVIDER.CODEX]: ENV.AIDLC_CODEX_MODEL,
-});
-
 /** True for a valid task, item, or worker identifier. */
 export function identifier(value) {
   return typeof value === "string" && ID_PATTERN.test(value);
@@ -111,5 +106,5 @@ export function resolveWorkerDocker({ docker, jobs, host = { platform: process.p
 /** A job's model reaches the agent via its provider-specific variable; the container itself only ever receives credential keys. */
 export function jobModelEnv(job, baseEnv) {
   if (typeof job.model !== "string" || !job.model.trim()) return baseEnv;
-  return { ...baseEnv, [MODEL_ENV_BY_PROVIDER[job.agent] ?? ENV.ANTHROPIC_MODEL]: job.model.trim() };
+  return envWithModel(job.agent, baseEnv, job.model.trim());
 }

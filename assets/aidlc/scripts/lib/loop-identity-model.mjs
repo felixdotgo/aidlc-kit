@@ -5,10 +5,13 @@
  * caller falls back to the slugify derivation (`deriveTaskIdentity`). Never throws.
  */
 import { normalizeTitle } from "./store.mjs";
-import { ENV, PROVIDER } from "./constants/index.mjs";
+import { envWithModel } from "./loop-providers.mjs";
+import { PROVIDER } from "./constants/index.mjs";
 
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
 const FENCE = /^```(?:json)?\s*/i;
+/** The provider whose host CLI derives the identity. */
+const IDENTITY_PROVIDER = PROVIDER.OPENCODE;
 const TITLE_MAX_LENGTH = 100;
 const DEFAULT_TIMEOUT_MS = 60000;
 
@@ -40,7 +43,7 @@ const defaultRun = async ({ model, prompt, timeoutMs, env }) => {
   const { runAgentTurn } = await import("./loop-drivers.mjs");
   const { spawn } = await import("node:child_process");
   const { resolve } = await import("node:path");
-  const { resultText } = await runAgentTurn({ agent: PROVIDER.OPENCODE, root: resolve((env ?? process.env).PWD ?? "."), prompt, timeoutMs, env: { ...(env ?? process.env), [ENV.AIDLC_OPENCODE_MODEL]: model }, spawnProcess: spawn });
+  const { resultText } = await runAgentTurn({ agent: IDENTITY_PROVIDER, root: resolve((env ?? process.env).PWD ?? "."), prompt, timeoutMs, env: envWithModel(IDENTITY_PROVIDER, env ?? process.env, model), spawnProcess: spawn });
   return resultText;
 };
 

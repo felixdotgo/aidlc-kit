@@ -7,6 +7,9 @@ import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { validateFleetLimits } from "./loop-fleet.mjs";
 import { ENV, FLEET_PROCESS_ROLE, LOOP_POLL_MS, PROVIDER } from "./constants/index.mjs";
 
+/** Lead provider used when AIDLC_FLEET_AGENT is not set. */
+const DEFAULT_LEAD_PROVIDER = PROVIDER.CODEX;
+
 /** Accepted values of the code-only retry switch. */
 const CODE_ONLY_RETRY = Object.freeze({ OFF: "0", ON: "1" });
 /** The only optional flag of the fleet CLI. */
@@ -121,7 +124,7 @@ function leadSettings(env) {
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean));
-  const agent = provider(env[ENV.AIDLC_FLEET_AGENT] ?? PROVIDER.CODEX, ENV.AIDLC_FLEET_AGENT);
+  const agent = provider(env[ENV.AIDLC_FLEET_AGENT] ?? DEFAULT_LEAD_PROVIDER, ENV.AIDLC_FLEET_AGENT);
   const workerProviders = Object.freeze(workerMapping(env, workerIds, agent));
   const integrationBranch = requireConfigValue(env[ENV.AIDLC_FLEET_INTEGRATION_BRANCH], ENV.AIDLC_FLEET_INTEGRATION_BRANCH);
   return { workerIds, agent, workerProviders, integrationBranch, leadId: env[ENV.AIDLC_FLEET_LEAD_ID] ?? DEFAULT_LEAD_ID };

@@ -18,8 +18,9 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "nod
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isLoopProvider } from "./loop-drivers.mjs";
+import { envWithModel, providerOf, requiresModel } from "./loop-providers.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
-import { ENV, ENV_SOURCE, LOOP_MODE, LOOP_ROLE, OPENCODE_MODEL_PATTERN, PROBLEM_LEVEL, PROVIDER } from "./constants/index.mjs";
+import { ENV, ENV_SOURCE, LOOP_MODE, LOOP_ROLE, PROBLEM_LEVEL } from "./constants/index.mjs";
 
 export const DEFAULT_ENV_FILE = ".agents/loop.env";
 const KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -27,9 +28,6 @@ const MAX_FILE_BYTES = 1024 * 1024;
 /** The only values a report may show; every other variable (any env-file key) is "set"/"missing". */
 const DISPLAY_KEYS = new Set([ENV.AIDLC_OPENCODE_MODEL, ENV.AIDLC_LOOP_EVENT_LOG, ENV.AIDLC_WORKER_DOCKER_IMAGE, ENV.AIDLC_LOCAL_WORKTREES_ROOT, ENV.AIDLC_ENV_FILE]);
 /** Where an environment value came from, as shown in the report. */
-
-/** Codex/Claude model names: a non-empty name without spaces or control characters. */
-const MODEL_NAME = /^[^\s\x00-\x1f\x7f]{1,128}$/;
 
 export const isSecretKey = (key) => !DISPLAY_KEYS.has(key);
 
@@ -162,61 +160,7 @@ export function agentModel({ agentId, provider, models, env = process.env }) {
   const entry = agentId === LOOP_ROLE.LEAD ? models?.lead : models?.workers?.[agentId];
   const fromConfig = entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.model === "string" && entry.model.trim() ? entry.model.trim() : undefined;
   if (fromConfig) return fromConfig;
-  if (provider !== PROVIDER.OPENCODE) return undefined;
-  const shared = env[ENV.AIDLC_OPENCODE_MODEL];
-  return typeof shared === "string" && OPENCODE_MODEL_PATTERN.test(shared.trim()) ? shared.trim() : undefined;
-}
-
-const xdg = (env, name, home, fallback) => (env[name] && isAbsolute(env[name]) ? env[name] : join(home, fallback));
-
-/** OpenCode `model`, following its documented precedence (later wins): global < OPENCODE_CONFIG < project. */
-function opencodeModel(context) {
-  const { root, env, home } = context;
-  const configDir = join(xdg(env, ENV.XDG_CONFIG_HOME, home, ".config"), "opencode");
-  const candidates = [
-    join(configDir, "opencode.json"), join(configDir, "opencode.jsonc"),
-    ...(env[ENV.OPENCODE_CONFIG] ? [resolve(root, env[ENV.OPENCODE_CONFIG])] : []),
-    join(root, "opencode.json"), join(root, "opencode.jsonc"),
-  ];
-  let found;
-  for (const path of candidates) {
-    const config = readJson(path, context, { jsonc: true });
-    if (typeof config?.model === "string" && config.model.trim()) found = { value: config.model.trim(), source: `${ENV_SOURCE.DERIVED}:${path}` };
-  }
-  return found;
-}
-
-/** Worker credentials a provider's own login/config can supply, as `{ key, value, source }`. */
-function providerCredentials(provider, env, context) {
-  const { root, home } = context;
-  if (provider === PROVIDER.OPENCODE) {
-    const path = join(xdg(env, ENV.XDG_DATA_HOME, home, join(".local", "share")), "opencode", "auth.json");
-    const auth = readJson(path, context);
-    if (!auth || typeof auth !== "object") return [];
-    const prefix = String(env[ENV.AIDLC_OPENCODE_MODEL] ?? "").split("/")[0];
-    const keys = workerCredentialKeys(PROVIDER.OPENCODE, env);
-    // The OpenCode Zen/Go key only stands in for OPENCODE_API_KEY, never for a provider's own key.
-    const ids = keys.includes(ENV.OPENCODE_API_KEY) ? [prefix, "opencode", "opencode-go"] : [prefix];
-    const entry = ids.map((id) => auth[id]).find((value) => value?.type === "api" && typeof value.key === "string" && value.key);
-    return entry ? keys.map((key) => ({ key, value: entry.key, source: `${ENV_SOURCE.DERIVED}:${path}` })) : [];
-  }
-  if (provider === PROVIDER.CODEX) {
-    const path = join(env[ENV.CODEX_HOME] && isAbsolute(env[ENV.CODEX_HOME]) ? env[ENV.CODEX_HOME] : join(home, ".codex"), "auth.json");
-    const auth = readJson(path, context);
-    if (typeof auth?.OPENAI_API_KEY === "string" && auth.OPENAI_API_KEY) return [{ key: ENV.OPENAI_API_KEY, value: auth.OPENAI_API_KEY, source: `${ENV_SOURCE.DERIVED}:${path}` }];
-    if (auth?.tokens) context.notes.push({ provider, message: "Codex is signed in with ChatGPT; Docker workers need an API key (codex login --with-api-key, or OPENAI_API_KEY in the env file)" });
-    return [];
-  }
-  if (provider === PROVIDER.CLAUDE) {
-    const userDir = env[ENV.CLAUDE_CONFIG_DIR] && isAbsolute(env[ENV.CLAUDE_CONFIG_DIR]) ? env[ENV.CLAUDE_CONFIG_DIR] : join(home, ".claude");
-    let found = [];
-    for (const path of [join(userDir, "settings.json"), join(root, ".claude", "settings.json"), join(root, ".claude", "settings.local.json")]) {
-      const value = readJson(path, context)?.env?.ANTHROPIC_API_KEY;
-      if (typeof value === "string" && value) found = [{ key: ENV.ANTHROPIC_API_KEY, value, source: `${ENV_SOURCE.DERIVED}:${path}` }];
-    }
-    return found;
-  }
-  return [];
+  return providerOf(provider).defaultModel(env);
 }
 
 /** True when `command` resolves on PATH (PATHEXT-aware on Windows). */
@@ -242,6 +186,7 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
   root = resolve(root ?? ".");
   const problems = [], notes = [];
   const context = { root, env, home, problems, notes };
+  context.readJson = (path, options) => readJson(path, context, options);
   const roster = loopRoster(config);
   const providers = loopProviders(config);
   const mode = config?.loop?.mode ?? LOOP_MODE.OFF;
@@ -275,12 +220,15 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
 
   const keys = new Set([ENV.AIDLC_LOOP_EVENT_LOG]);
   const models = roster.models;
-  if (providers.all.includes(PROVIDER.OPENCODE)) {
-    keys.add(ENV.AIDLC_OPENCODE_MODEL);
-    if (!merged[ENV.AIDLC_OPENCODE_MODEL]) { const found = opencodeModel(context); if (found) set(ENV.AIDLC_OPENCODE_MODEL, found.value, found.source); }
-    const model = merged[ENV.AIDLC_OPENCODE_MODEL];
-    if (model === "" && sources[ENV.AIDLC_OPENCODE_MODEL] === ENV_SOURCE.SHELL) problems.push({ level: PROBLEM_LEVEL.ERROR, key: ENV.AIDLC_OPENCODE_MODEL, message: "AIDLC_OPENCODE_MODEL is exported empty in the shell, which overrides the env file and opencode.json: unset it or set provider/model" });
-    else if (model && !OPENCODE_MODEL_PATTERN.test(model)) problems.push({ level: PROBLEM_LEVEL.ERROR, key: ENV.AIDLC_OPENCODE_MODEL, message: `AIDLC_OPENCODE_MODEL must look like provider/model[#variant] (from ${sources[ENV.AIDLC_OPENCODE_MODEL]})` });
+  for (const provider of providers.all) {
+    const shared = providerOf(provider).sharedModel;
+    if (!shared) continue;
+    const modelEnv = providerOf(provider).modelEnv;
+    keys.add(modelEnv);
+    if (!merged[modelEnv]) { const found = shared.discover(context); if (found) set(modelEnv, found.value, found.source); }
+    const model = merged[modelEnv];
+    if (model === "" && sources[modelEnv] === ENV_SOURCE.SHELL) problems.push({ level: PROBLEM_LEVEL.ERROR, key: modelEnv, message: shared.emptyMessage });
+    else if (model && !providerOf(provider).modelPattern.test(model)) problems.push({ level: PROBLEM_LEVEL.ERROR, key: modelEnv, message: shared.invalidMessage(sources[modelEnv]) });
   }
 
   // Per-agent model resolution: an agent's own `model` (specific) beats the shared
@@ -297,19 +245,21 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
         return undefined;
       }
       const model = entry.model.trim();
-      if (provider === PROVIDER.OPENCODE ? !OPENCODE_MODEL_PATTERN.test(model) : !MODEL_NAME.test(model)) {
-        problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: provider === PROVIDER.OPENCODE ? `${label}.model must look like provider/model[#variant]` : `${label}.model must be a non-empty model name (at most 128 characters, no spaces)` });
+      if (!providerOf(provider).modelPattern.test(model)) {
+        problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: `${label}.model ${providerOf(provider).modelRule}` });
         return undefined;
       }
       return { model, source: ENV_SOURCE.CONFIG };
     }
-    if (provider !== PROVIDER.OPENCODE) return undefined; // provider default
-    const model = merged[ENV.AIDLC_OPENCODE_MODEL];
+    if (!requiresModel(provider)) return undefined; // provider default
+    const modelEnv = providerOf(provider).modelEnv;
+    const model = merged[modelEnv];
     if (!model) {
-      problems.push({ level: PROBLEM_LEVEL.ERROR, key: ENV.AIDLC_OPENCODE_MODEL, message: `opencode ${agentId === LOOP_ROLE.LEAD ? "lead" : `worker ${agentId}`} needs a model: add ${label}.model to .agents/config.json, AIDLC_OPENCODE_MODEL=<provider/model> to ${relative(root, envFile.path)}, or set "model" in opencode.json (list models with: opencode models)` });
+      const subject = agentId === LOOP_ROLE.LEAD ? "lead" : `worker ${agentId}`;
+      problems.push({ level: PROBLEM_LEVEL.ERROR, key: modelEnv, message: providerOf(provider).sharedModel.missingMessage(subject, label, relative(root, envFile.path)) });
       return undefined;
     }
-    return { model, source: sources[ENV.AIDLC_OPENCODE_MODEL] ?? ENV_SOURCE.SHELL };
+    return { model, source: sources[modelEnv] ?? ENV_SOURCE.SHELL };
   };
   if (providers.lead) {
     const resolved = resolveAgent(LOOP_ROLE.LEAD, providers.lead);
@@ -325,10 +275,10 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
   for (const provider of providers.workers) {
     // Different opencode workers may resolve different models (and credential key
     // prefixes): union the credential keys their models require.
-    const needed = [...new Set(workerAgents.filter(([, agentProvider]) => agentProvider === provider).flatMap(([workerId]) => workerCredentialKeys(provider, modelMap[workerId] ? { ...merged, [ENV.AIDLC_OPENCODE_MODEL]: modelMap[workerId] } : merged)))];
+    const needed = [...new Set(workerAgents.filter(([, agentProvider]) => agentProvider === provider).flatMap(([workerId]) => workerCredentialKeys(provider, modelMap[workerId] ? envWithModel(provider, merged, modelMap[workerId]) : merged)))];
     needed.forEach((key) => workerKeys.add(key));
     if (needed.every((key) => merged[key])) { needed.forEach((key) => keys.add(key)); continue; }
-    for (const credential of providerCredentials(provider, merged, context)) set(credential.key, credential.value, credential.source);
+    for (const credential of providerOf(provider).deriveCredentials(merged, context)) set(credential.key, credential.value, credential.source);
     for (const key of needed) {
       keys.add(key);
       if (!merged[key]) {

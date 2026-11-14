@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
+import { MODEL_NAME_PATTERN, providerOf } from "./loop-providers.mjs";
 import { COMMAND_STATUS, DRIVER_EVENT, DRIVER_TOOL, ENV, LOOP_EVENT, OPENCODE_MODEL_PATTERN, PROVIDER, PROVIDERS, STEP_FINISH_REASON } from "./constants/index.mjs";
 
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -94,8 +95,8 @@ export async function preflightAgentAdapter(name, { env = process.env, root } = 
 registerAgentAdapter(PROVIDER.CODEX, {
   command: "codex",
   arguments: ({ root, sessionId, env }) => {
-    const model = (env ?? process.env)[ENV.AIDLC_CODEX_MODEL];
-    if (model !== undefined && (typeof model !== "string" || !/^[^\s\x00-\x1f\x7f]{1,128}$/.test(model))) throw new Error("codex model must be a non-empty model name (at most 128 characters, no spaces)");
+    const model = (env ?? process.env)[providerOf(PROVIDER.CODEX).modelEnv];
+    if (model !== undefined && (typeof model !== "string" || !MODEL_NAME_PATTERN.test(model))) throw new Error("codex model must be a non-empty model name (at most 128 characters, no spaces)");
     return ["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", ...(typeof model === "string" && model ? ["--model", model] : []), "-C", root, ...(sessionId ? ["resume", sessionId] : []), "-"];
   },
   input: (prompt) => prompt,
@@ -118,9 +119,10 @@ registerAgentAdapter(PROVIDER.CODEX, {
 });
 registerAgentAdapter(PROVIDER.CLAUDE, {
   command: "claude",
+  requiresResult: true,
   arguments: ({ sessionId, env }) => {
-    const model = (env ?? process.env).ANTHROPIC_MODEL;
-    if (model !== undefined && (typeof model !== "string" || !/^[^\s\x00-\x1f\x7f]{1,128}$/.test(model))) throw new Error("claude model must be a non-empty model name (at most 128 characters, no spaces)");
+    const model = (env ?? process.env)[providerOf(PROVIDER.CLAUDE).modelEnv];
+    if (model !== undefined && (typeof model !== "string" || !MODEL_NAME_PATTERN.test(model))) throw new Error("claude model must be a non-empty model name (at most 128 characters, no spaces)");
     return ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--permission-mode", "acceptEdits", ...(typeof model === "string" && model ? ["--model", model] : []), ...(sessionId ? ["--resume", sessionId] : [])];
   },
   input: (prompt) => `${JSON.stringify({ type: "user", message: { role: "user", content: prompt } })}\n`,
@@ -152,7 +154,7 @@ registerAgentAdapter(PROVIDER.OPENCODE, {
   command: "opencode",
   completesOnExit: true,
   arguments: ({ sessionId, prompt, env }) => {
-    const model = (env ?? process.env)[ENV.AIDLC_OPENCODE_MODEL];
+    const model = (env ?? process.env)[providerOf(PROVIDER.OPENCODE).modelEnv];
     if (typeof model !== "string" || !OPENCODE_MODEL_PATTERN.test(model)) throw new Error("opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or \"model\" on loop.lead / loop.workers.<id> in .agents/config.json)");
     return ["run", "--format", "json", "--standalone", "--auto", ...(sessionId ? ["--session", sessionId] : []), "--model", model, prompt];
   },
@@ -306,7 +308,7 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
   if (failed) throw new Error(failed);
   if (exit.code !== 0) throw new Error(`${agent} exited ${exit.code ?? exit.signal}: ${diagnostic(stderrText)}`);
   if (!exactId) throw new Error(`${agent} turn ended without an explicit captured session ID`);
-  if (agent === PROVIDER.CLAUDE && !resultSeen) throw new Error("claude turn ended without a result event");
+  if (adapter.requiresResult === true && !resultSeen) throw new Error(`${agent} turn ended without a result event`);
   if (!completed && adapter.completesOnExit === true) completed = true;
   if (!completed) throw new Error(`${agent} turn ended without a completion event`);
   if (stderrText.trim()) addDiagnostic(`stderr: ${stderrText}`);

@@ -13,7 +13,8 @@ import { ASSIGNMENT_STATE_LABELS, effectiveAssignmentState, reconcileLocalAssign
 import { ensureWorkerImage, defaultWorkerImageTag } from "./loop-worker-image.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
 import { agentModel } from "./loop-env.mjs";
-import { COMMAND_TIMEOUT_MS, CLAIM_STATUS, ENV, ID_PATTERN, ITEM_STATUS, LOOP_EVENT, LOOP_MODE, LOOP_ROLE, LOOP_RUN_MODE, LOOP_RUN_STATE, NEXT_ACTION, PHASE, PROVIDER, TASK_STATUS } from "./constants/index.mjs";
+import { envWithModel, providerOf } from "./loop-providers.mjs";
+import { COMMAND_TIMEOUT_MS, CLAIM_STATUS, ENV, ID_PATTERN, ITEM_STATUS, LOOP_EVENT, LOOP_MODE, LOOP_ROLE, LOOP_RUN_MODE, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
 const COMMAND_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 
@@ -117,10 +118,10 @@ export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, 
   const images = Object.fromEntries([...new Set(Object.values(workers))].map((provider) => [provider, docker?.images?.[provider] ?? docker?.image ?? workerImages?.[provider] ?? process.env[ENV.AIDLC_WORKER_DOCKER_IMAGE] ?? defaultWorkerImageTag(provider)]));
   // Credential keys per worker: an opencode worker's key follows its own resolved
   // model prefix, so different workers of the same provider may need different keys.
-  const credentials = docker?.credentials ?? Object.fromEntries(Object.entries(workers).map(([id, provider]) => [id, workerCredentialKeys(provider, { ...process.env, [ENV.AIDLC_OPENCODE_MODEL]: agentModel({ agentId: id, provider, models }) ?? process.env[ENV.AIDLC_OPENCODE_MODEL] ?? "" })]));
+  const credentials = docker?.credentials ?? Object.fromEntries(Object.entries(workers).map(([id, provider]) => [id, workerCredentialKeys(provider, envWithModel(provider, process.env, agentModel({ agentId: id, provider, models }) ?? process.env[providerOf(provider).modelEnv] ?? ""))]));
   // The lead's own model reaches the driver via this env; process.env is never mutated.
   const leadModel = agentModel({ agentId: LOOP_ROLE.LEAD, provider: agent, models });
-  const leadEnv = leadModel ? { ...process.env, [agent === PROVIDER.OPENCODE ? ENV.AIDLC_OPENCODE_MODEL : agent === PROVIDER.CODEX ? ENV.AIDLC_CODEX_MODEL : ENV.ANTHROPIC_MODEL]: leadModel } : process.env;
+  const leadEnv = leadModel ? envWithModel(agent, process.env, leadModel) : process.env;
   const worktrees = resolve(worktreesRoot ?? process.env[ENV.AIDLC_LOCAL_WORKTREES_ROOT] ?? join(tmpdir(), "aidlc-local-worktrees"));
   const execute = async (mode) => {
     requireLocalAuthority();
