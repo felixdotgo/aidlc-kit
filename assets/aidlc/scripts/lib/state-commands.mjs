@@ -9,16 +9,13 @@ import {
   loadMemoryRegistry,
   loadTask,
   migrateState,
-  nextAction,
   option,
   promoteAgenticMemory,
   rebuildLessonIndex,
   recordLesson,
   recordNoLessons,
-  renderViews,
   reopenTask,
   retireAgenticMemory,
-  saveState,
   searchLessons,
   supersedeTask,
   transitionTask
@@ -38,11 +35,11 @@ import {
   splitCsv
 } from "./store.mjs";
 import { headCommit } from "./repo-head.mjs";
+import { createLifecycleStore } from "./lifecycle-store.mjs";
 import {
   CLI_ACTION,
   CLI_GROUP,
   DEFAULT_LESSON_PROMOTION,
-  DIAGNOSTIC_CODE,
   EVIDENCE_KIND,
   EVIDENCE_RESULT,
   PHASE,
@@ -55,16 +52,12 @@ export const USAGE =
   "Usage: state.mjs state migrate | task create|show|list|find|next|ready|status|item|transition|archive|handoff|close|supersede|reopen | " +
   "feature create|show|ready|link | decision set | evidence add | lesson record|none|search|rebuild | memory list|promote|retire | gate approve";
 
-/** Evidence source recorded by the local CLI when `evidence add` gets no --source. */
-const LOCAL_EVIDENCE_SOURCE = "local Node.js script";
 const FEATURE_SCHEMA_VERSION = 1;
 const DEFAULT_LIST_LIMIT = 20;
 const DEFAULT_SEARCH_LIMIT = 5;
 const DEFAULT_CURSOR = 0;
 const DEFAULT_MEMORY_SCOPE = "*";
 const DEFAULT_MEMORY_PRIORITY = 50;
-const STALE_LESSON_INDEX_HINT = "restore the damaged archive record from git history, then run state.mjs lesson rebuild";
-const RENDER_FAILED_HINT = "fix the reported path, then run render.mjs <task-id>";
 
 /** Command table key for a group and action. */
 export const commandKey = (group, action) => `${group ?? ""} ${action ?? ""}`;
@@ -74,11 +67,11 @@ const csvList = (value) => value.split(",").map((item) => item.trim()).filter(Bo
 
 /**
  * Builds the context handed to command handlers: parsed arguments plus the output and persistence helpers.
- * `warnings` collects non-fatal derived-step failures that `emit` prints.
+ * The store's `warnings` (non-fatal derived-step failures) are printed by `emit`.
  */
-export const createCommandContext = ({ root, state, parsed }) => {
+export const createCommandContext = ({ root, state, parsed, store = createLifecycleStore({ root, state }) }) => {
   const args = parsed.positionals;
-  const warnings = [];
+  const { warnings } = store;
   const now = () => new Date().toISOString();
   const numberOption = (name, fallback) => {
     const rawValue = option(parsed, name);
@@ -98,26 +91,13 @@ export const createCommandContext = ({ root, state, parsed }) => {
     const sha = option(parsed, "--final-commit") ?? headCommit(root);
     if (sha !== undefined) recordTaskCommit(task, TASK_COMMIT_FIELD.FINALCOMMIT, sha);
   };
-  const derivedStep = (code, hint, step) => {
-    try {
-      step();
-    } catch (error) {
-      warnings.push({ code, message: error instanceof Error ? error.message : String(error), hint });
-    }
-  };
-  const persist = (tasks, rebuildLessons = false) => {
-    const archived = saveState(root, state);
-    if (rebuildLessons || archived.length) {
-      derivedStep(DIAGNOSTIC_CODE.LESSON_INDEX_STALE, STALE_LESSON_INDEX_HINT, () => rebuildLessonIndex(root, state));
-    }
-    derivedStep(DIAGNOSTIC_CODE.RENDER_FAILED, RENDER_FAILED_HINT, () => renderViews(root, state, tasks.filter(Boolean)));
-  };
-  const emit = (result, task) => {
+  const persist = (tasks, rebuildLessons = false) => store.saveTasks(tasks, { rebuildLessons });
+  const emit = (result, task, followUp) => {
     const output = {
       ok: true,
       ...(result === undefined ? {} : { result }),
       ...(warnings.length ? { warnings } : {}),
-      ...(task ? { nextAction: nextAction(task, root) } : {})
+      ...(task ? { nextAction: followUp ?? store.nextAction(task) } : {})
     };
     console.log(JSON.stringify(output, null, 2));
   };
@@ -129,9 +109,11 @@ export const createCommandContext = ({ root, state, parsed }) => {
   return {
     root,
     state,
+    store,
     parsed,
     args,
     id: args[2],
+    option: (name) => option(parsed, name),
     now,
     numberOption,
     summaryOptions,
@@ -141,12 +123,6 @@ export const createCommandContext = ({ root, state, parsed }) => {
     respond,
     requireFeaturePrerequisites
   };
-};
-
-const loadRequiredTask = ({ root, state, id }) => {
-  const task = loadTask(root, id, state);
-  if (!task) throw new Error(`Unknown task: ${id}`);
-  return task;
 };
 
 const loadRequiredFeature = ({ root, state, id }) => {
@@ -168,16 +144,6 @@ const findTasks = ({ state, parsed, emit, summaryOptions }) => {
   const query = option(parsed, "--query");
   if (!query) throw new Error("task find requires --query");
   emit(listTaskSummaries(state, summaryOptions(query)));
-};
-
-const nextTask = (context) => {
-  const task = loadRequiredTask(context);
-  context.emit({ id: task.id, phase: task.phase, gate: task.gate, status: task.status }, task);
-};
-
-const readyTask = (context) => {
-  const task = loadRequiredTask(context);
-  context.emit({ id: context.id, ...readyTaskItems(task) }, task);
 };
 
 const createFeature = ({ root, state, parsed, id, emit }) => {
@@ -291,48 +257,87 @@ const reopenCommand = ({ state, parsed, id, persist, respond }) => {
   respond(task);
 };
 
-const statusCommand = ({ root, state, parsed, id, now, persist, respond }) => {
+/**
+ * Shared handlers: written once against `context.store` (the LifecycleStore port), so the local and the fleet CLI run the same code.
+ * Argument validation stays with each CLI; each backend keeps its own rules inside its store.
+ */
+const respondSaved = (context, saved, extras) => {
+  const output = saved.output(extras);
+  return context.emit(output.result, output.task, output.nextAction);
+};
+
+const requireTask = async ({ store, id }) => {
+  const task = await store.loadTask(id);
+  if (!task) throw new Error(`Unknown task: ${id}`);
+  return task;
+};
+
+const nextTask = async (context) => {
+  const task = await requireTask(context);
+  return context.emit({ id: task.id, phase: task.phase, gate: task.gate, status: task.status }, task);
+};
+
+const readyTask = async (context) => {
+  const task = await requireTask(context);
+  return context.emit({ id: context.id, ...readyTaskItems(task) }, task);
+};
+
+const statusCommand = async (context) => {
+  const { root, store, option: value, id, now } = context;
+  const { state } = await store.beginUpdate(id, { allowFrozen: true });
   const task = setTaskStatus(state, id, {
-    status: option(parsed, "--status"),
-    mode: option(parsed, "--mode"),
-    reason: option(parsed, "--reason"),
-    source: option(parsed, "--source"),
+    status: value("--status"),
+    mode: value("--mode"),
+    reason: value("--reason"),
+    source: value("--source"),
     root
   }, now());
-  persist([task]);
-  respond(task);
+  return respondSaved(context, await store.saveTasks([task], { touch: true }));
 };
 
-const itemCommand = ({ state, parsed, args, id, now, persist, respond }) => {
+const itemCommand = async (context) => {
+  const { store, option: value, args, id, now } = context;
   const input = {
-    status: option(parsed, "--status"),
-    label: option(parsed, "--label"),
-    dependsOn: splitCsv(option(parsed, "--depends-on")),
-    ownedPaths: splitCsv(option(parsed, "--owns"))
+    status: value("--status"),
+    label: value("--label"),
+    dependsOn: splitCsv(value("--depends-on")),
+    ownedPaths: splitCsv(value("--owns"))
   };
-  const task = setItem(state.tasks[id], args[3], input, now());
-  persist([task]);
-  respond(task);
+  const { task: current } = await store.beginUpdate(id);
+  const task = setItem(current, args[3], input, now());
+  return respondSaved(context, await store.saveTasks([task], { touch: true }));
 };
 
-const decisionCommand = ({ state, parsed, args, id, now, persist, respond }) => {
-  const input = { status: option(parsed, "--status"), label: option(parsed, "--label"), resolution: option(parsed, "--resolution") };
-  const task = setDecision(state.tasks[id], args[3], input, now());
-  persist([task]);
-  respond(task);
+const decisionCommand = async (context) => {
+  const { store, option: value, args, id, now } = context;
+  const input = { status: value("--status"), label: value("--label"), resolution: value("--resolution") };
+  const { task: current } = await store.beginUpdate(id);
+  const task = setDecision(current, args[3], input, now());
+  return respondSaved(context, await store.saveTasks([task], { touch: true }));
 };
 
-const evidenceCommand = ({ state, parsed, id, now, persist, respond }) => {
-  const task = addEvidence(state.tasks[id], {
-    kind: option(parsed, "--kind"),
-    result: option(parsed, "--result"),
-    gate: option(parsed, "--gate"),
-    area: option(parsed, "--area"),
-    source: option(parsed, "--source") ?? LOCAL_EVIDENCE_SOURCE,
-    detail: option(parsed, "--detail")
+const evidenceCommand = async (context) => {
+  const { store, option: value, id, now } = context;
+  const { task: current } = await store.beginUpdate(id, { allowFrozen: true });
+  const task = addEvidence(current, {
+    kind: value("--kind"),
+    result: value("--result"),
+    gate: value("--gate"),
+    area: value("--area"),
+    source: value("--source") ?? store.policy.evidenceSource,
+    detail: value("--detail")
   }, now());
-  persist([task]);
-  respond(task);
+  return respondSaved(context, await store.saveTasks([task], { touch: true }));
+};
+
+/** Handlers that run unchanged for both backends, keyed like the command table. */
+export const sharedHandlers = {
+  [commandKey(CLI_GROUP.TASK, CLI_ACTION.NEXT)]: nextTask,
+  [commandKey(CLI_GROUP.TASK, CLI_ACTION.READY)]: readyTask,
+  [commandKey(CLI_GROUP.TASK, CLI_ACTION.STATUS)]: statusCommand,
+  [commandKey(CLI_GROUP.TASK, CLI_ACTION.ITEM)]: itemCommand,
+  [commandKey(CLI_GROUP.DECISION, CLI_ACTION.SET)]: decisionCommand,
+  [commandKey(CLI_GROUP.EVIDENCE, CLI_ACTION.ADD)]: evidenceCommand
 };
 
 const recordLessonCommand = ({ state, parsed, args, id, persist, respond }) => {
@@ -436,8 +441,8 @@ export const commands = {
     lock: true,
     run: findTasks
   },
-  [commandKey(CLI_GROUP.TASK, CLI_ACTION.NEXT)]: { schema: { minPositionals: 3 }, lock: true, run: nextTask },
-  [commandKey(CLI_GROUP.TASK, CLI_ACTION.READY)]: { schema: { minPositionals: 3 }, lock: true, run: readyTask },
+  [commandKey(CLI_GROUP.TASK, CLI_ACTION.NEXT)]: { schema: { minPositionals: 3 }, lock: true, run: sharedHandlers[commandKey(CLI_GROUP.TASK, CLI_ACTION.NEXT)] },
+  [commandKey(CLI_GROUP.TASK, CLI_ACTION.READY)]: { schema: { minPositionals: 3 }, lock: true, run: sharedHandlers[commandKey(CLI_GROUP.TASK, CLI_ACTION.READY)] },
   [commandKey(CLI_GROUP.TASK, CLI_ACTION.CREATE)]: {
     schema: {
       minPositionals: 3,
@@ -493,12 +498,12 @@ export const commands = {
   [commandKey(CLI_GROUP.TASK, CLI_ACTION.STATUS)]: {
     schema: { minPositionals: 3, valueOptions: ["--status", "--mode", "--reason", "--source"], requiredOptions: ["--status"] },
     lock: true,
-    run: statusCommand
+    run: sharedHandlers[commandKey(CLI_GROUP.TASK, CLI_ACTION.STATUS)]
   },
   [commandKey(CLI_GROUP.TASK, CLI_ACTION.ITEM)]: {
     schema: { minPositionals: 4, valueOptions: ["--status", "--label", "--depends-on", "--owns"], requiredOptions: ["--status"] },
     lock: true,
-    run: itemCommand
+    run: sharedHandlers[commandKey(CLI_GROUP.TASK, CLI_ACTION.ITEM)]
   },
   [commandKey(CLI_GROUP.FEATURE, CLI_ACTION.CREATE)]: {
     schema: { minPositionals: 3, valueOptions: ["--branch"], requiredOptions: ["--branch"] },
@@ -523,7 +528,7 @@ export const commands = {
   [commandKey(CLI_GROUP.DECISION, CLI_ACTION.SET)]: {
     schema: { minPositionals: 4, valueOptions: ["--status", "--label", "--resolution"], requiredOptions: ["--status"] },
     lock: true,
-    run: decisionCommand
+    run: sharedHandlers[commandKey(CLI_GROUP.DECISION, CLI_ACTION.SET)]
   },
   [commandKey(CLI_GROUP.EVIDENCE, CLI_ACTION.ADD)]: {
     schema: {
@@ -532,7 +537,7 @@ export const commands = {
       requiredOptions: ["--kind", "--result"]
     },
     lock: true,
-    run: evidenceCommand
+    run: sharedHandlers[commandKey(CLI_GROUP.EVIDENCE, CLI_ACTION.ADD)]
   },
   [commandKey(CLI_GROUP.LESSON, CLI_ACTION.RECORD)]: {
     schema: { minPositionals: 4, valueOptions: ["--area", "--summary", "--prevention", "--example", "--promotion", "--source"] },

@@ -3,8 +3,9 @@
  * AI-DLC lifecycle CLI. Parses argv, looks the command up in the command table, and runs it under the state lock;
  * handlers emit the JSON result with the nextAction for the lead.
  */
-import { acquireStateLock, failEntry, loadState, parseArguments, rootOption, validateArguments } from "./lib/runtime.mjs";
+import { acquireStateLock, failEntry, parseArguments, rootOption, validateArguments } from "./lib/runtime.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
+import { createLifecycleStore } from "./lib/lifecycle-store.mjs";
 import { USAGE, commandKey, commands, createCommandContext } from "./lib/state-commands.mjs";
 
 try {
@@ -24,8 +25,9 @@ let released = false;
 const releaseOnce = () => { if (!released) { releaseStateLock(); released = true; } };
 process.once("exit", releaseOnce);
 try {
-  const state = loadState(root);
-  command.run(createCommandContext({ root, state, parsed }));
+  const store = createLifecycleStore({ root });
+  const { state } = await store.load();
+  await command.run(createCommandContext({ root, state, parsed, store }));
 } finally {
   process.off("exit", releaseOnce);
   releaseOnce();

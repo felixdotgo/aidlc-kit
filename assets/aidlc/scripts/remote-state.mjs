@@ -7,12 +7,13 @@ import { createRemoteReviewerClient, createRemoteStateClient, featureConfig, rem
 import { compileContext } from "./lib/context-runtime.mjs";
 import { ARG_POLICY, EXIT_CODE, FAIL_FORMAT, fail, parseArguments } from "./lib/cli.mjs";
 import { explainFleetConflict } from "./lib/loop-holder.mjs";
-import { addEvidence, assertFeaturePrerequisites, checkGate, closeTask, createTask, formatRemoteCommand, handoffTask, nextAction, readyTaskItems, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, rewriteLocalCommandsInText, setDecision, setItem, setTaskStatus, splitCsv, transitionTask, upsertFeatureMember, validateState } from "./lib/store.mjs";
+import { assertFeaturePrerequisites, checkGate, closeTask, createTask, handoffTask, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, rewriteLocalCommandsInText, splitCsv, transitionTask, upsertFeatureMember } from "./lib/store.mjs";
+import { createLifecycleStore } from "./lib/lifecycle-store.mjs";
+import { remoteAction } from "./lib/lifecycle-store-remote.mjs";
+import { sharedHandlers } from "./lib/state-commands.mjs";
 import { headCommit } from "./lib/repo-head.mjs";
-import { CLI_ACTION, CLI_GROUP, CONTEXT_MODE, DEFAULT_LESSON_PROMOTION, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_ERROR_CODE, GATE, PHASE, REMOTE_LEASE_MS, TASK_COMMIT_FIELD, TASK_STATUS, TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS } from "./lib/constants/index.mjs";
+import { CLI_ACTION, CLI_GROUP, CONTEXT_MODE, DEFAULT_LESSON_PROMOTION, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_ERROR_CODE, GATE, LOOP_MODE, PHASE, REMOTE_LEASE_MS, TASK_COMMIT_FIELD, TASK_STATUS, TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS } from "./lib/constants/index.mjs";
 
-/** Evidence source recorded by the fleet CLI when `evidence add` gets no --source. */
-const REMOTE_EVIDENCE_SOURCE = "fleet lead";
 const GIT_REMOTE_TIMEOUT_MS = 20000;
 const GIT_MAX_BUFFER_BYTES = 65536;
 const MAX_REVIEW_CHARS = 20000;
@@ -39,21 +40,6 @@ export const readIntegrationCommit = async ({ projectRoot, integrationBranch, gi
   if (rows.length !== 1 || rows[0][1] !== ref || !/^[a-f0-9]{40}$/i.test(rows[0][0])) throw new Error("Integration branch remote ref is missing or ambiguous");
   return rows[0][0].toLowerCase();
 };
-const nextRemoteAction = (task, root) => nextAction(task, root, { format: formatRemoteCommand });
-
-/** Re-render one follow-up for the fleet CLI from its descriptor; a follow-up without a descriptor (older service) is text-rewritten. */
-const remoteFollowUp = (followUp) => {
-  if (!followUp?.command) return followUp;
-  return { ...followUp, command: followUp.action ? formatRemoteCommand(followUp.action) : rewriteLocalCommandsInText(followUp.command) };
-};
-
-/** A next action computed by the coordination service (local formatting, no root) re-rendered for the fleet CLI. */
-const remoteAction = (action) => {
-  if (!action || typeof action !== "object") return action;
-  const rendered = remoteFollowUp(action);
-  return Array.isArray(action.actions) ? { ...rendered, actions: action.actions.map(remoteFollowUp) } : rendered;
-};
-
 export const runRemoteState = async (argv, client, root, git = {}) => {
   const { positionals: args, options, option } = parse(argv);
   const [group, action, id, extra] = args;
@@ -78,20 +64,23 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
   if (extra && !["task item", "decision set", "lesson record"].includes(route)) throw new Error(`Unexpected argument: ${extra}`);
   if (!extra && ["task item", "decision set", "lesson record"].includes(route)) throw new Error(`${route} requires an item/decision/lesson id`);
 
-  const current = await client.get();
-  // --- Read-only routes ------------------------------------------------------
-  if (!Number.isSafeInteger(current?.revision) || !current?.state?.tasks) throw new Error("Remote coordination returned invalid canonical state");
-  const state = current.state;
+  const store = createLifecycleStore({ authority: LOOP_MODE.FLEET, client, root });
+  const { state, revision } = await store.load();
   const previous = state.tasks[id];
+  // --- Routes shared with the local CLI --------------------------------------
+  const shared = sharedHandlers[route];
+  if (shared) {
+    const emit = (result, task, followUp) => ({ ok: true, result, ...(task ? { nextAction: followUp ?? store.nextAction(task) } : {}) });
+    return shared({ root, store, args, id, option, now, emit });
+  }
+  // --- Read-only routes ------------------------------------------------------
   if (route === "task show") return { ok: true, result: previous ?? null };
-  if (route === "task next") { if (!previous) throw new Error(`Unknown task: ${id}`); return { ok: true, result: { id, phase: previous.phase, gate: previous.gate, status: previous.status }, nextAction: nextRemoteAction(previous, root) }; }
-  if (route === "task ready") { if (!previous) throw new Error(`Unknown task: ${id}`); return { ok: true, result: { id, ...readyTaskItems(previous) }, nextAction: nextRemoteAction(previous, root) }; }
   if (route === "phase context") {
     if (!previous) throw new Error(`Unknown task: ${id}`);
     const packet = compileContext(root, previous, option("--phase") ?? previous.phase, { mode: option("--mode") ?? CONTEXT_MODE.STANDARD, itemId: option("--item") });
     const warning = "Fleet lifecycle authority: use remote-state.mjs for task, evidence, decision, lesson, and gate commands. Lead credentials cannot approve gates; only a reviewer using AIDLC_FLEET_REVIEWER_TOKEN may run gate approve after explicit user assent.\n\n";
     const content = warning + rewriteLocalCommandsInText(packet.content);
-    return { ok: true, result: { ...packet, content, chars: content.length, estimatedTokens: Math.ceil(content.length / 4), canonicalRevision: current.revision } };
+    return { ok: true, result: { ...packet, content, chars: content.length, estimatedTokens: Math.ceil(content.length / 4), canonicalRevision: revision } };
   }
   if (route === "gate check") {
     if (!previous) throw new Error(`Unknown task: ${id}`);
@@ -108,10 +97,10 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
     const reviewText = await readFile(reviewFile, "utf8");
     if (!reviewText.trim() || reviewText.length > MAX_REVIEW_CHARS) throw new Error("Review text must contain 1–20000 characters");
     const integrationCommit = gate === GATE.G2_CODEREVIEW ? await (git.readRemoteRef ?? readIntegrationCommit)({ projectRoot: root, integrationBranch: git.integrationBranch, gitRemote: git.gitRemote }) : undefined;
-    return { ok: true, result: await client.snapshot(current.revision, id, gate, reviewText, integrationCommit) };
+    return { ok: true, result: await client.snapshot(revision, id, gate, reviewText, integrationCommit) };
   }
 
-  // --- Mutating routes -------------------------------------------------------
+  // --- Mutating routes (per backend: their rules differ from the local CLI) ---
   let task;
   let acknowledged = [];
   if (route === "task create") {
@@ -133,63 +122,34 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
       if (manifest?.feature && !manifest.feature.tasks.some((member) => member.id === id)) throw new Error(`Task ${id} is not declared in feature ${featureId}; run feature link first`);
     }
   } else {
-    if (!previous) throw new Error(`Unknown task: ${id}`);
-    task = structuredClone(previous);
-    if (task.status === TASK_STATUS.BLOCKED_ON_USER && !["evidence add", "task status", "task handoff", "task close"].includes(route)) throw new Error("Task is frozen at a human gate");
-    if (route === "task status") {
-      const clone = structuredClone(state); clone.tasks[id] = task;
-      task = setTaskStatus(clone, id, { status: option("--status"), mode: option("--mode"), reason: option("--reason"), source: option("--source"), root }, now());
-    } else if (route === "task handoff") {
-      const clone = structuredClone(state); clone.tasks[id] = task;
+    const working = store.beginUpdate(id, { allowFrozen: ["task handoff", "task close"].includes(route) });
+    const clone = working.state;
+    task = working.task;
+    if (route === "task handoff") {
       task = handoffTask(clone, id, required(option("--kind"), "--kind"), required(option("--reason"), "--reason"), required(option("--source"), "--source"));
     } else if (route === "task close") {
-      const clone = structuredClone(state); clone.tasks[id] = task;
       task = closeTask(clone, id, required(option("--reason"), "--reason"), required(option("--source"), "--source"));
     } else if (route === "task reopen") {
-      const clone = structuredClone(state); clone.tasks[id] = task;
       task = reopenTask(clone, id, required(option("--to"), "--to"), required(option("--reason"), "--reason"), required(option("--source"), "--source"));
-    } else if (route === "task item") {
-      const input = { status: option("--status"), label: option("--label"), dependsOn: splitCsv(option("--depends-on")), ownedPaths: splitCsv(option("--owns")) };
-      task = setItem(task, extra, input, now());
     } else if (route === "task transition") {
       if (option("--mode") !== TRANSITION_MODE.AUDITED) throw new Error("Transition requires --mode audited");
       const reason = required(option("--reason"), "--reason"); const source = required(option("--source"), "--source");
       const target = required(option("--to"), "--to");
       if (target !== PHASE.DONE && option("--final-commit") !== undefined) throw new Error("--final-commit is only accepted with --to done");
       if (target === PHASE.DONE && task.featureId) assertFeaturePrerequisites(state, task, (await client.featureGet(task.featureId))?.feature);
-      const clone = structuredClone(state); clone.tasks[id] = task;
       transitionTask(clone, id, target);
       task = clone.tasks[id];
       if (target === PHASE.DONE) { const finalCommit = option("--final-commit") ?? headCommit(root); if (finalCommit !== undefined) recordTaskCommit(task, TASK_COMMIT_FIELD.FINALCOMMIT, finalCommit); }
       task.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, detail: `Audited transition ${previous.phase} → ${target}: ${reason}`, recordedAt: now() });
-    } else if (route === "decision set") {
-      task = setDecision(task, extra, { status: option("--status"), label: option("--label"), resolution: option("--resolution") }, now());
-    } else if (route === "evidence add") {
-      task = addEvidence(task, {
-        kind: option("--kind"),
-        result: option("--result"),
-        gate: option("--gate"),
-        area: option("--area"),
-        source: option("--source") ?? REMOTE_EVIDENCE_SOURCE,
-        detail: option("--detail")
-      }, now());
     } else if (route === "lesson record") {
       recordLesson(task, { id: extra, areas: (option("--area") ?? task.areas.join(",")).split(",").map((entry) => entry.trim()).filter(Boolean), summary: option("--summary"), prevention: option("--prevention"), example: option("--example"), promotion: option("--promotion") ?? DEFAULT_LESSON_PROMOTION, source: required(option("--source"), "--source") });
     } else if (route === "lesson none") {
       recordNoLessons(task, required(option("--reason"), "--reason"), required(option("--source"), "--source"));
     }
-    task.updatedAt = now();
   }
-  const candidate = structuredClone(state); candidate.tasks[id] = task; validateState(candidate);
-  let saved = await client.apply(current.revision, id, task);
-  const canonical = saved?.state?.tasks?.[id];
-  if (!Number.isSafeInteger(saved?.revision) || !canonical) throw new Error("Remote coordination did not confirm the mutation");
-  // Tasks that received a switch-acknowledgement diagnostic are sent after the created task, each against the newest revision.
-  for (const prior of acknowledged) {
-    saved = await client.apply(saved.revision, prior.id, prior);
-    if (!Number.isSafeInteger(saved?.revision)) throw new Error("Remote coordination did not confirm the switch acknowledgement");
-  }
-  return { ok: true, result: { task: canonical, revision: saved.revision }, nextAction: remoteAction(saved.nextActions?.[id] ?? nextAction(canonical, root)) };
+  const saved = await store.saveTasks([task, ...acknowledged], { touch: route !== "task create" });
+  const output = saved.output();
+  return { ok: true, result: output.result, nextAction: output.nextAction };
 };
 
 export const runRemoteReview = async (argv, client, git = {}) => {
