@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { adapters, findAdapter, resolvedAdapters } from "./adapters.js";
-import { CORE_OWNER, FILE_STRATEGY, MANAGED_BY, MANIFEST_SOURCE, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
+import { CORE_OWNER, FILE_STRATEGY, INSTALL_FLOW, MANAGED_BY, MANIFEST_READ_STATUS, MANIFEST_SOURCE, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { AgentId, FileSpec, InitOptions, ManifestInventoryItem, PlannedWrite, WorkflowManifest } from "./model.js";
 import { loadProjectConfig } from "./profiles.js";
 import { loadState } from "./state.js";
@@ -35,7 +35,7 @@ export const planInit = (options: InitOptions): PlannedWrite[] => {
   const agentFiles = selected.flatMap((id) => findAdapter(id)?.files() ?? []).map((file) => ({ ...file, ownershipClass: OWNERSHIP_CLASS.MANAGED }));
   const managedFiles = [...coreWorkflowFiles(), ...agentFiles];
   const files = [...managedFiles, manifestSpec(managedFiles, selected), ...initialProjectFiles()];
-  const plan = planManagedWrites(root, files, { flow: "init", force: options.force, installed, resolvePath: safeTarget });
+  const plan = planManagedWrites(root, files, { flow: INSTALL_FLOW.INIT, force: options.force, installed, resolvePath: safeTarget });
   planProjectLayoutMigration(root, plan);
   planLoopSelection(plan, options.loop);
   return plan;
@@ -191,8 +191,8 @@ const modifiedManagedPaths = (root: string, manifest: WorkflowManifest): string[
 /** Validates the installed workflow manifest and local config/state. */
 export const doctor = (root: string, strict = false): string => {
   const read = readManifestFile(root);
-  if (read.status === "missing") return "ERROR: .agents/aidlc/manifest.json is missing. Run npx @felixdotgo/aidlc-kit init --yes.";
-  if (read.status === "invalid") return "ERROR: workflow manifest is invalid JSON.";
+  if (read.status === MANIFEST_READ_STATUS.MISSING) return "ERROR: .agents/aidlc/manifest.json is missing. Run npx @felixdotgo/aidlc-kit init --yes.";
+  if (read.status === MANIFEST_READ_STATUS.INVALID) return "ERROR: workflow manifest is invalid JSON.";
   const parsed = read.value;
   if (parsed.remoteUpdates || parsed.source !== MANIFEST_SOURCE.LOCAL_PACKAGE_ASSETS || (parsed.managedBy !== MANAGED_BY.AIDLC_KIT && parsed.managedBy !== MANAGED_BY.AIDLC_WORKFLOW)) return "ERROR: workflow manifest violates local-only asset policy.";
   if (typeof parsed.schemaVersion === "number" && parsed.schemaVersion > 2) return `ERROR: installed manifest schema ${parsed.schemaVersion} is newer than this CLI supports.`;

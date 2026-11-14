@@ -10,12 +10,8 @@ import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { pathOverlaps } from "./store.mjs";
 import { claimLocalAssignment, heartbeatLocalAssignment, recordLocalIntegration, reportLocalAssignment, releaseLocalAssignment } from "./assignment-store.mjs";
 import { openWorkerLog } from "./loop-worker-log.mjs";
-import { COMPLETION_MARKER, ENV, ID_PATTERN, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_MODE, PHASE, PROVIDER } from "./constants/index.mjs";
+import { CLAIM_LEASE_MS, COMMAND_TIMEOUT_MS, COMPLETION_MARKER, ENV, ID_PATTERN, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_MODE, PHASE, PROVIDER } from "./constants/index.mjs";
 
-const COMMAND_TIMEOUT_MS = 30000;
-const DEFAULT_LEASE_MS = 300000;
-const LEASE_MIN_MS = 1000;
-const LEASE_MAX_MS = 3600000;
 const HEARTBEAT_MIN_INTERVAL_MS = 500;
 const MAX_OWNED_PATHS = 64;
 const SESSION_HOME_MODE = 0o700;
@@ -87,11 +83,11 @@ export async function releaseFailedAssignments({ root, taskId, outcomes, release
  * Claims of failed jobs the batch stopped for certain are released (see
  * releaseFailedAssignments); the rest are left for reconciliation.
  */
-export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, worktreesRoot: inputWorktreesRoot, docker, timeoutMs = LOOP_LIMIT_DEFAULTS.turnTimeoutMs, leaseMs = DEFAULT_LEASE_MS, maxTurns = LOOP_LIMIT_DEFAULTS.maxTurns, maxStallTurns = LOOP_LIMIT_DEFAULTS.maxStallTurns, claim = claimLocalAssignment, heartbeat = heartbeatLocalAssignment, report = reportLocalAssignment, release = releaseLocalAssignment, recordIntegration = recordLocalIntegration, onEvent = () => {}, signal } = {}) {
+export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, worktreesRoot: inputWorktreesRoot, docker, timeoutMs = LOOP_LIMIT_DEFAULTS.turnTimeoutMs, leaseMs = CLAIM_LEASE_MS.DEFAULT, maxTurns = LOOP_LIMIT_DEFAULTS.maxTurns, maxStallTurns = LOOP_LIMIT_DEFAULTS.maxStallTurns, claim = claimLocalAssignment, heartbeat = heartbeatLocalAssignment, report = reportLocalAssignment, release = releaseLocalAssignment, recordIntegration = recordLocalIntegration, onEvent = () => {}, signal } = {}) {
   const root = resolve(inputRoot), worktreesRoot = resolve(inputWorktreesRoot);
   if (!identifier(taskId) || !Array.isArray(jobs) || !jobs.length) throw new Error("Valid task and non-empty jobs are required");
   if (root === worktreesRoot || worktreesRoot.startsWith(`${root}${sep}`)) throw new Error("Worker worktree root must be outside the integration checkout");
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || !Number.isSafeInteger(leaseMs) || leaseMs < LEASE_MIN_MS || leaseMs > LEASE_MAX_MS) throw new Error("Invalid timeout or lease");
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || !Number.isSafeInteger(leaseMs) || leaseMs < CLAIM_LEASE_MS.MIN || leaseMs > CLAIM_LEASE_MS.MAX) throw new Error("Invalid timeout or lease");
   if (!Number.isSafeInteger(maxTurns) || maxTurns < 1 || maxTurns > LOOP_LIMIT_BOUNDS.maxTurns || !Number.isSafeInteger(maxStallTurns) || maxStallTurns < 1 || maxStallTurns > LOOP_LIMIT_BOUNDS.maxStallTurns) throw new Error("Invalid worker turn or stall limit");
   const ids = new Set(), workers = new Set(), scopes = [];
   for (const job of jobs) {
@@ -126,7 +122,7 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
   // A job's model reaches the agent via its provider-specific variable; the
   // container itself only ever receives credential keys.
   const jobEnv = (job) => (typeof job.model === "string" && job.model.trim())
-    ? { ...process.env, [job.agent === PROVIDER.OPENCODE ? ENV.AIDLC_OPENCODE_MODEL : job.agent === PROVIDER.CODEX ? ENV.AIDLC_CODEX_MODEL : "ANTHROPIC_MODEL"]: job.model.trim() }
+    ? { ...process.env, [job.agent === PROVIDER.OPENCODE ? ENV.AIDLC_OPENCODE_MODEL : job.agent === PROVIDER.CODEX ? ENV.AIDLC_CODEX_MODEL : ENV.ANTHROPIC_MODEL]: job.model.trim() }
     : process.env;
   for (const job of jobs) {
     workerDockerInvocation({ workspace: root, image: resolvedImages[job.agent], command: job.agent, args: [], credentialEnv: jobCredentials(job), hostEnv: process.env, uid, gid });
@@ -178,7 +174,7 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
     // first-line summary (tool and command events already carry summaries only).
     const workerEvent = (event) => {
       if (!event || typeof event !== "object" || Array.isArray(event)) return onEvent(event);
-      const brief = event.type === "agent_text" ? { type: "agent_text", text: summarize(String(event.text ?? "").split(/\r?\n/).find((line) => line.trim()) ?? "") ?? "" } : event;
+      const brief = event.type === LOOP_EVENT.AGENT_TEXT ? { type: LOOP_EVENT.AGENT_TEXT, text: summarize(String(event.text ?? "").split(/\r?\n/).find((line) => line.trim()) ?? "") ?? "" } : event;
       return onEvent({ taskId, actor: job.workerId, phase: PHASE.BUILD, itemId: job.itemId, ...brief });
     };
     let renewalError;
@@ -193,7 +189,7 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
     // Container record and raw output tee under the task's runtime directory
     // (.agents/data/tasks/<task>/runtime/workers). Best-effort: a log failure is
     // reported once as a diagnostic and never fails or delays the worker.
-    const logDiagnostic = (error) => { Promise.resolve().then(() => onEvent({ type: "diagnostic", taskId, itemId: job.itemId, message: `Worker log unavailable for assignment ${assignment.id}: ${error instanceof Error ? error.message : String(error)}` })).catch(() => {}); };
+    const logDiagnostic = (error) => { Promise.resolve().then(() => onEvent({ type: LOOP_EVENT.DIAGNOSTIC, taskId, itemId: job.itemId, message: `Worker log unavailable for assignment ${assignment.id}: ${error instanceof Error ? error.message : String(error)}` })).catch(() => {}); };
     let workerLog = null;
     try { workerLog = openWorkerLog({ root, taskId, assignmentId: assignment.id, itemId: job.itemId, workerId: job.workerId, agent: job.agent, mode: LOOP_MODE.LOCAL, onError: logDiagnostic }); }
     catch (error) { logDiagnostic(error); }
@@ -212,7 +208,7 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
             return child;
           };
           workerLog?.turnStart(containerName, turn + 1);
-          await workerEvent({ type: "worker_turn_start", iteration: turn, agent: job.agent, summary: summarize(`turn ${turn + 1} on ${job.ownedPaths.join(", ")}`) });
+          await workerEvent({ type: LOOP_EVENT.WORKER_TURN_START, iteration: turn, agent: job.agent, summary: summarize(`turn ${turn + 1} on ${job.ownedPaths.join(", ")}`) });
           try { result = await runAgentTurn({ agent: job.agent, root: "/workspace", sessionId, spawnProcess, onEvent: workerEvent, env: jobEnv(job), prompt: `${job.prompt}\n\nOnly modify assigned paths: ${job.ownedPaths.join(", ")}. Do not modify AI-DLC lifecycle state or approve gates. End with a Conventional Commits message on its own line as AI-DLC-COMMIT: type(scope): subject (for example AI-DLC-COMMIT: docs(ui): add web UI improvement proposal), followed by ${COMPLETION_MARKER} on its own line.`, timeoutMs, signal: controller.signal, onSessionId: async (id) => { await heartbeat(root, taskId, assignment.id, leaseMs, id); } }); }
           finally {
             try { dockerCheck("rm", "-f", containerName); }
@@ -259,7 +255,7 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
       if (commit === base || !committed.length || !scoped(committed, job.ownedPaths)) throw new Error("Worker commit is outside assignment scope");
       await report(root, taskId, assignment.id, { commit, changedPaths: committed, checkpoint: `provider=${job.agent}` });
       entry.reported = true;
-      await workerEvent({ type: "worker_reported", commit, changedPaths: committed, summary: summarize(`changed ${committed.length} file(s): ${committed.join(", ")}`) });
+      await workerEvent({ type: LOOP_EVENT.WORKER_REPORTED, commit, changedPaths: committed, summary: summarize(`changed ${committed.length} file(s): ${committed.join(", ")}`) });
       return { assignmentId: assignment.id, itemId: job.itemId, workerId: job.workerId, agent: job.agent, baseCommit: base, branch, commit, changedPaths: committed, workspace };
     } finally { clearInterval(timer); signal?.removeEventListener("abort", onCancel); workerLog?.close(); }
   };
@@ -292,15 +288,15 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
       if (picking) { try { git(root, "cherry-pick", "--abort"); } catch { /* no pick in progress to abort */ } }
       const message = reasonOf(error);
       blocked.push({ itemId: outcome.itemId, message });
-      await onEvent({ type: "integration_blocked", taskId, itemId: outcome.itemId, assignmentId: outcome.assignmentId, message });
+      await onEvent({ type: LOOP_EVENT.INTEGRATION_BLOCKED, taskId, itemId: outcome.itemId, assignmentId: outcome.assignmentId, message });
       continue;
     }
     integrated.push(outcome);
     // Best-effort: the cherry-pick already happened, so a failed record must not
     // fail the batch; the dashboard then falls back to the worker commit.
     try { await recordIntegration(root, taskId, outcome.assignmentId, outcome.integrationCommit); }
-    catch (error) { await onEvent({ type: "diagnostic", taskId, itemId: outcome.itemId, message: `Could not record integration commit: ${error instanceof Error ? error.message : String(error)}` }); }
-    await onEvent({ type: "job_integrated", taskId, actor: outcome.workerId, phase: PHASE.BUILD, itemId: outcome.itemId, assignmentId: outcome.assignmentId, commit: outcome.integrationCommit, summary: summarize(`integrated ${outcome.changedPaths.length} file(s) as ${outcome.integrationCommit.slice(0, 12)}`) });
+    catch (error) { await onEvent({ type: LOOP_EVENT.DIAGNOSTIC, taskId, itemId: outcome.itemId, message: `Could not record integration commit: ${error instanceof Error ? error.message : String(error)}` }); }
+    await onEvent({ type: LOOP_EVENT.JOB_INTEGRATED, taskId, actor: outcome.workerId, phase: PHASE.BUILD, itemId: outcome.itemId, assignmentId: outcome.assignmentId, commit: outcome.integrationCommit, summary: summarize(`integrated ${outcome.changedPaths.length} file(s) as ${outcome.integrationCommit.slice(0, 12)}`) });
   }
   const rejected = results.filter((result) => result.status === "rejected");
   if (rejected.length || blocked.length) {
@@ -317,7 +313,7 @@ export async function runLocalWorkerBatch({ root: inputRoot, taskId, jobs, workt
       ...results.map((result, index) => result.status === "rejected" ? `${prepared[index].job.itemId} (${reasonOf(result.reason)})` : null).filter(Boolean),
       ...blocked.map(({ itemId, message }) => `${itemId} (${message})`),
     ];
-    await onEvent({ type: "build_partial", taskId, message: `Local worker batch partially integrated: ${integrated.length} of ${results.length} job(s) integrated; not integrated: ${failed.join("; ")}` });
+    await onEvent({ type: LOOP_EVENT.BUILD_PARTIAL, taskId, message: `Local worker batch partially integrated: ${integrated.length} of ${results.length} job(s) integrated; not integrated: ${failed.join("; ")}` });
   }
   return integrated;
 }

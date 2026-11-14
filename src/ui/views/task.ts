@@ -1,10 +1,10 @@
-import { GATE, ITEM_STATUS, LOOP_MODE, TASK_STATUS, type TaskState, type WorkflowState } from "../../model.js";
+import { ARTIFACT, ARTIFACTS, GATE, ITEM_STATUS, LOOP_MODE, TASK_STATUS, type TaskState, type WorkflowState } from "../../model.js";
 import { taskContainers, type ContainerEntry } from "../containers.js";
-import { ARTIFACT_NAMES, artifactPayload, pendingFeedback, readUiState, readUiTask, taskGatePayload } from "../data.js";
-import { escapeHtml } from "../http.js";
+import { artifactPayload, pendingFeedback, readUiState, readUiTask, taskGatePayload } from "../data.js";
+import { escapeHtml, HTTP_STATUS } from "../http.js";
 import { markdownToHtml } from "../markdown.js";
 import { uiMode, type UiOptions } from "../options.js";
-import { CLIENT_SCRIPT } from "../ui-constants.js";
+import { CLIENT_SCRIPT, LIVE_REGION, LOG_LINES } from "../ui-constants.js";
 import { closedAtText, DECISION_TONE, feedbackPill, GATE_LABELS, gateLabel, gatePill, ITEM_TONE, phaseStepper, pill, relativeTime, renderGateViewHtml, RESULT_TONE, riskPill, statusPill } from "./components.js";
 import { changesHref } from "./changes.js";
 import { liveRegion, pageHead, pageScripts, renderHeader, renderModals, reviewQueue } from "./layout.js";
@@ -14,10 +14,8 @@ import { liveRegion, pageHead, pageScripts, renderHeader, renderModals, reviewQu
  * ------------------------------------------------------------------------- */
 
 /** The artifact a reviewer most likely needs at each gate opens by default. */
-const GATE_ARTIFACT: Record<string, string> = { [GATE.G0_CONFIRM]: "intent", [GATE.G1_REVIEW]: "design", [GATE.G2_CODEREVIEW]: "workplan" };
+const GATE_ARTIFACT: Record<string, string> = { [GATE.G0_CONFIRM]: ARTIFACT.INTENT, [GATE.G1_REVIEW]: ARTIFACT.DESIGN, [GATE.G2_CODEREVIEW]: ARTIFACT.WORKPLAN };
 /** Lines kept by the task page's live log and shown by the side panel's compact one. */
-const FULL_LOG_LINES = 2000;
-export const DRAWER_LOG_LINES = 20;
 
 /** Task id as a copy-to-clipboard button (handled by the delegated \`[data-copy]\` click in common.js). */
 export const copyIdButton = (id: string): string =>
@@ -205,7 +203,7 @@ node .agents/aidlc/scripts/remote-state.mjs gate approve ${escapeHtml(task.id)} 
     : "";
 
   const openArtifact = waiting ? GATE_ARTIFACT[task.gate] : undefined;
-  const artifacts = ARTIFACT_NAMES.map((name) => {
+  const artifacts = ARTIFACTS.map((name) => {
     const artifactPath = task.artifacts?.[name];
     if (!artifactPath) return "";
     const payload = artifactPayload(options.root, id, name, task);
@@ -237,7 +235,7 @@ node .agents/aidlc/scripts/remote-state.mjs gate approve ${escapeHtml(task.id)} 
   let containersPanel = "";
   if (!fragment) {
     const containers = await taskContainers(options, id);
-    containersPanel = containers.status === 200 ? renderContainersPanel(containers.payload.containers, containers.payload.docker) : renderContainersPanel([], "unavailable");
+    containersPanel = containers.status === HTTP_STATUS.OK ? renderContainersPanel(containers.payload.containers, containers.payload.docker) : renderContainersPanel([], "unavailable");
   }
 
   const handoff = task.handoff
@@ -263,13 +261,13 @@ node .agents/aidlc/scripts/remote-state.mjs gate approve ${escapeHtml(task.id)} 
   const logAttrs = (mode: "full" | "compact", limit: number): string =>
     `data-live-log data-log-mode="${mode}" data-log-limit="${limit}" data-task-id="${escapeHtml(task.id)}" data-gate-labels="${escapeHtml(JSON.stringify(GATE_LABELS))}"`;
   const liveLog = fragment
-    ? `<section class="ad-terminal ad-live-log is-compact" data-key="drawer-log:${escapeHtml(task.id)}" data-live-ignore ${logAttrs("compact", DRAWER_LOG_LINES)}>
+    ? `<section class="ad-terminal ad-live-log is-compact" data-key="drawer-log:${escapeHtml(task.id)}" data-live-ignore ${logAttrs("compact", LOG_LINES.DRAWER)}>
     <div class="ad-terminal-head"><strong>Live log</strong><span class="ad-log-state" data-log-state>connecting…</span>
       <div class="ad-terminal-tools"><a href="/tasks/${encodeURIComponent(task.id)}#live-log" data-log-open>Open full log →</a></div>
     </div>
     <div class="log-panel is-compact" data-log-body role="log" aria-live="off"><span class="ad-log-muted">connecting…</span></div>
   </section>`
-    : `<section class="ad-terminal ad-live-log" id="live-log" data-live-ignore ${logAttrs("full", FULL_LOG_LINES)}>
+    : `<section class="ad-terminal ad-live-log" id="live-log" data-live-ignore ${logAttrs("full", LOG_LINES.FULL)}>
     <div class="ad-terminal-head"><span class="ad-lights" aria-hidden="true"><span></span><span></span><span></span></span><strong>Live log</strong><span id="log-state" class="ad-log-state" data-log-state>connecting…</span>
       <div class="ad-terminal-tools">
         <span class="ad-log-switch" role="group" aria-label="Which events to show"><button type="button" data-log-filter="important" aria-pressed="true" title="Hide bookkeeping events; show the first line of agent messages">Important</button><button type="button" data-log-filter="all" aria-pressed="false" title="Every event, agent messages in full">All</button></span>
@@ -302,7 +300,7 @@ ${fragment ? liveLog : ""}
     ${gateBlock}
     ${feedbackBlock}
     ${approveBlock}
-    ${panel("Artifacts", artifacts || '<p class="ad-empty-line">No artifacts recorded</p>', `<span class="ad-count">${ARTIFACT_NAMES.filter((name) => task.artifacts?.[name]).length}</span>`, true)}
+    ${panel("Artifacts", artifacts || '<p class="ad-empty-line">No artifacts recorded</p>', `<span class="ad-count">${ARTIFACTS.filter((name) => task.artifacts?.[name]).length}</span>`, true)}
     ${panel("Decisions", decisions, `<span class="ad-count">${task.decisions.length}</span>`, true)}
     ${panel("Work items", workProgress + workItems, `<span class="ad-panel-tools"><a class="button is-small" href="${changesHref(task.id)}" data-changes-link="items" title="Code changes of this task">Changes</a><span class="ad-count">${doneItems}/${task.tasks.length}</span></span>`, true)}
     ${containersPanel}
@@ -334,7 +332,7 @@ ${renderHeader(options.root, uiMode(options), reviews, rendered.task.id)}
 <main class="section ad-main">
   <div class="container is-fluid">
     <a class="ad-breadcrumb" href="/">← Dashboard</a>
-    ${liveRegion("detail", rendered.html)}
+    ${liveRegion(LIVE_REGION.DETAIL, rendered.html)}
   </div>
 </main>
 ${renderModals()}

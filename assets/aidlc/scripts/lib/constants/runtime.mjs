@@ -55,6 +55,23 @@ export const ENV = Object.freeze(/** @type {const} */ ({
   MCP_STATE_SQLITE_PATH: "MCP_STATE_SQLITE_PATH",
   TRELLO_KEY: "TRELLO_KEY",
   TRELLO_TOKEN: "TRELLO_TOKEN",
+  ANTHROPIC_API_KEY: "ANTHROPIC_API_KEY",
+  ANTHROPIC_MODEL: "ANTHROPIC_MODEL",
+  OPENAI_API_KEY: "OPENAI_API_KEY",
+  OPENCODE_API_KEY: "OPENCODE_API_KEY",
+  AIDLC_EVAL_VERSION: "AIDLC_EVAL_VERSION",
+  AIDLC_EVAL_SCENARIO_TIMEOUT_MS: "AIDLC_EVAL_SCENARIO_TIMEOUT_MS",
+  CLAUDE_CONFIG_DIR: "CLAUDE_CONFIG_DIR",
+  CODEX_HOME: "CODEX_HOME",
+  OPENCODE_CONFIG: "OPENCODE_CONFIG",
+  OPENCODE_DB: "OPENCODE_DB",
+  XDG_CACHE_HOME: "XDG_CACHE_HOME",
+  XDG_CONFIG_HOME: "XDG_CONFIG_HOME",
+  XDG_DATA_HOME: "XDG_DATA_HOME",
+  XDG_STATE_HOME: "XDG_STATE_HOME",
+  HOME: "HOME",
+  PATH: "PATH",
+  PATHEXT: "PATHEXT",
 }));
 
 /** Coordination service storage backends. */
@@ -72,3 +89,36 @@ export const DEFAULT_MCP_PORT = 8787;
 export const UI_BODY_LIMIT_BYTES = 8192;
 /** Timeout, in milliseconds, of one remote coordination HTTP call. */
 export const MCP_HTTP_TIMEOUT_MS = 20000;
+/** Default host the dashboard and coordination service bind to. */
+export const DEFAULT_HOST = "127.0.0.1";
+
+/** Where the coordination service runs. */
+export const MCP_DEPLOYMENT = Object.freeze(/** @type {const} */ ({
+  DOCKER: "docker",
+  REMOTE: "remote",
+}));
+export const MCP_DEPLOYMENTS = Object.freeze(Object.values(MCP_DEPLOYMENT));
+
+/** Which interfaces the coordination service binds to. */
+export const MCP_BIND = Object.freeze(/** @type {const} */ ({
+  LOCALHOST: "localhost",
+  NETWORK: "network",
+}));
+export const MCP_BINDS = Object.freeze(Object.values(MCP_BIND));
+
+/** Bounds and default of the MCP state poll interval, in milliseconds. */
+export const MCP_POLL_MS = Object.freeze({ MIN: 1000, MAX: 3600000, DEFAULT: 30000 });
+/** Bounds and default of the context packet size, in characters. */
+export const CONTEXT_MAX_CHARS = Object.freeze({ MIN: 4000, DEFAULT: 16000, MAX: 128000 });
+
+/** HTTP status codes used by the dashboard server. */
+export const HTTP_STATUS = Object.freeze(/** @type {const} */ ({
+  OK: 200,
+  CREATED: 201,
+  BAD_REQUEST: 400,
+  FORBIDDEN: 403,
+  NOT_FOUND: 404,
+  CONFLICT: 409,
+  INTERNAL_ERROR: 500,
+  BAD_GATEWAY: 502,
+}));

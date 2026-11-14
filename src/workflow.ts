@@ -1,14 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CORE_OWNER, FILE_STRATEGY, MANAGED_BY, MANIFEST_SOURCE, OWNERSHIP_CLASS } from "./model.js";
+import { CORE_OWNER, FILE_OWNER, FILE_STRATEGY, MANAGED_BY, MANIFEST_SOURCE, OWNERSHIP_CLASS } from "./model.js";
 import type { AgentId, FileSpec, WorkflowManifest } from "./model.js";
 import { defaultConfig } from "./profiles.js";
 import { createLessonIndex, digest, emptyMemoryRegistry, emptyState, lessonStateDigest } from "./state.js";
 
 const owner = CORE_OWNER.AIDLC_CORE;
-/** Owner ids of project-owned, lifecycle-state, and memory files; no shared constants exist for them yet. */
-const FILE_OWNER = Object.freeze({ PROJECT: "aidlc-project", STATE: "aidlc-state", MEMORY: "aidlc-memory" });
 
 const assetRoot = fileURLToPath(new URL("../assets/.agents", import.meta.url));
 const packageJson = JSON.parse(readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")) as { version: string };

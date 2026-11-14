@@ -5,17 +5,12 @@
  */
 import { stdin, stdout } from "node:process";
 import type { LoopConfig } from "../model.js";
-import { DATABASE_BACKEND, LOOP_MODE, LOOP_PROVIDERS } from "../model.js";
+import { DATABASE_BACKEND, LOOP_MODE, LOOP_PROVIDERS, MCP_BIND, MCP_DEPLOYMENT, MCP_POLL_MS, WORK_ITEM_PROVIDERS } from "../model.js";
 import type { McpSetupOptions } from "../mcp-setup.js";
 import { validateLoopConfig } from "../profiles.js";
 import { loopSelection, mcpArgSelections, parseWorkerMapping } from "./options.js";
 
 const KEEP_LOOP_CONFIG = "keep";
-const MCP_DEPLOYMENT = Object.freeze({ DOCKER: "docker", REMOTE: "remote" });
-const MCP_BIND = Object.freeze({ LOCALHOST: "localhost", NETWORK: "network" });
-const MCP_TRACKER_PROVIDERS = Object.freeze(["jira", "trello", "github-issues"]);
-const MCP_POLL_MS_MIN = 1_000;
-const MCP_POLL_MS_MAX = 3_600_000;
 
 export const interactive = (): boolean => Boolean(stdin.isTTY && stdout.isTTY);
 const prompts = async () => import("@inquirer/prompts");
@@ -55,9 +50,9 @@ export const mcpSetupSelections = async (args: string[]): Promise<Partial<Omit<M
     selected.storage ??= await select({ message: "Database", choices: [{ name: "SQLite (local Docker volume)", value: DATABASE_BACKEND.SQLITE }, { name: "PostgreSQL (multi-host production)", value: DATABASE_BACKEND.POSTGRES }] }) as McpSetupOptions["storage"];
     selected.bind ??= await select({ message: "Network binding", choices: [{ name: "localhost only", value: MCP_BIND.LOCALHOST }, { name: "network (requires token/TLS)", value: MCP_BIND.NETWORK }] }) as McpSetupOptions["bind"];
     selected.workspace ??= await input({ message: "Workspace ID", default: "default", required: true });
-    if (!selected.providers.length) selected.providers = await checkbox({ message: "Project-management connectors to configure", choices: MCP_TRACKER_PROVIDERS.map((value) => ({ name: value, value })) });
+    if (!selected.providers.length) selected.providers = await checkbox({ message: "Project-management connectors to configure", choices: WORK_ITEM_PROVIDERS.map((value) => ({ name: value, value })) });
   }
-  if (!Number.isInteger(selected.pollMs) || selected.pollMs < MCP_POLL_MS_MIN || selected.pollMs > MCP_POLL_MS_MAX) throw new Error("--poll-ms must be an integer from 1000 to 3600000");
+  if (!Number.isInteger(selected.pollMs) || selected.pollMs < MCP_POLL_MS.MIN || selected.pollMs > MCP_POLL_MS.MAX) throw new Error("--poll-ms must be an integer from 1000 to 3600000");
   return selected;
 };
 

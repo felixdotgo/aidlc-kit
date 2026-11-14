@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
-import { COMMAND_STATUS, DRIVER_EVENT, DRIVER_TOOL, ENV, OPENCODE_MODEL_PATTERN, PROVIDER, PROVIDERS, STEP_FINISH_REASON } from "./constants/index.mjs";
+import { COMMAND_STATUS, DRIVER_EVENT, DRIVER_TOOL, ENV, LOOP_EVENT, OPENCODE_MODEL_PATTERN, PROVIDER, PROVIDERS, STEP_FINISH_REASON } from "./constants/index.mjs";
 
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_STDERR_BYTES = 4096;
@@ -101,8 +101,8 @@ registerAgentAdapter(PROVIDER.CODEX, {
   input: (prompt) => prompt,
   parse: async (event, context) => {
     if (event.type === DRIVER_EVENT.THREAD_STARTED) await context.captureId(event.thread_id);
-    if (event.type === "turn.completed") context.complete();
-    if (event.type === "turn.failed" || event.type === DRIVER_EVENT.ERROR) throw new Error(`codex reported ${event.type}: ${diagnostic(JSON.stringify(event.error ?? event.message ?? "unknown"))}`);
+    if (event.type === DRIVER_EVENT.TURN_COMPLETED) context.complete();
+    if (event.type === DRIVER_EVENT.TURN_FAILED || event.type === DRIVER_EVENT.ERROR) throw new Error(`codex reported ${event.type}: ${diagnostic(JSON.stringify(event.error ?? event.message ?? "unknown"))}`);
     const item = record(event.item);
     if (event.type === DRIVER_EVENT.ITEM_COMPLETED && item?.type === DRIVER_EVENT.AGENT_MESSAGE && typeof item.text === "string") { context.result(item.text); await context.stream(item.text); }
     if (event.type === DRIVER_EVENT.ITEM_COMPLETED && item?.type === DRIVER_EVENT.COMMAND_EXECUTION) {
@@ -110,9 +110,9 @@ registerAgentAdapter(PROVIDER.CODEX, {
       await context.tool(DRIVER_TOOL.SHELL, summarize(command));
       await context.commandEvent(item.exit_code, item.status, command);
     }
-    if (event.type === DRIVER_EVENT.ITEM_COMPLETED && item?.type === "file_change" && Array.isArray(item.changes)) {
+    if (event.type === DRIVER_EVENT.ITEM_COMPLETED && item?.type === DRIVER_EVENT.FILE_CHANGE && Array.isArray(item.changes)) {
       const paths = item.changes.map((change) => record(change)?.path).filter((path) => typeof path === "string" && path);
-      await context.tool("file_change", summarize(paths.join(", ")));
+      await context.tool(DRIVER_EVENT.FILE_CHANGE, summarize(paths.join(", ")));
     }
   }
 });
@@ -250,19 +250,19 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
   };
   const commandEvent = async (exitCode, status, command) => {
     const safeExitCode = Number.isSafeInteger(exitCode) ? exitCode : null;
-    const safeStatus = [COMMAND_STATUS.COMPLETED, COMMAND_STATUS.FAILED, "in_progress"].includes(status) ? status : "unknown";
+    const safeStatus = [COMMAND_STATUS.COMPLETED, COMMAND_STATUS.FAILED, COMMAND_STATUS.IN_PROGRESS].includes(status) ? status : "unknown";
     // The command string is a redacted summary only; command output never leaves the adapter.
     const summary = summarize(command);
-    await emit(onEvent, { type: "lifecycle_command", exitCode: safeExitCode, status: safeStatus, ...(summary ? { summary } : {}) });
+    await emit(onEvent, { type: LOOP_EVENT.LIFECYCLE_COMMAND, exitCode: safeExitCode, status: safeStatus, ...(summary ? { summary } : {}) });
     if ((safeExitCode !== null && safeExitCode !== 0) || safeStatus === COMMAND_STATUS.FAILED) addDiagnostic(`commandFailed exitCode=${String(safeExitCode ?? "unknown")} status=${safeStatus}`);
   };
   const stream = async (text) => {
-    if (typeof text === "string" && text.trim()) await emit(onEvent, { type: "agent_text", text: text.slice(0, MAX_STREAM_CHARS) });
+    if (typeof text === "string" && text.trim()) await emit(onEvent, { type: LOOP_EVENT.AGENT_TEXT, text: text.slice(0, MAX_STREAM_CHARS) });
   };
   const tool = async (name, summary) => {
     if (typeof name !== "string" || !name) return;
     const safeSummary = typeof summary === "string" ? summarize(summary) : undefined;
-    await emit(onEvent, { type: "agent_tool", tool: name, ...(safeSummary ? { summary: safeSummary } : {}) });
+    await emit(onEvent, { type: LOOP_EVENT.AGENT_TOOL, tool: name, ...(safeSummary ? { summary: safeSummary } : {}) });
   };
   const parseEvent = async (line) => {
     let event;
@@ -310,6 +310,6 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
   if (!completed && adapter.completesOnExit === true) completed = true;
   if (!completed) throw new Error(`${agent} turn ended without a completion event`);
   if (stderrText.trim()) addDiagnostic(`stderr: ${stderrText}`);
-  await emit(onEvent, { type: "turn_completed" });
+  await emit(onEvent, { type: LOOP_EVENT.TURN_COMPLETED });
   return { sessionId: exactId, resultText, diagnostics };
 }

@@ -18,7 +18,8 @@ import {
   HOLDER_ACTIVITY,
   ITEM_STATUS,
   LEASE_STATE,
-  LOOP_ACTION,
+  LOOP_EVENT,
+  LOOP_RUN_MODE,
   LOOP_LIMIT_BOUNDS,
   LOOP_LIMIT_DEFAULTS,
   LOOP_ROLE,
@@ -32,7 +33,6 @@ import {
 } from "./constants/index.mjs";
 
 export const DEFAULT_LIMITS = LOOP_LIMIT_DEFAULTS;
-const HOLDER_ACTIVITY_WAITING = "waiting";
 const states = new Set(LOOP_RUN_STATES);
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const iso = () => new Date().toISOString();
@@ -202,15 +202,15 @@ function outputStop(record, action, gateView) { return { taskId: record.taskId, 
  * shutdown side effect (a terminal Ctrl-C also reaches the agent child), not a
  * transport failure, so it never pauses the task.
  */
-export async function runLoop({ root: rootInput, taskId, agent, mode = LOOP_ACTION.RUN, limits: limitInput, driver, dispatchBuild, onEvent = () => {}, preflight = false, precondition, signal: stopSignal, cancelSignal, env }) {
+export async function runLoop({ root: rootInput, taskId, agent, mode = LOOP_RUN_MODE.RUN, limits: limitInput, driver, dispatchBuild, onEvent = () => {}, preflight = false, precondition, signal: stopSignal, cancelSignal, env }) {
   const stopping = () => Boolean(stopSignal?.aborted || cancelSignal?.aborted);
   const root = validateRoot(rootInput);
   // --- Validate mode and load/create the loop record -------------------------
   let record = readLoopRecord(root, taskId);
-  if (mode === LOOP_ACTION.RUN) {
+  if (mode === LOOP_RUN_MODE.RUN) {
     if (record) throw new Error(`Loop record already exists for ${taskId}; use resume`);
     if (!isLoopProvider(agent)) throw new Error(`--agent must be ${LOOP_PROVIDER_LIST}`);
-  } else if (mode === LOOP_ACTION.RESUME) {
+  } else if (mode === LOOP_RUN_MODE.RESUME) {
     if (!record) throw new Error(`No loop record for ${taskId}; use run`);
     if ([LOOP_RUN_STATE.COMPLETE, LOOP_RUN_STATE.TERMINAL].includes(record.status)) throw new Error(`Cannot resume ${record.status} loop`);
     if (agent && agent !== record.agent) throw new Error("Resume must use the recorded agent");
@@ -219,7 +219,7 @@ export async function runLoop({ root: rootInput, taskId, agent, mode = LOOP_ACTI
   const limits = validateLimits({ ...(record?.limits ?? {}), ...(limitInput ?? {}) });
   if (preflight) checkAgent(record?.agent ?? agent, root);
   if (!record) record = { schemaVersion: 1, taskId, runId: randomUUID(), agent, status: LOOP_RUN_STATE.RUNNING, sessionId: null, iteration: 0, stallTurns: 0, limits, lastFingerprint: null, checkpoint: null, stopReason: null, pausedByLoop: false, updatedAt: iso() };
-  else { const prior = { iteration: record.iteration, status: record.status, stopReason: record.stopReason, limits: record.limits }; record.limits = limits; record.stallTurns = 0; onEvent({ type: "resume", prior }); }
+  else { const prior = { iteration: record.iteration, status: record.status, stopReason: record.stopReason, limits: record.limits }; record.limits = limits; record.stallTurns = 0; onEvent({ type: LOOP_EVENT.RESUME, prior }); }
   // The task lease: shared with the supervisor that drives this run (activity
   // flips waiting -> turn -> waiting), or acquired here for a manual
   // `loop.mjs run|resume` (activity turn). While activity is "turn",
@@ -228,7 +228,7 @@ export async function runLoop({ root: rootInput, taskId, agent, mode = LOOP_ACTI
   const lease = shared ?? acquireTaskLease(root, taskId, { activity: HOLDER_ACTIVITY.TURN, label: "loop runner", purpose: `loop run ${record.runId}`, onWarning: onEvent });
   if (shared) {
     try { shared.setActivity(HOLDER_ACTIVITY.TURN); }
-    catch (error) { try { shared.setActivity(HOLDER_ACTIVITY_WAITING); } catch { /* the next heartbeat writes the requested activity */ } throw error; }
+    catch (error) { try { shared.setActivity(HOLDER_ACTIVITY.WAITING); } catch { /* the next heartbeat writes the requested activity */ } throw error; }
   }
   try {
     let current = readCanonical(root, taskId);
@@ -237,20 +237,20 @@ export async function runLoop({ root: rootInput, taskId, agent, mode = LOOP_ACTI
       const evidenceHash = hash(JSON.stringify(current.task.evidence));
       if (precondition.taskId !== taskId || precondition.phase !== current.task.phase || precondition.taskHash !== expectedHash || precondition.evidenceHash !== evidenceHash || precondition.evidenceCount !== current.task.evidence.length || current.task.status !== TASK_STATUS.ACTIVE || current.action.classification !== NEXT_ACTION.RUN_PHASE) throw new Error("Supervisor precondition changed before acquiring loop lease");
     }
-    if (mode === LOOP_ACTION.RESUME && current.task.status === TASK_STATUS.PAUSED) {
+    if (mode === LOOP_RUN_MODE.RESUME && current.task.status === TASK_STATUS.PAUSED) {
       if (!record.pausedByLoop || current.task.handoff) throw new Error("Task was paused outside this loop; explicit user handling is required");
       current = readCanonical(root, taskId);
       if (current.task.status !== TASK_STATUS.PAUSED) throw new Error("Task state changed during resume");
       envelope(root, "state.mjs", ["task", "status", taskId, "--status", TASK_STATUS.ACTIVE]);
       record.pausedByLoop = false;
       current = readCanonical(root, taskId);
-    } else if (mode === LOOP_ACTION.RESUME && record.pausedByLoop && current.task.status === TASK_STATUS.ACTIVE) {
+    } else if (mode === LOOP_RUN_MODE.RESUME && record.pausedByLoop && current.task.status === TASK_STATUS.ACTIVE) {
       // A human (CLI or dashboard) already re-activated the task: the loop no
       // longer owns that pause, so a later human pause must not be auto-undone.
       record.pausedByLoop = false;
     }
     const initial = fingerprint(root, current.task, current.action);
-    if (mode === LOOP_ACTION.RESUME && record.lastFingerprint && record.lastFingerprint !== initial.digest) onEvent({ type: "context_changed", message: "Canonical task context changed since the last checkpoint; continuing from fresh nextAction", previousCheckpointAt: record.checkpoint?.capturedAt ?? null });
+    if (mode === LOOP_RUN_MODE.RESUME && record.lastFingerprint && record.lastFingerprint !== initial.digest) onEvent({ type: LOOP_EVENT.CONTEXT_CHANGED, message: "Canonical task context changed since the last checkpoint; continuing from fresh nextAction", previousCheckpointAt: record.checkpoint?.capturedAt ?? null });
     record.lastFingerprint = initial.digest;
     record.checkpoint = checkpoint(current.task, current.action, initial.tree, record.iteration);
     record.status = LOOP_RUN_STATE.RUNNING; record.stopReason = null; record.updatedAt = iso(); writeLoopRecord(root, record);
@@ -310,7 +310,7 @@ export async function runLoop({ root: rootInput, taskId, agent, mode = LOOP_ACTI
       // Live-log context: every event of this lead turn names its actor, phase, and item.
       const turnContext = { taskId, actor: LOOP_ROLE.LEAD, phase: current.action.phase, ...(typeof current.action.itemId === "string" && current.action.itemId ? { itemId: current.action.itemId } : {}) };
       const leadEvent = (event) => onEvent(event && typeof event === "object" && !Array.isArray(event) ? { ...turnContext, ...event } : event);
-      leadEvent({ type: "turn_start", iteration: record.iteration, agent: record.agent });
+      leadEvent({ type: LOOP_EVENT.TURN_START, iteration: record.iteration, agent: record.agent });
       let observedId = record.sessionId;
       try {
         const result = await driver({ agent: record.agent, root, sessionId: record.sessionId ?? undefined, prompt: `${prompt}\n\nLoop supervisor: complete the current authorized phase or item. Use canonical lifecycle commands for evidence and gates. Never approve a human gate. Stop at a gate and report progress.`, timeoutMs: limits.turnTimeoutMs, ...(cancelSignal ? { signal: cancelSignal } : {}), ...(env ? { env } : {}), onSessionId: (id) => { if (typeof id !== "string" || !id) throw new Error("Invalid agent session id"); observedId = id; record.sessionId = id; record.updatedAt = iso(); writeLoopRecord(root, record); }, onEvent: (event) => { leadEvent(event); if (event?.type === "lifecycle_command") { const observed = readCanonical(root, taskId); const signal = fingerprint(root, observed.task, observed.action); record.checkpoint = checkpoint(observed.task, observed.action, signal.tree, record.iteration); record.updatedAt = iso(); writeLoopRecord(root, record); } } });
@@ -322,7 +322,7 @@ export async function runLoop({ root: rootInput, taskId, agent, mode = LOOP_ACTI
         if (stopping()) return stop(cancelSignal?.aborted ? "daemon cancelled the in-flight turn" : "daemon shutdown interrupted the turn");
         return pause(`agent transport failure: ${error.message}`);
       }
-      leadEvent({ type: "turn_end", iteration: record.iteration });
+      leadEvent({ type: LOOP_EVENT.TURN_END, iteration: record.iteration });
       const refreshed = readCanonical(root, taskId);
       if (approvalCount(refreshed.task) !== beforeApprovals) return pause("Approval evidence changed during an agent turn");
       const signal = fingerprint(root, refreshed.task, refreshed.action);
@@ -342,7 +342,7 @@ export async function runLoop({ root: rootInput, taskId, agent, mode = LOOP_ACTI
       record.lastFingerprint = signal.digest;
       record.checkpoint = checkpoint(stopped.task, stopped.action, signal.tree, record.iteration, reason);
       record.updatedAt = iso(); writeLoopRecord(root, record);
-      onEvent({ type: "loop_stopped", taskId, reason });
+      onEvent({ type: LOOP_EVENT.LOOP_STOPPED, taskId, reason });
       return outputStop(record, stopped.action);
     }
     function pause(reason) {
@@ -366,7 +366,7 @@ export async function runLoop({ root: rootInput, taskId, agent, mode = LOOP_ACTI
       // If the write fails (guard timeout), the requested activity is kept and
       // written by the next heartbeat; a lost lease is reported by the
       // supervisor's next assertOwned.
-      try { shared.setActivity(HOLDER_ACTIVITY_WAITING); } catch (error) { onEvent({ type: "diagnostic", message: `Task lease not yet returned to waiting (retried by the next heartbeat): ${error.message}` }); }
+      try { shared.setActivity(HOLDER_ACTIVITY.WAITING); } catch (error) { onEvent({ type: LOOP_EVENT.DIAGNOSTIC, message: `Task lease not yet returned to waiting (retried by the next heartbeat): ${error.message}` }); }
     }
   }
 }

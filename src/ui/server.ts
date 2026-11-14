@@ -5,7 +5,7 @@
  * order (first match wins).
  */
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
-import { ENV, GATE, LOOP_MODE, TASK_STATUS, UI_BODY_LIMIT_BYTES } from "../model.js";
+import { ARTIFACTS, COMMAND_TIMEOUT_MS, ENV, GATE, LOOP_MODE, TASK_STATUS, UI_BODY_LIMIT_BYTES } from "../model.js";
 import { listTaskSummaries } from "../state.js";
 import { staticAsset } from "./assets.js";
 import { activateTask, approveGate, childError, daemonStatus, ensureDaemon, feedbackGate, intakeTask, loopStatusJson, runNode } from "./daemon.js";
@@ -70,8 +70,6 @@ const fieldsOf = async (req: IncomingMessage, limit?: number): Promise<Record<st
 /** Body cap for routes whose field is itself capped at 8192 bytes: JSON escaping can
  * double it (every newline is two bytes), so the envelope gets room to spare. */
 const TEXT_BODY_LIMIT = 64 * 1024;
-/** Timeout of one fleet loop command spawned for a dashboard action. */
-const LOOP_COMMAND_TIMEOUT_MS = 30000;
 
 const NOT_FOUND = { ok: false, error: "Not found" };
 
@@ -169,7 +167,7 @@ export const ROUTES: Route[] = [
     method: "GET",
     match: (path) => {
       const rest = prefixed("/api/tasks/")(path)?.id;
-      const artifact = rest === undefined ? null : /^(.+)\/artifact\/(intent|design|workplan)$/.exec(rest);
+      const artifact = rest === undefined ? null : new RegExp(`^(.+)/artifact/(${ARTIFACTS.join("|")})$`).exec(rest);
       return artifact ? { id: artifact[1] ?? "", name: artifact[2] ?? "" } : undefined;
     },
     handle: async ({ options, res, params }) => {
@@ -238,7 +236,7 @@ export const ROUTES: Route[] = [
       if (task.status === TASK_STATUS.BLOCKED_ON_USER) return sendJson(res, HTTP_STATUS.CONFLICT, { ok: false, error: "Task is waiting at a human gate; approve it on the task detail page" });
       if (task.status !== TASK_STATUS.PAUSED) return sendJson(res, HTTP_STATUS.CONFLICT, { ok: false, error: `Only a paused task can be resumed (status: ${task.status})` });
       try {
-        const result = uiMode(options) === LOOP_MODE.FLEET ? JSON.parse(await runNode(options.root, loopArgs(options.root, "resume-task", taskId), { timeout: LOOP_COMMAND_TIMEOUT_MS })) as unknown : await activateTask(options.root, taskId);
+        const result = uiMode(options) === LOOP_MODE.FLEET ? JSON.parse(await runNode(options.root, loopArgs(options.root, "resume-task", taskId), { timeout: COMMAND_TIMEOUT_MS })) as unknown : await activateTask(options.root, taskId);
         sendJson(res, HTTP_STATUS.OK, { ok: true, result, daemon: daemonStatus(options.root) });
       } catch (error) {
         sendJson(res, HTTP_STATUS.BAD_GATEWAY, { ok: false, error: childError(error) });
@@ -261,7 +259,7 @@ export const ROUTES: Route[] = [
       try {
         // Feedback never approves, so it never needs the fleet reviewer credential.
         const result = uiMode(options) === LOOP_MODE.FLEET
-          ? JSON.parse(await runNode(options.root, loopArgs(options.root, "feedback", taskId), { input: JSON.stringify({ reason: feedback, source }), timeout: LOOP_COMMAND_TIMEOUT_MS })) as unknown
+          ? JSON.parse(await runNode(options.root, loopArgs(options.root, "feedback", taskId), { input: JSON.stringify({ reason: feedback, source }), timeout: COMMAND_TIMEOUT_MS })) as unknown
           : await feedbackGate(options.root, taskId, feedback, source);
         sendJson(res, HTTP_STATUS.OK, { ok: true, result });
       } catch (error) {
@@ -287,7 +285,7 @@ export const ROUTES: Route[] = [
       try {
         // Fleet: the reviewer credential reaches only this single approve child process.
         const result = uiMode(options) === LOOP_MODE.FLEET
-          ? JSON.parse(await runNode(options.root, loopArgs(options.root, "approve", taskId), { input: source, timeout: LOOP_COMMAND_TIMEOUT_MS, env: { [ENV.AIDLC_FLEET_REVIEWER_TOKEN]: options.reviewerToken ?? "" } })) as unknown
+          ? JSON.parse(await runNode(options.root, loopArgs(options.root, "approve", taskId), { input: source, timeout: COMMAND_TIMEOUT_MS, env: { [ENV.AIDLC_FLEET_REVIEWER_TOKEN]: options.reviewerToken ?? "" } })) as unknown
           : await approveGate(options.root, taskId, task.gate, source);
         sendJson(res, HTTP_STATUS.OK, { ok: true, result });
       } catch (error) {

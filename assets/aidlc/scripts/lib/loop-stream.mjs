@@ -2,7 +2,7 @@ import { appendFileSync, lstatSync, mkdirSync, renameSync, statSync } from "node
 import { basename, dirname, resolve } from "node:path";
 import { isTaskId, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
-import { ENV } from "./constants/index.mjs";
+import { ENV, LOOP_EVENT } from "./constants/index.mjs";
 
 /** The event-log sidecar rotates to `<path>.1` (one generation kept) once it
  * reaches this size, so a 24/7 daemon cannot grow it without bound. */
@@ -85,31 +85,31 @@ export function streamLog(event) {
   appendEventLog(event);
   if (!event || typeof event.type !== "string") return;
   switch (event.type) {
-    case "turn_start":
+    case LOOP_EVENT.TURN_START:
       process.stderr.write(`\n━━ turn ${Number(event.iteration ?? 0) + 1} · phase ${event.phase ?? "?"} · agent ${event.agent ?? "?"} ━━\n`);
       break;
-    case "turn_end":
+    case LOOP_EVENT.TURN_END:
       process.stderr.write(`━━ turn done ━━\n`);
       break;
-    case "agent_text":
+    case LOOP_EVENT.AGENT_TEXT:
       process.stderr.write(`${event.text ?? ""}\n`);
       break;
-    case "agent_tool":
+    case LOOP_EVENT.AGENT_TOOL:
       process.stderr.write(`  › tool: ${event.tool ?? "?"}${withSummary(event, " · ")}\n`);
       break;
-    case "lifecycle_command":
+    case LOOP_EVENT.LIFECYCLE_COMMAND:
       process.stderr.write(`  › command ${event.status ?? "?"} (exit ${event.exitCode ?? "?"})${withSummary(event, ": ")}\n`);
       break;
-    case "daemon_turn_error":
+    case LOOP_EVENT.DAEMON_TURN_ERROR:
       process.stderr.write(`  ! ${event.taskId ?? "?"}: ${event.message ?? "error"} (retry in ${Math.round(Number(event.retryInMs ?? 0) / 1000)}s)\n`);
       break;
-    case "loop_stopped":
+    case LOOP_EVENT.LOOP_STOPPED:
       process.stderr.write(`  ■ ${event.taskId ?? "?"} stopped: ${event.reason ?? ""}\n`);
       break;
-    case "gate":
+    case LOOP_EVENT.GATE:
       process.stderr.write(`\n${event.gateView ?? `Gate ${event.gate ?? "?"} reached — approve from the trusted terminal.`}\n`);
       break;
-    case "worker_image_build":
+    case LOOP_EVENT.WORKER_IMAGE_BUILD:
       process.stderr.write(`\n▶ building worker image ${event.image ?? "?"} (provider ${event.provider ?? "?"})…\n`);
       break;
     default:

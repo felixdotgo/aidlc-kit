@@ -9,7 +9,7 @@ import { daemonHealth, daemonStatus, type DaemonError } from "../daemon.js";
 import { pendingFeedback } from "../data.js";
 import { escapeHtml } from "../http.js";
 import type { UiAuthorityMode } from "../options.js";
-import { CLIENT_SCRIPT, LOG_FILTER, OPEN_CARDS, STORAGE_KEY, THEME, VIEW_MODE } from "../ui-constants.js";
+import { CLIENT_SCRIPT, LIVE_REGION, LOG_FILTER, OPEN_CARDS, STORAGE_KEY, THEME, VIEW_MODE } from "../ui-constants.js";
 import { feedbackPill, gateLabel, pill, relativeTime } from "./components.js";
 
 /** `task` marks a task detail page: live updates refresh that task's regions. The
@@ -40,8 +40,8 @@ export const pageScripts = (...names: ClientScript[]): string => [CLIENT_SCRIPT.
  * ------------------------------------------------------------------------- */
 
 /** Region names `/api/live` can render; anything else in `known` is ignored. */
-export const LIVE_REGIONS = ["notify", "daemon", "board", "detail", "drawer"] as const;
-export type LiveRegion = (typeof LIVE_REGIONS)[number];
+export const LIVE_REGIONS = Object.values(LIVE_REGION);
+export type LiveRegion = (typeof LIVE_REGION)[keyof typeof LIVE_REGION];
 export const regionHash = (html: string): string => createHash("sha1").update(html).digest("base64url").slice(0, 16);
 /** Wrapper is `display: contents`, so it never affects layout (e.g. header flex items). */
 export const liveRegion = (name: LiveRegion, html: string): string => `<div class="ad-live" data-live="${name}" data-live-hash="${regionHash(html)}">${html}</div>`;
@@ -114,10 +114,10 @@ export const renderHeader = (root: string, mode: UiAuthorityMode = LOOP_MODE.LOC
   <div class="container is-fluid ad-header-inner">
     <a class="ad-brand" href="/" title="Loop · AI-DLC dashboard"><span class="ad-logo" aria-hidden="true">L</span>Loop</a>
     <span class="ad-pill ${mode === LOOP_MODE.FLEET ? "is-link" : "is-ghost"}" data-authority="${mode}" title="${mode === LOOP_MODE.FLEET ? "Canonical state lives in the coordination service" : "Canonical state lives in this checkout"}">authority · ${mode}</span>
-    ${liveRegion("daemon", renderDaemonPill(root))}
+    ${liveRegion(LIVE_REGION.DAEMON, renderDaemonPill(root))}
     <span id="live-status" class="ad-pill is-warning" role="status" title="Live updates paused: the dashboard server is unreachable; retrying" hidden><span class="ad-dot"></span>reconnecting…</span>
     <div class="ad-header-actions">
-      ${liveRegion("notify", renderNotifications(reviews, currentTask))}
+      ${liveRegion(LIVE_REGION.NOTIFY, renderNotifications(reviews, currentTask))}
       <a class="button is-small" href="/docs" title="Guides: setup, configuration, commands, troubleshooting">?<span class="ad-hide-mobile ml-1">Docs</span></a>
       <button class="button is-small" data-open="settings-modal" title="Settings">⚙<span class="ad-hide-mobile ml-1">Settings</span></button>
       <button class="button is-small is-primary" data-open="new-task-drawer">＋ New task<kbd class="ad-hide-mobile">N</kbd></button>
@@ -247,7 +247,7 @@ export const renderModals = (): string => `
       <a id="task-drawer-open" class="button is-small" href="#" target="_blank" rel="noopener">Open full page ↗</a>
       <button type="button" class="delete" aria-label="Close task panel" data-drawer-close></button>
     </header>
-    <div class="ad-drawer-body" id="task-drawer-body" data-live="drawer" data-live-hash=""><p class="has-text-grey">Loading…</p></div>
+    <div class="ad-drawer-body" id="task-drawer-body" data-live="${LIVE_REGION.DRAWER}" data-live-hash=""><p class="has-text-grey">Loading…</p></div>
   </aside>
 </div>
 <div id="toasts" class="ad-toasts" aria-live="polite"></div>`;

@@ -9,12 +9,7 @@ import { listFeatures, loadFeature, readyFeatureTasks, saveFeature } from "./lib
 import { readyTaskItems, recordTaskCommit, normalizeTitle } from "./lib/store.mjs";
 import { headCommit } from "./lib/repo-head.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
-import { CLI_ACTION, CLI_GROUP, DECISION_STATUSES, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, EVIDENCE_RESULTS, GATE, ITEM_STATUSES, LANGUAGE, NEXT_ACTION, PHASE, RISK_LEVEL, TASK_COMMIT_FIELD, TASK_STATUS, TASK_TYPE, TRANSITION_MODE } from "./lib/constants/index.mjs";
-
-// Missing shared constant: the "lesson none" CLI action is not in CLI_ACTION.
-const LESSON_NONE_ACTION = "none";
-// Missing shared constant: default lesson promotion state.
-const DEFAULT_PROMOTION = "not promoted";
+import { CLI_ACTION, CLI_GROUP, DECISION_STATUSES, DEFAULT_LESSON_PROMOTION, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, EVIDENCE_RESULTS, GATE, ITEM_STATUSES, LANGUAGE, NEXT_ACTION, PHASE, RISK_LEVEL, TASK_COMMIT_FIELD, TASK_STATUS, TASK_TYPE, TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS } from "./lib/constants/index.mjs";
 
 try {
 requireLocalAuthority();
@@ -86,8 +81,8 @@ const recordFinalCommit = (task) => { const sha = option(parsed, "--final-commit
 const derivedStep = (code, hint, step) => { try { step(); } catch (error) { warnings.push({ code, message: error instanceof Error ? error.message : String(error), hint }); } };
 const persist = (tasks, rebuildLessons = false) => {
   const archived = saveState(root, state);
-  if (rebuildLessons || archived.length) derivedStep("LESSON_INDEX_STALE", "restore the damaged archive record from git history, then run state.mjs lesson rebuild", () => rebuildLessonIndex(root, state));
-  derivedStep("RENDER_FAILED", "fix the reported path, then run render.mjs <task-id>", () => renderViews(root, state, tasks.filter(Boolean)));
+  if (rebuildLessons || archived.length) derivedStep(DIAGNOSTIC_CODE.LESSON_INDEX_STALE, "restore the damaged archive record from git history, then run state.mjs lesson rebuild", () => rebuildLessonIndex(root, state));
+  derivedStep(DIAGNOSTIC_CODE.RENDER_FAILED, "fix the reported path, then run render.mjs <task-id>", () => renderViews(root, state, tasks.filter(Boolean)));
 };
 const emit = (result, task) => console.log(JSON.stringify({ ok: true, ...(result === undefined ? {} : { result }), ...(warnings.length ? { warnings } : {}), ...(task ? { nextAction: nextAction(task, root) } : {}) }, null, 2));
 const respond = (task, result = {}) => emit({ task, ...result }, task);
@@ -251,16 +246,16 @@ if (group === CLI_GROUP.STATE && action === CLI_ACTION.MIGRATE) {
   if (!task || ![EVIDENCE_KIND.SPEC, EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT, EVIDENCE_KIND.REVIEW, EVIDENCE_KIND.DIAGNOSTIC].includes(kind) || !EVIDENCE_RESULTS.includes(result)) throw new Error("evidence add requires active task id, non-approval --kind, and valid --result; approvals use gate approve");
   const area = option(parsed, "--area");
   if (area && !task.areas.includes(area)) throw new Error(`Evidence area must belong to task.areas: ${area}`);
-  if ([EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT].includes(kind) && task.areas.length > 1 && !area) throw new Error("Test and lint evidence for multi-area tasks requires --area");
+  if (VERIFICATION_EVIDENCE_KINDS.includes(kind) && task.areas.length > 1 && !area) throw new Error("Test and lint evidence for multi-area tasks requires --area");
   task.evidence.push({ kind, gate: option(parsed, "--gate"), area, result, source: option(parsed, "--source") ?? "local Node.js script", detail: option(parsed, "--detail"), recordedAt: now() });
   task.updatedAt = now(); persist([task]); respond(task);
 } else if (group === CLI_GROUP.LESSON && action === CLI_ACTION.RECORD) {
   const lessonId = args[3]; const task = state.tasks[id];
   if (!task || !lessonId) throw new Error("lesson record requires active task id and lesson id");
   const source = option(parsed, "--source");
-  const lesson = recordLesson(task, { id: lessonId, areas: (option(parsed, "--area") ?? task.areas.join(",")).split(",").map((item) => item.trim()).filter(Boolean), summary: option(parsed, "--summary"), prevention: option(parsed, "--prevention"), example: option(parsed, "--example"), promotion: option(parsed, "--promotion") ?? DEFAULT_PROMOTION, source });
+  const lesson = recordLesson(task, { id: lessonId, areas: (option(parsed, "--area") ?? task.areas.join(",")).split(",").map((item) => item.trim()).filter(Boolean), summary: option(parsed, "--summary"), prevention: option(parsed, "--prevention"), example: option(parsed, "--example"), promotion: option(parsed, "--promotion") ?? DEFAULT_LESSON_PROMOTION, source });
   persist([task], true); respond(task, { lesson });
-} else if (group === CLI_GROUP.LESSON && action === LESSON_NONE_ACTION) {
+} else if (group === CLI_GROUP.LESSON && action === CLI_ACTION.NONE) {
   const task = state.tasks[id]; if (!task) throw new Error("lesson none requires active task id");
   recordNoLessons(task, option(parsed, "--reason"), option(parsed, "--source")); persist([task], true); respond(task, { lessonDisposition: task.lessonDisposition });
 } else if (group === CLI_GROUP.LESSON && action === CLI_ACTION.REBUILD) {

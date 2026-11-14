@@ -3,45 +3,12 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { dbHasState, loadArchiveFromDb, loadStateFromDb, openStateDb, saveArchiveToDb, saveStateToDb, setDbMeta, sqliteDbPath } from "./store-sqlite.mjs";
 import {
-  CLOSED_TASK_STATUSES, DECISION_STATUS, DECISION_STATUSES, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, EVIDENCE_KIND, EVIDENCE_KINDS, EVIDENCE_RESULT, EVIDENCE_RESULTS,
+  ARTIFACT, ARTIFACTS, CLOSED_TASK_STATUSES, DECISION_STATUS, DECISION_STATUSES, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, EVIDENCE_KIND, EVIDENCE_KINDS, EVIDENCE_RESULT, EVIDENCE_RESULTS,
   GATE, GATES, HANDOFF_KIND, HANDOFF_KINDS, ID_PATTERN, ITEM_STATUS, ITEM_STATUSES, LANGUAGES, LESSON_DISPOSITION, LESSON_DISPOSITIONS, LOOP_MODE, NEXT_ACTION,
-  OUTPUT_FORMAT, PHASE, PHASES, PHASE_GATE, RISK_LEVELS, TASK_COMMIT_FIELDS, TASK_STATUS, TASK_STATUSES, TASK_TYPES, TERMINAL_TASK_STATUSES,
+  OPEN_ITEM_STATUSES, OUTPUT_FORMAT, PHASE, PHASES, PHASE_GATE, RISK_LEVELS, SETTLED_ITEM_STATUSES, STATE_SCHEMA_VERSION, SUMMARY_SOURCE, SUPPORTED_STATE_SCHEMA_VERSIONS,
+  TASK_COMMIT_FIELDS, TASK_STATUS, TASK_STATUSES, TASK_TYPES, TERMINAL_TASK_STATUSES, VERIFICATION_EVIDENCE_KINDS,
 } from "./constants/index.mjs";
 
-/** Diagnostic codes raised by the lifecycle store (those shared across modules live in DIAGNOSTIC_CODE). */
-const DIAGNOSTIC = Object.freeze({
-  STATE_TRANSITION: "STATE_TRANSITION",
-  G0_APPROVAL: "G0_APPROVAL",
-  G1_APPROVAL: "G1_APPROVAL",
-  G2_APPROVAL: "G2_APPROVAL",
-  VERIFY_EVIDENCE: "VERIFY_EVIDENCE",
-  REVIEW_EVIDENCE: "REVIEW_EVIDENCE",
-  LESSON_DISPOSITION: "LESSON_DISPOSITION",
-  PARTITION_SCOPE: "PARTITION_SCOPE",
-  PARTITION_OVERLAP: "PARTITION_OVERLAP",
-  ARTIFACT_REFERENCE: "ARTIFACT_REFERENCE",
-  ARTIFACT_MISSING: "ARTIFACT_MISSING",
-  ARTIFACT_UNSAFE: "ARTIFACT_UNSAFE",
-  TASK_UNKNOWN: "TASK_UNKNOWN",
-  GATE_STATE: "GATE_STATE",
-  TASK_TERMINAL: "TASK_TERMINAL",
-  TASK_HANDOFF: "TASK_HANDOFF",
-  TASK_ID: "TASK_ID",
-  TASK_FIELDS: "TASK_FIELDS",
-  INTENT_HEADING: "INTENT_HEADING",
-  DESIGN_HEADING: "DESIGN_HEADING",
-  TASKS_OPEN: "TASKS_OPEN",
-  REPAIR_BOUND: "REPAIR_BOUND",
-  GATE_OK: "GATE_OK",
-});
-/** Evidence kinds that verify build output. */
-const VERIFICATION_EVIDENCE_KINDS = Object.freeze([EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT]);
-/** Execution item statuses that no longer block a gate. */
-const SETTLED_ITEM_STATUSES = Object.freeze([ITEM_STATUS.DONE, ITEM_STATUS.DEFERRED]);
-/** Execution item statuses that still need work. */
-const OPEN_ITEM_STATUSES = Object.freeze([ITEM_STATUS.TODO, ITEM_STATUS.IN_PROGRESS]);
-/** Where a task summary comes from. */
-const SUMMARY_SOURCE = Object.freeze({ ACTIVE: "active", ARCHIVE: "archive" });
 /** Area bucket for verification failures that name no area. */
 const UNSCOPED_AREA = "unscoped";
 /** Wildcard accepted in agentic memory phases and areas. */
@@ -156,7 +123,7 @@ const validateArchiveSummary = (id, item) => {
 
 export const validateState = (value) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Workflow state must be an object");
-  if (![1, 2, 3, 4].includes(Number(value.schemaVersion)) || !value.tasks || typeof value.tasks !== "object" || Array.isArray(value.tasks)) throw new Error("Unsupported workflow state schema");
+  if (!SUPPORTED_STATE_SCHEMA_VERSIONS.includes(Number(value.schemaVersion)) || !value.tasks || typeof value.tasks !== "object" || Array.isArray(value.tasks)) throw new Error("Unsupported workflow state schema");
   if (Number(value.schemaVersion) >= 3 && (!value.archive || typeof value.archive !== "object" || Array.isArray(value.archive))) throw new Error("Schema v3+ requires an archive catalog");
   if (Number(value.schemaVersion) < 3 && value.archive !== undefined) throw new Error("Legacy workflow state cannot contain an archive catalog");
   if (Number(value.schemaVersion) < 4 && Object.values(value.tasks).some((task) => task?.legacyG2Wait !== undefined)) throw new Error("Legacy G2 wait markers require schema v4");
@@ -179,7 +146,7 @@ export const lessonIndexPath = (root) => join(resolve(root), ".agents/data/lesso
 export const memoryRegistryPath = (root) => join(resolve(root), ".agents/data/memory/agentic-memory.json");
 export const stateLockPath = (root) => join(resolve(root), ".agents/data/state/.aidlc-state.lock");
 const stateLockGuardPath = (root) => join(resolve(root), ".agents/data/state/.aidlc-state.lock.guard");
-export const emptyState = () => ({ schemaVersion: 4, tasks: {}, archive: {} });
+export const emptyState = () => ({ schemaVersion: STATE_SCHEMA_VERSION, tasks: {}, archive: {} });
 export const legacyG2WaitSource = "schema-v4-migration";
 export const emptyMemoryRegistry = () => ({ schemaVersion: 1, entries: [], retired: [] });
 
@@ -342,8 +309,8 @@ export const stampLegacyG2Waits = (state) => {
 };
 
 export const migrateState = (root, state = loadState(root)) => {
-  if (state.schemaVersion === 4) return { migrated: false, archived: [], stamped: [] };
-  const next = { schemaVersion: 4, tasks: {}, archive: {} }; const records = [];
+  if (state.schemaVersion === STATE_SCHEMA_VERSION) return { migrated: false, archived: [], stamped: [] };
+  const next = { schemaVersion: STATE_SCHEMA_VERSION, tasks: {}, archive: {} }; const records = [];
   for (const task of Object.values(state.tasks)) {
     if (!terminal(task)) next.tasks[task.id] = task;
     else { const content = taskRecordContent(task); const summary = archivedSummary(task, content); next.archive[task.id] = summary; records.push({ path: summary.record, content }); }
@@ -369,11 +336,11 @@ export const isLegacyG2Wait = (task) => task.legacyG2Wait !== undefined && task.
 
 export const transitionDiagnostics = (task, target) => {
   const diagnostics = []; const expected = PHASES.indexOf(task.phase) + 1;
-  if (target === task.phase || PHASES.indexOf(target) !== expected) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.STATE_TRANSITION, message: `Cannot transition ${task.phase} → ${target}` });
-  if (target === PHASE.PLAN && !hasApproval(task, GATE.G0_CONFIRM)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.G0_APPROVAL, message: "G0 approval evidence is required" });
-  if (target === PHASE.BUILD) { if (!hasApproval(task, GATE.G1_REVIEW)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.G1_APPROVAL, message: "G1 approval evidence is required" }); for (const decision of task.decisions) if (decision.status === DECISION_STATUS.UNRESOLVED) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.UNRESOLVED_DECISION, message: `Decision ${decision.id} is unresolved` }); }
-  if (target === PHASE.WRAP) { if (!hasVerification(task)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.VERIFY_EVIDENCE, message: "Latest current-build verification evidence must pass for every affected area" }); if (!hasReview(task)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.REVIEW_EVIDENCE, message: "Latest current-build code-review evidence must pass" }); if (!hasCurrentBuildApproval(task, GATE.G2_CODEREVIEW)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.G2_APPROVAL, message: "Current-build G2 approval evidence is required" }); }
-  if (target === PHASE.DONE && !task.lessonDisposition) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.LESSON_DISPOSITION, message: "Wrap must record lessons or an explicit no-lesson disposition" });
+  if (target === task.phase || PHASES.indexOf(target) !== expected) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.STATE_TRANSITION, message: `Cannot transition ${task.phase} → ${target}` });
+  if (target === PHASE.PLAN && !hasApproval(task, GATE.G0_CONFIRM)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.G0_APPROVAL, message: "G0 approval evidence is required" });
+  if (target === PHASE.BUILD) { if (!hasApproval(task, GATE.G1_REVIEW)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.G1_APPROVAL, message: "G1 approval evidence is required" }); for (const decision of task.decisions) if (decision.status === DECISION_STATUS.UNRESOLVED) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.UNRESOLVED_DECISION, message: `Decision ${decision.id} is unresolved` }); }
+  if (target === PHASE.WRAP) { if (!hasVerification(task)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.VERIFY_EVIDENCE, message: "Latest current-build verification evidence must pass for every affected area" }); if (!hasReview(task)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.REVIEW_EVIDENCE, message: "Latest current-build code-review evidence must pass" }); if (!hasCurrentBuildApproval(task, GATE.G2_CODEREVIEW)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.G2_APPROVAL, message: "Current-build G2 approval evidence is required" }); }
+  if (target === PHASE.DONE && !task.lessonDisposition) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.LESSON_DISPOSITION, message: "Wrap must record lessons or an explicit no-lesson disposition" });
   return diagnostics;
 };
 
@@ -439,10 +406,10 @@ export const concurrentItemPairs = (task) => {
 export const partitionDiagnostics = (task, { strict = true } = {}) => {
   const level = strict ? DIAGNOSTIC_LEVEL.ERROR : DIAGNOSTIC_LEVEL.WARN; const diagnostics = [];
   const unscoped = task.tasks.filter((item) => !SETTLED_ITEM_STATUSES.includes(item.status) && !(Array.isArray(item.ownedPaths) && item.ownedPaths.length));
-  if (unscoped.length) diagnostics.push({ level, code: DIAGNOSTIC.PARTITION_SCOPE, message: `Build items need owned paths (--owns) for parallel workers: ${unscoped.map((item) => item.id).join(", ")}` });
+  if (unscoped.length) diagnostics.push({ level, code: DIAGNOSTIC_CODE.PARTITION_SCOPE, message: `Build items need owned paths (--owns) for parallel workers: ${unscoped.map((item) => item.id).join(", ")}` });
   for (const [a, b] of concurrentItemPairs(task)) {
     const shared = (a.ownedPaths ?? []).filter((path) => (b.ownedPaths ?? []).some((other) => pathOverlaps(path, other)));
-    if (shared.length) diagnostics.push({ level, code: DIAGNOSTIC.PARTITION_OVERLAP, message: `Items ${a.id} and ${b.id} can run concurrently but both own ${shared.join(", ")}; split the paths or add --depends-on` });
+    if (shared.length) diagnostics.push({ level, code: DIAGNOSTIC_CODE.PARTITION_OVERLAP, message: `Items ${a.id} and ${b.id} can run concurrently but both own ${shared.join(", ")}; split the paths or add --depends-on` });
   }
   return diagnostics;
 };
@@ -530,8 +497,8 @@ export const renderViews = (root, state = loadState(root), selected = Object.val
 
 const safeArtifactTarget = (root, path) => { assertNoSymlinkPath(root, path); return join(resolve(root), path); };
 const artifactContent = (root, path) => { if (!path) return undefined; try { const target = safeArtifactTarget(root, path); return existsSync(target) ? readFileSync(target, "utf8") : undefined; } catch { return undefined; } /* intentional: unreadable/unsafe artifact is treated as absent */ };
-const artifactDiagnostics = (root, task, names) => names.flatMap((name) => { const path = task.artifacts[name]; if (!path) return [{ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.ARTIFACT_REFERENCE, message: `${name} artifact is not referenced` }]; try { return existsSync(safeArtifactTarget(root, path)) ? [] : [{ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.ARTIFACT_MISSING, message: `${path} does not exist` }]; } catch (error) { return [{ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.ARTIFACT_UNSAFE, message: error instanceof Error ? error.message : String(error) }]; } });
-export const checkGate = (root, state, taskId, gate) => { const task = state.tasks[taskId]; if (!task) return [{ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.TASK_UNKNOWN, message: `Unknown active task: ${taskId}` }]; const diagnostics = []; if (task.gate !== gate) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.GATE_STATE, message: `Task is at ${task.gate}, not ${gate}` }); if (CLOSED_TASK_STATUSES.includes(task.status)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.TASK_TERMINAL, message: `Terminal task cannot approve ${gate}` }); if (task.handoff) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.TASK_HANDOFF, message: `Task has unresolved handoff: ${task.handoff.reason}` }); if (task.id !== taskId) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.TASK_ID, message: "Task key and id differ" }); if (!task.title.trim() || !task.areas.length) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.TASK_FIELDS, message: "Task title and affected areas are required" }); if (gate === GATE.G0_CONFIRM) { diagnostics.push(...artifactDiagnostics(root, task, ["intent"])); const content = artifactContent(root, task.artifacts.intent); if (content !== undefined) for (const heading of ["## 📋 Problem", "## 🗺️ Affected areas", "## 💭 Assumptions", "## ❓ Open questions", "## 🎯 Scope"]) if (!content.includes(heading)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.INTENT_HEADING, message: `Intent is missing ${heading}` }); } if (gate === GATE.G1_REVIEW) { diagnostics.push(...artifactDiagnostics(root, task, ["intent", "design", "workplan"])); diagnostics.push(...transitionDiagnostics(task, PHASE.BUILD).filter((item) => item.code === DIAGNOSTIC_CODE.UNRESOLVED_DECISION)); const content = artifactContent(root, task.artifacts.design); if (content !== undefined) for (const heading of ["## 🧩 Solution per affected area", "## 📌 Spec traceability", "## 🔗 Cross-service contracts", "## ⚠️ Risks / edge cases"]) if (!content.includes(heading)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.DESIGN_HEADING, message: `Design is missing ${heading}` }); diagnostics.push(...partitionDiagnostics(task, { strict: loopPartitionStrict(root) })); } if (gate === GATE.G2_CODEREVIEW) { diagnostics.push(...artifactDiagnostics(root, task, ["intent", "design", "workplan"])); if (task.tasks.some((item) => !SETTLED_ITEM_STATUSES.includes(item.status))) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.TASKS_OPEN, message: "Build tasks remain open" }); for (const area of task.areas) if (!hasAreaVerification(task, area)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.VERIFY_EVIDENCE, message: `Latest post-G1 verification evidence must pass for affected area: ${area}` }); if (!hasReview(task)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.REVIEW_EVIDENCE, message: "Latest post-G1 code-review evidence must pass" }); const bounds = repairBounds(task); if (!isLegacyG2Wait(task) && (bounds.verifyExhausted || bounds.reviewExhausted)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC.REPAIR_BOUND, message: "Repair bound exhausted; record a durable handoff instead of presenting G2" }); } if (!diagnostics.some((item) => item.level === DIAGNOSTIC_LEVEL.ERROR)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.INFO, code: DIAGNOSTIC.GATE_OK, message: `${gate} checks passed for ${taskId}` }); return diagnostics; };
+const artifactDiagnostics = (root, task, names) => names.flatMap((name) => { const path = task.artifacts[name]; if (!path) return [{ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.ARTIFACT_REFERENCE, message: `${name} artifact is not referenced` }]; try { return existsSync(safeArtifactTarget(root, path)) ? [] : [{ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.ARTIFACT_MISSING, message: `${path} does not exist` }]; } catch (error) { return [{ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.ARTIFACT_UNSAFE, message: error instanceof Error ? error.message : String(error) }]; } });
+export const checkGate = (root, state, taskId, gate) => { const task = state.tasks[taskId]; if (!task) return [{ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.TASK_UNKNOWN, message: `Unknown active task: ${taskId}` }]; const diagnostics = []; if (task.gate !== gate) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.GATE_STATE, message: `Task is at ${task.gate}, not ${gate}` }); if (CLOSED_TASK_STATUSES.includes(task.status)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.TASK_TERMINAL, message: `Terminal task cannot approve ${gate}` }); if (task.handoff) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.TASK_HANDOFF, message: `Task has unresolved handoff: ${task.handoff.reason}` }); if (task.id !== taskId) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.TASK_ID, message: "Task key and id differ" }); if (!task.title.trim() || !task.areas.length) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.TASK_FIELDS, message: "Task title and affected areas are required" }); if (gate === GATE.G0_CONFIRM) { diagnostics.push(...artifactDiagnostics(root, task, [ARTIFACT.INTENT])); const content = artifactContent(root, task.artifacts.intent); if (content !== undefined) for (const heading of ["## 📋 Problem", "## 🗺️ Affected areas", "## 💭 Assumptions", "## ❓ Open questions", "## 🎯 Scope"]) if (!content.includes(heading)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.INTENT_HEADING, message: `Intent is missing ${heading}` }); } if (gate === GATE.G1_REVIEW) { diagnostics.push(...artifactDiagnostics(root, task, ARTIFACTS)); diagnostics.push(...transitionDiagnostics(task, PHASE.BUILD).filter((item) => item.code === DIAGNOSTIC_CODE.UNRESOLVED_DECISION)); const content = artifactContent(root, task.artifacts.design); if (content !== undefined) for (const heading of ["## 🧩 Solution per affected area", "## 📌 Spec traceability", "## 🔗 Cross-service contracts", "## ⚠️ Risks / edge cases"]) if (!content.includes(heading)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.DESIGN_HEADING, message: `Design is missing ${heading}` }); diagnostics.push(...partitionDiagnostics(task, { strict: loopPartitionStrict(root) })); } if (gate === GATE.G2_CODEREVIEW) { diagnostics.push(...artifactDiagnostics(root, task, ARTIFACTS)); if (task.tasks.some((item) => !SETTLED_ITEM_STATUSES.includes(item.status))) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.TASKS_OPEN, message: "Build tasks remain open" }); for (const area of task.areas) if (!hasAreaVerification(task, area)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.VERIFY_EVIDENCE, message: `Latest post-G1 verification evidence must pass for affected area: ${area}` }); if (!hasReview(task)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.REVIEW_EVIDENCE, message: "Latest post-G1 code-review evidence must pass" }); const bounds = repairBounds(task); if (!isLegacyG2Wait(task) && (bounds.verifyExhausted || bounds.reviewExhausted)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.ERROR, code: DIAGNOSTIC_CODE.REPAIR_BOUND, message: "Repair bound exhausted; record a durable handoff instead of presenting G2" }); } if (!diagnostics.some((item) => item.level === DIAGNOSTIC_LEVEL.ERROR)) diagnostics.push({ level: DIAGNOSTIC_LEVEL.INFO, code: DIAGNOSTIC_CODE.GATE_OK, message: `${gate} checks passed for ${taskId}` }); return diagnostics; };
 const gateTarget = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP };
 export const approveAndAdvance = (root, state, taskId, gate, source, recordedAt = new Date().toISOString()) => { const task = state.tasks[taskId]; if (!task) throw new Error(`Unknown active task: ${taskId}`); if (CLOSED_TASK_STATUSES.includes(task.status) || task.handoff) throw new Error(`Terminal or handed-off task cannot approve ${gate}`); const target = gateTarget[gate]; if (!target) throw new Error(`Gate ${gate} cannot be approved`); if (task.phase === target) return { task, nextAction: nextAction(task, root), idempotent: true }; if (task.gate !== gate || task.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error(`Task must be blocked_on_user at ${gate}`); const errors = checkGate(root, state, taskId, gate).filter((item) => item.level === DIAGNOSTIC_LEVEL.ERROR); if (errors.length) throw new Error(errors.map((item) => item.message).join("; ")); task.evidence.push({ kind: EVIDENCE_KIND.APPROVAL, gate, result: EVIDENCE_RESULT.PASS, source, recordedAt }); transitionTask(state, taskId, target); return { task, nextAction: nextAction(task, root), idempotent: false }; };
 export const formatDiagnostics = (diagnostics) => diagnostics.map((item) => `${item.level} ${item.code}: ${item.message}`).join("\n");

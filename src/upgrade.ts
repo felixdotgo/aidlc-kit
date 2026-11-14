@@ -2,7 +2,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { dirname, join, resolve } from "node:path";
 import { findAdapter, resolvedAdapters } from "./adapters.js";
 import { legacyV021AdapterContents, legacyV021Hashes } from "./legacy.js";
-import { FILE_STRATEGY, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
+import { FILE_OWNER, FILE_STRATEGY, INSTALL_FLOW, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { AgentId, FileSpec, LoopConfig, PlannedWrite, WorkflowManifest, WorkflowState } from "./model.js";
 import { planProjectLayoutMigration } from "./project-migration.js";
 import { legacyManifest, managedContentHash, planLoopSelection, planManagedWrites, preserveOwnedFile, readManifest, splitInventoryKey } from "./managed-planning.js";
@@ -12,9 +12,6 @@ import { prepareV4Migration, validateState } from "./state.js";
 import { contentHash, coreWorkflowFiles, initialProjectFiles, isExecutableAsset, manifestSpec } from "./workflow.js";
 import { migrateLegacyBoard } from "./upgrade-board.js";
 
-/** Owner id of lifecycle-state files; no shared constant exists for it yet. */
-const STATE_OWNER = Object.freeze({ AIDLC_STATE: "aidlc-state" });
-
 const safePath = (root: string, relative: string): string => resolveProjectPath(root, relative, "Unsafe upgrade path");
 const assertNoSymlinkPath = (root: string, relative: string): void => { resolveProjectPathWithoutSymlinks(root, relative, "Unsafe upgrade path", "Refusing to upgrade symlink path"); };
 
@@ -22,7 +19,7 @@ const assertNoSymlinkPath = (root: string, relative: string): void => { resolveP
 
 /** Upgrade's planning policy: ownership is proven against installed hashes and the frozen v0.2.1 baselines. */
 const upgradePlanPolicy = (installed: WorkflowManifest | undefined, legacy: boolean): UpgradePlanPolicy => ({
-  flow: "upgrade",
+  flow: INSTALL_FLOW.UPGRADE,
   installed,
   legacy,
   resolvePath: safePath,
@@ -70,8 +67,8 @@ const migrateCanonicalState = (project: string, plan: PlannedWrite[], canonicalS
   for (const record of migration.records) {
     assertNoSymlinkPath(project, record.path);
     const target = safePath(project, record.path);
-    if (!existsSync(target)) plan.push({ path: record.path, owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: record.content, action: PLAN_ACTION.MIGRATE, reason: "write immutable terminal task record" });
-    else if (readFileSync(target, "utf8") !== record.content) plan.push({ path: record.path, owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: record.content, action: PLAN_ACTION.CONFLICT, reason: "terminal task record conflicts with prior canonical content" });
+    if (!existsSync(target)) plan.push({ path: record.path, owner: FILE_OWNER.STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: record.content, action: PLAN_ACTION.MIGRATE, reason: "write immutable terminal task record" });
+    else if (readFileSync(target, "utf8") !== record.content) plan.push({ path: record.path, owner: FILE_OWNER.STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: record.content, action: PLAN_ACTION.CONFLICT, reason: "terminal task record conflicts with prior canonical content" });
   }
   const lessonIndex = plan.find((item) => item.path === ".agents/data/lessons/index.json");
   if (!lessonIndex) throw new Error("Lesson index plan is missing");
@@ -85,8 +82,8 @@ const migrateLegacyState = (project: string, plan: PlannedWrite[], legacy: boole
   if (!legacy || existsSync(safePath(project, ".agents/data/state/aidlc-state.json"))) return;
   const migration = migrateLegacyBoard(project);
   const compact = prepareV4Migration(migration.state);
-  plan.push({ path: ".agents/data/state/aidlc-state.json", owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: `${JSON.stringify(compact.state, null, 2)}\n`, action: PLAN_ACTION.MIGRATE, reason: "migrate legacy BOARD to canonical v4 state" });
-  for (const record of compact.records) plan.push({ path: record.path, owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: record.content, action: PLAN_ACTION.MIGRATE, reason: "preserve legacy terminal task as immutable record" });
+  plan.push({ path: ".agents/data/state/aidlc-state.json", owner: FILE_OWNER.STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: `${JSON.stringify(compact.state, null, 2)}\n`, action: PLAN_ACTION.MIGRATE, reason: "migrate legacy BOARD to canonical v4 state" });
+  for (const record of compact.records) plan.push({ path: record.path, owner: FILE_OWNER.STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: record.content, action: PLAN_ACTION.MIGRATE, reason: "preserve legacy terminal task as immutable record" });
   const lessonIndex = plan.find((item) => item.path === ".agents/data/lessons/index.json");
   if (lessonIndex) { lessonIndex.content = `${JSON.stringify(compact.lessonIndex, null, 2)}\n`; lessonIndex.action = PLAN_ACTION.MIGRATE; lessonIndex.reason = "build derived lesson index during legacy migration"; }
   for (const file of migration.files) plan.push({ ...file, action: PLAN_ACTION.MIGRATE, reason: "preserve legacy task prose in stable task directory" });
@@ -99,7 +96,7 @@ const removeLegacyBoard = (project: string, plan: PlannedWrite[]): void => {
   const stateItem = plan.find((item) => item.path === ".agents/data/state/aidlc-state.json");
   if (!stateItem) throw new Error("Canonical state must be present before removing legacy BOARD");
   validateState(JSON.parse(stateItem.content));
-  plan.push({ path: ".agents/data/state/BOARD.md", owner: STATE_OWNER.AIDLC_STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: "", action: PLAN_ACTION.DELETE, reason: "remove duplicate lifecycle-state projection after canonical JSON validation" });
+  plan.push({ path: ".agents/data/state/BOARD.md", owner: FILE_OWNER.STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: "", action: PLAN_ACTION.DELETE, reason: "remove duplicate lifecycle-state projection after canonical JSON validation" });
 };
 
 /* --- planUpgrade orchestration ------------------------------------------------ */

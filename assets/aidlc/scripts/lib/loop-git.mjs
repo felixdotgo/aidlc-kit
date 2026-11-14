@@ -9,15 +9,14 @@ import { join, resolve } from "node:path";
 import { isLoopProvider } from "./loop-drivers.mjs";
 import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { createWorkerSnapshot, inspectWorkerSnapshot } from "./loop-worker-snapshot.mjs";
-import { COMPLETION_MARKER, ID_PATTERN, PROVIDER } from "./constants/index.mjs";
+import { COMMAND_TIMEOUT_MS, COMPLETION_MARKER, ID_PATTERN, PROVIDER } from "./constants/index.mjs";
 
 const SHA = /^[0-9a-f]{40,64}$/;
-const GIT_TIMEOUT_MS = 30_000;
 const GIT_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,240}$/;
 
 function git(root, ...args) {
-  return execFileSync("git", args, { cwd: root, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  return execFileSync("git", args, { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 function validId(value, label) {
   if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`);
@@ -41,19 +40,19 @@ function scopes(input) {
 }
 function inScope(path, ownedPaths) { return ownedPaths.some((scope) => path === scope || path.startsWith(`${scope}/`)); }
 function changedPaths(root, base, head) {
-  const raw = execFileSync("git", ["diff", "--no-renames", "--name-only", "-z", base, head], { cwd: root, encoding: "buffer", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
+  const raw = execFileSync("git", ["diff", "--no-renames", "--name-only", "-z", base, head], { cwd: root, encoding: "buffer", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
   return raw.toString("utf8").split("\0").filter(Boolean).map((path) => validPath(path, "changed path")).sort();
 }
 function worktreePaths(root) {
-  const unstaged = execFileSync("git", ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"], { cwd: root, encoding: "buffer", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
-  const staged = execFileSync("git", ["diff", "--cached", "--no-ext-diff", "--no-renames", "--name-only", "-z", "HEAD"], { cwd: root, encoding: "buffer", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
-  const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], { cwd: root, encoding: "buffer", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
+  const unstaged = execFileSync("git", ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"], { cwd: root, encoding: "buffer", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
+  const staged = execFileSync("git", ["diff", "--cached", "--no-ext-diff", "--no-renames", "--name-only", "-z", "HEAD"], { cwd: root, encoding: "buffer", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
+  const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], { cwd: root, encoding: "buffer", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
   return [...new Set(Buffer.concat([unstaged, staged, untracked]).toString("utf8").split("\0").filter(Boolean).map((path) => validPath(path, "changed path")))].sort();
 }
 function worktreeFingerprint(root, paths) {
   // Hash the index as well as the worktree: a staged edit may differ from both
   // HEAD and the current file, even when the latter has been restored to HEAD.
-  const index = execFileSync("git", ["ls-files", "--stage", "-z"], { cwd: root, encoding: "buffer", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
+  const index = execFileSync("git", ["ls-files", "--stage", "-z"], { cwd: root, encoding: "buffer", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
   const files = paths.map((path) => {
     try {
       const target = join(root, path);
@@ -92,7 +91,7 @@ const TASK_RUNTIME_PATTERN = /^\.agents\/data\/tasks\/[^/]+\/runtime\//;
 export const isLoopOperationalPath = (path) => typeof path === "string" && (path.startsWith(LOOP_OPERATIONAL_PREFIX) || TASK_RUNTIME_PATTERN.test(path));
 function assertClean(root) {
   // Not via git(): its trim() would eat the leading status column of the first row.
-  const status = execFileSync("git", ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"] });
+  const status = execFileSync("git", ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"] });
   const dirty = status.split("\0").filter(Boolean).map((row) => row.slice(3)).filter((path) => !isLoopOperationalPath(path));
   if (dirty.length) throw new Error("Git worktree must be clean before handoff or integration");
 }
@@ -264,7 +263,7 @@ export function createIsolatedWorkerGitHandoff(options) {
     async prepare(job) {
       const checkout = await host.prepare(job);
       if (worktreePaths(checkout.root).length || git(checkout.root, "rev-parse", "HEAD") !== job.baseCommit) throw new Error("Existing worker checkout requires reconciliation");
-      const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: checkout.root, encoding: "utf8", timeout: GIT_TIMEOUT_MS }).split("\0").filter((path) => path && path !== ".agents/data" && !path.startsWith(".agents/data/"));
+      const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: checkout.root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS }).split("\0").filter((path) => path && path !== ".agents/data" && !path.startsWith(".agents/data/"));
       const snapshot = mkdtempSync(join(resolve(options.worktreesRoot), "snapshot-"));
       try { const baseline = createWorkerSnapshot(checkout.root, snapshot, tracked); return { root: snapshot, checkout, baseline }; }
       catch (error) { rmSync(snapshot, {recursive:true,force:true}); throw error; }

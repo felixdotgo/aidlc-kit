@@ -6,7 +6,7 @@ import { execFile, spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { TASK_STATUS, TRANSITION_MODE } from "../model.js";
+import { COMMAND_TIMEOUT_MS, LOOP_EVENT, TASK_STATUS, TRANSITION_MODE } from "../model.js";
 import { readRange } from "./files.js";
 import { daemonLockPath, daemonLogPath, eventsLogPath, loopArgs, loopDataDir, scrubbedEnv, stateScriptPath } from "./options.js";
 
@@ -61,10 +61,7 @@ export const daemonStatus = (root: string): DaemonStatus => {
 export interface DaemonError { taskId?: string; message: string; at?: string; failures?: number; retryInMs?: number }
 /** How much of the event-log tail the daemon health check scans. */
 const HEALTH_TAIL_BYTES = 64 * 1024;
-/** Event names the loop daemon writes to the event-log sidecar. */
-const DAEMON_EVENT = Object.freeze({ START: "daemon_start", POLL_ERROR: "daemon_poll_error", POLL: "daemon_poll", TURN: "daemon_turn", TURN_ERROR: "daemon_turn_error" } as const);
 /** Timeouts, in milliseconds, of child loop commands, and the output cap of a child process. */
-const LOOP_COMMAND_TIMEOUT_MS = 30000;
 const LOOP_STATUS_TIMEOUT_MS = 5000;
 const INTAKE_TIMEOUT_MS = 120000;
 const CHILD_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
@@ -104,16 +101,16 @@ export const daemonHealth = (root: string): DaemonError[] => {
       ...(typeof event.retryInMs === "number" ? { retryInMs: event.retryInMs } : {}),
     });
     switch (event.type) {
-      case DAEMON_EVENT.START: turnErrors.clear(); pollError = null; break;
-      case DAEMON_EVENT.POLL_ERROR: pollError = record(); break;
-      case DAEMON_EVENT.POLL: {
+      case LOOP_EVENT.DAEMON_START: turnErrors.clear(); pollError = null; break;
+      case LOOP_EVENT.DAEMON_POLL_ERROR: pollError = record(); break;
+      case LOOP_EVENT.DAEMON_POLL: {
         pollError = null;
         const actionable = Array.isArray(event.actionable) ? event.actionable : [];
         for (const id of [...turnErrors.keys()]) if (!actionable.includes(id)) turnErrors.delete(id);
         break;
       }
-      case DAEMON_EVENT.TURN: if (taskId) turnErrors.delete(taskId); break;
-      case DAEMON_EVENT.TURN_ERROR: if (taskId) turnErrors.set(taskId, record()); break;
+      case LOOP_EVENT.DAEMON_TURN: if (taskId) turnErrors.delete(taskId); break;
+      case LOOP_EVENT.DAEMON_TURN_ERROR: if (taskId) turnErrors.set(taskId, record()); break;
       default: break;
     }
   }
@@ -197,13 +194,13 @@ export const intakeTask = async (root: string, requirement: string, title?: stri
 };
 
 export const activateTask = async (root: string, taskId: string): Promise<unknown> =>
-  JSON.parse(await runNode(root, [stateScriptPath(root), "task", "status", taskId, "--status", TASK_STATUS.ACTIVE, "--root", root], { timeout: LOOP_COMMAND_TIMEOUT_MS })) as unknown;
+  JSON.parse(await runNode(root, [stateScriptPath(root), "task", "status", taskId, "--status", TASK_STATUS.ACTIVE, "--root", root], { timeout: COMMAND_TIMEOUT_MS })) as unknown;
 
 export const loopStatusJson = async (root: string, taskId: string): Promise<unknown> =>
   JSON.parse(await runNode(root, loopArgs(root, "status", taskId), { timeout: LOOP_STATUS_TIMEOUT_MS })) as unknown;
 
 export const approveGate = async (root: string, taskId: string, gate: string, source: string): Promise<unknown> =>
-  JSON.parse(await runNode(root, [stateScriptPath(root), "gate", "approve", taskId, "--gate", gate, "--source", source, "--root", root], { timeout: LOOP_COMMAND_TIMEOUT_MS })) as unknown;
+  JSON.parse(await runNode(root, [stateScriptPath(root), "gate", "approve", taskId, "--gate", gate, "--source", source, "--root", root], { timeout: COMMAND_TIMEOUT_MS })) as unknown;
 
 /** Human feedback keeps the task at its current gate. The audited status cancel
  * records `Cancelled gate wait at <gate>: <feedback>` evidence and sets the task
@@ -211,4 +208,4 @@ export const approveGate = async (root: string, taskId: string, gate: string, so
  * re-present the gate" prompt — the same mechanism as typing feedback in the
  * trusted terminal (`loop-gate.mjs`). It never approves anything. */
 export const feedbackGate = async (root: string, taskId: string, feedback: string, source: string): Promise<unknown> =>
-  JSON.parse(await runNode(root, [stateScriptPath(root), "task", "status", taskId, "--status", TASK_STATUS.ACTIVE, "--mode", TRANSITION_MODE.AUDITED, "--reason", feedback, "--source", source, "--root", root], { timeout: LOOP_COMMAND_TIMEOUT_MS })) as unknown;
+  JSON.parse(await runNode(root, [stateScriptPath(root), "task", "status", taskId, "--status", TASK_STATUS.ACTIVE, "--mode", TRANSITION_MODE.AUDITED, "--reason", feedback, "--source", source, "--root", root], { timeout: COMMAND_TIMEOUT_MS })) as unknown;

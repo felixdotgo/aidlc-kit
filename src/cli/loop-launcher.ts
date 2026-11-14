@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_UI_PORT, ENV, LOOP_MODE } from "../model.js";
+import { DEFAULT_HOST, DEFAULT_UI_PORT, ENV, LOOP_MODE } from "../model.js";
 import { packageVersion } from "../workflow.js";
 import { daemonHealth, daemonStatus, ensureDaemon, pidAlive, stopDaemon } from "../ui/daemon.js";
 import { daemonLogPath, loopDataDir, loopEntryPath, openBrowser, readCredentialFile, scrubbedEnv } from "../ui/options.js";
@@ -217,7 +217,7 @@ export const loopUp = async (args: string[]): Promise<void> => {
   // A daemon the dashboard starts later (New task after loop stop) loads the same env file.
   if (overlay[ENV.AIDLC_ENV_FILE]) process.env[ENV.AIDLC_ENV_FILE] = overlay[ENV.AIDLC_ENV_FILE];
   await serveDashboard({
-    root, host: parsed.values.get("--host") ?? "127.0.0.1", port, open: parsed.switches.has("--open"), record: true,
+    root, host: parsed.values.get("--host") ?? DEFAULT_HOST, port, open: parsed.switches.has("--open"), record: true,
     ...(parsed.values.has("--reviewer-token-file") ? { reviewerTokenFile: parsed.values.get("--reviewer-token-file") } : {}),
   });
   console.log("Dashboard stopped. The loop daemon keeps running; stop it with: loop down");

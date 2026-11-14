@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ENV, MCP_HTTP_TIMEOUT_MS } from "./constants/index.mjs";
+import { ENV, MCP_HTTP_TIMEOUT_MS, MCP_TOOL, STATE_COMMAND } from "./constants/index.mjs";
 
 const parseMessage = (body, contentType, id) => {
   if (contentType.includes("text/event-stream")) {
@@ -79,34 +79,34 @@ export const callRemoteTool = async (config, name, args = {}, fetchImpl = fetch)
 };
 
 export const createRemoteStateClient = (config, call = callRemoteTool) => ({
-  get: () => call(config, "state_get", { workspace: config.workspace }),
-  task: (taskId) => call(config, "task_get", { workspace: config.workspace, taskId, clientProjectRoot: config.projectRoot }),
-  apply: (expectedRevision, taskId, task) => call(config, "state_apply", {
+  get: () => call(config, MCP_TOOL.STATE_GET, { workspace: config.workspace }),
+  task: (taskId) => call(config, MCP_TOOL.TASK_GET, { workspace: config.workspace, taskId, clientProjectRoot: config.projectRoot }),
+  apply: (expectedRevision, taskId, task) => call(config, MCP_TOOL.STATE_APPLY, {
     workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), clientProjectRoot: config.projectRoot,
-    leadEpoch: config.leadEpoch, ...(config.leadOwnerToken ? { leadOwnerToken: config.leadOwnerToken } : {}), command: { type: "upsertTask", taskId, task }
+    leadEpoch: config.leadEpoch, ...(config.leadOwnerToken ? { leadOwnerToken: config.leadOwnerToken } : {}), command: { type: STATE_COMMAND.UPSERT_TASK, taskId, task }
   }),
-  snapshot: (expectedRevision, taskId, gate, reviewText, integrationCommit) => call(config, "gate_snapshot_put", {
+  snapshot: (expectedRevision, taskId, gate, reviewText, integrationCommit) => call(config, MCP_TOOL.GATE_SNAPSHOT_PUT, {
     workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), taskId,
     leadEpoch: config.leadEpoch, ...(config.leadOwnerToken ? { leadOwnerToken: config.leadOwnerToken } : {}), gate, reviewText, ...(integrationCommit ? { integrationCommit } : {})
   }),
-  featureGet: (featureId) => call(config, "feature_get", { workspace: config.workspace, featureId }),
-  featureReady: (featureId) => call(config, "feature_ready", { workspace: config.workspace, featureId }),
-  featureApply: (expectedRevision, feature) => call(config, "feature_apply", {
+  featureGet: (featureId) => call(config, MCP_TOOL.FEATURE_GET, { workspace: config.workspace, featureId }),
+  featureReady: (featureId) => call(config, MCP_TOOL.FEATURE_READY, { workspace: config.workspace, featureId }),
+  featureApply: (expectedRevision, feature) => call(config, MCP_TOOL.FEATURE_APPLY, {
     workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), feature
   }),
-  fleetGet: () => call(config, "fleet_get", { workspace: config.workspace }),
-  runClaim: (expectedRevision, taskId, leaseMs) => call(config, "run_claim", {
+  fleetGet: () => call(config, MCP_TOOL.FLEET_GET, { workspace: config.workspace }),
+  runClaim: (expectedRevision, taskId, leaseMs) => call(config, MCP_TOOL.RUN_CLAIM, {
     workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), taskId, leaseMs
   }),
-  runRelease: (expectedRevision, taskId, epoch) => call(config, "run_release", {
+  runRelease: (expectedRevision, taskId, epoch) => call(config, MCP_TOOL.RUN_RELEASE, {
     workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), taskId, epoch
   })
 });
 
 export const createRemoteReviewerClient = (config, call = callRemoteTool) => ({
-  get: () => call(config, "state_get", { workspace: config.workspace }),
-  inbox: () => call(config, "gate_inbox_get", { workspace: config.workspace }),
-  approve: (expectedRevision, taskId, snapshotId, source, integrationCommit) => call(config, "gate_approve", {
+  get: () => call(config, MCP_TOOL.STATE_GET, { workspace: config.workspace }),
+  inbox: () => call(config, MCP_TOOL.GATE_INBOX_GET, { workspace: config.workspace }),
+  approve: (expectedRevision, taskId, snapshotId, source, integrationCommit) => call(config, MCP_TOOL.GATE_APPROVE, {
     workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), taskId, snapshotId,
     source, clientProjectRoot: config.projectRoot, ...(integrationCommit ? { integrationCommit } : {})
   })

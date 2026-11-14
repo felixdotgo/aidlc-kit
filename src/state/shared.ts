@@ -7,13 +7,13 @@
 import * as canonicalModule from "../../assets/aidlc/scripts/lib/store.mjs";
 // allowJs infers types from the JS source; this facade owns the typing, so treat the module as untyped.
 const canonical: any = canonicalModule;
-import type { NEXT_ACTION, PHASE, TASK_STATUS } from "../model.js";
+import type { NEXT_ACTION, PHASE, SUMMARY_SOURCE, TASK_STATUS } from "../model.js";
 import type { AgenticMemoryEntry, AgenticMemoryRegistry, ArchivedTaskSummary, Diagnostic, Evidence, Gate, HandoffKind, LessonIndex, LessonIndexEntry, LessonRecord, Phase, TaskState, WorkflowState } from "../model.js";
 
 type ValueOf<T> = T[keyof T];
 
 export interface StateLockOptions { timeoutMs?: number; retryMs?: number; staleMs?: number; }
-export interface TaskSummary { id: string; title: string; phase: Phase; gate: Gate; status: TaskState["status"]; risk: TaskState["risk"]; areas: string[]; updatedAt: string; source: "active" | "archive" }
+export interface TaskSummary { id: string; title: string; phase: Phase; gate: Gate; status: TaskState["status"]; risk: TaskState["risk"]; areas: string[]; updatedAt: string; source: (typeof SUMMARY_SOURCE)[keyof typeof SUMMARY_SOURCE] }
 export interface RepairBounds { verifyFailures: Record<string, number>; reviewFailures: number; exhaustedAreas: string[]; verifyExhausted: boolean; reviewExhausted: boolean; }
 export type NextActionActions = Array<{ id: "reopen_g1" | "create_successor" | "supersede" | "close" | "record_handoff" | "resume"; command: string }>;
 export interface NextAction {

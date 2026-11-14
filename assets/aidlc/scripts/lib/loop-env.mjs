@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isLoopProvider } from "./loop-drivers.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
-import { ENV, LOOP_MODE, LOOP_ROLE, OPENCODE_MODEL_PATTERN, PROVIDER } from "./constants/index.mjs";
+import { ENV, ENV_SOURCE, LOOP_MODE, LOOP_ROLE, OPENCODE_MODEL_PATTERN, PROBLEM_LEVEL, PROVIDER } from "./constants/index.mjs";
 
 export const DEFAULT_ENV_FILE = ".agents/loop.env";
 const KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -27,7 +27,6 @@ const MAX_FILE_BYTES = 1024 * 1024;
 /** The only values a report may show; every other variable (any env-file key) is "set"/"missing". */
 const DISPLAY_KEYS = new Set([ENV.AIDLC_OPENCODE_MODEL, ENV.AIDLC_LOOP_EVENT_LOG, ENV.AIDLC_WORKER_DOCKER_IMAGE, ENV.AIDLC_LOCAL_WORKTREES_ROOT, ENV.AIDLC_ENV_FILE]);
 /** Where an environment value came from, as shown in the report. */
-const ENV_SOURCE = Object.freeze({ SHELL: "shell", FILE: "file", DERIVED: "derived", CONFIG: "config" });
 
 /** Codex/Claude model names: a non-empty name without spaces or control characters. */
 const MODEL_NAME = /^[^\s\x00-\x1f\x7f]{1,128}$/;
@@ -109,7 +108,7 @@ const readJson = (path, context, { jsonc = false } = {}) => {
   } catch (error) {
     // Never echo a parser message: V8 quotes the source text around the error, which may be a key.
     const reason = error instanceof SyntaxError ? "not valid JSON" : error instanceof Error ? error.message : String(error);
-    context.problems.push({ level: "warning", key: "", message: `ignored ${path}: ${reason}` });
+    context.problems.push({ level: PROBLEM_LEVEL.WARNING, key: "", message: `ignored ${path}: ${reason}` });
     return undefined;
   }
 };
@@ -173,10 +172,10 @@ const xdg = (env, name, home, fallback) => (env[name] && isAbsolute(env[name]) ?
 /** OpenCode `model`, following its documented precedence (later wins): global < OPENCODE_CONFIG < project. */
 function opencodeModel(context) {
   const { root, env, home } = context;
-  const configDir = join(xdg(env, "XDG_CONFIG_HOME", home, ".config"), "opencode");
+  const configDir = join(xdg(env, ENV.XDG_CONFIG_HOME, home, ".config"), "opencode");
   const candidates = [
     join(configDir, "opencode.json"), join(configDir, "opencode.jsonc"),
-    ...(env.OPENCODE_CONFIG ? [resolve(root, env.OPENCODE_CONFIG)] : []),
+    ...(env[ENV.OPENCODE_CONFIG] ? [resolve(root, env[ENV.OPENCODE_CONFIG])] : []),
     join(root, "opencode.json"), join(root, "opencode.jsonc"),
   ];
   let found;
@@ -191,29 +190,29 @@ function opencodeModel(context) {
 function providerCredentials(provider, env, context) {
   const { root, home } = context;
   if (provider === PROVIDER.OPENCODE) {
-    const path = join(xdg(env, "XDG_DATA_HOME", home, join(".local", "share")), "opencode", "auth.json");
+    const path = join(xdg(env, ENV.XDG_DATA_HOME, home, join(".local", "share")), "opencode", "auth.json");
     const auth = readJson(path, context);
     if (!auth || typeof auth !== "object") return [];
     const prefix = String(env[ENV.AIDLC_OPENCODE_MODEL] ?? "").split("/")[0];
     const keys = workerCredentialKeys(PROVIDER.OPENCODE, env);
     // The OpenCode Zen/Go key only stands in for OPENCODE_API_KEY, never for a provider's own key.
-    const ids = keys.includes("OPENCODE_API_KEY") ? [prefix, "opencode", "opencode-go"] : [prefix];
+    const ids = keys.includes(ENV.OPENCODE_API_KEY) ? [prefix, "opencode", "opencode-go"] : [prefix];
     const entry = ids.map((id) => auth[id]).find((value) => value?.type === "api" && typeof value.key === "string" && value.key);
     return entry ? keys.map((key) => ({ key, value: entry.key, source: `${ENV_SOURCE.DERIVED}:${path}` })) : [];
   }
   if (provider === PROVIDER.CODEX) {
-    const path = join(env.CODEX_HOME && isAbsolute(env.CODEX_HOME) ? env.CODEX_HOME : join(home, ".codex"), "auth.json");
+    const path = join(env[ENV.CODEX_HOME] && isAbsolute(env[ENV.CODEX_HOME]) ? env[ENV.CODEX_HOME] : join(home, ".codex"), "auth.json");
     const auth = readJson(path, context);
-    if (typeof auth?.OPENAI_API_KEY === "string" && auth.OPENAI_API_KEY) return [{ key: "OPENAI_API_KEY", value: auth.OPENAI_API_KEY, source: `${ENV_SOURCE.DERIVED}:${path}` }];
+    if (typeof auth?.OPENAI_API_KEY === "string" && auth.OPENAI_API_KEY) return [{ key: ENV.OPENAI_API_KEY, value: auth.OPENAI_API_KEY, source: `${ENV_SOURCE.DERIVED}:${path}` }];
     if (auth?.tokens) context.notes.push({ provider, message: "Codex is signed in with ChatGPT; Docker workers need an API key (codex login --with-api-key, or OPENAI_API_KEY in the env file)" });
     return [];
   }
   if (provider === PROVIDER.CLAUDE) {
-    const userDir = env.CLAUDE_CONFIG_DIR && isAbsolute(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : join(home, ".claude");
+    const userDir = env[ENV.CLAUDE_CONFIG_DIR] && isAbsolute(env[ENV.CLAUDE_CONFIG_DIR]) ? env[ENV.CLAUDE_CONFIG_DIR] : join(home, ".claude");
     let found = [];
     for (const path of [join(userDir, "settings.json"), join(root, ".claude", "settings.json"), join(root, ".claude", "settings.local.json")]) {
       const value = readJson(path, context)?.env?.ANTHROPIC_API_KEY;
-      if (typeof value === "string" && value) found = [{ key: "ANTHROPIC_API_KEY", value, source: `${ENV_SOURCE.DERIVED}:${path}` }];
+      if (typeof value === "string" && value) found = [{ key: ENV.ANTHROPIC_API_KEY, value, source: `${ENV_SOURCE.DERIVED}:${path}` }];
     }
     return found;
   }
@@ -222,8 +221,8 @@ function providerCredentials(provider, env, context) {
 
 /** True when `command` resolves on PATH (PATHEXT-aware on Windows). */
 export function hasCommand(command, env = process.env) {
-  const exts = process.platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];
-  return String(env.PATH ?? "").split(delimiter).filter(Boolean).some((dir) => exts.some((ext) => { try { return statSync(join(dir, command + ext)).isFile(); } catch { return false; } }));
+  const exts = process.platform === "win32" ? (env[ENV.PATHEXT] ?? ".EXE;.CMD;.BAT").split(";") : [""];
+  return String(env[ENV.PATH] ?? "").split(delimiter).filter(Boolean).some((dir) => exts.some((ext) => { try { return statSync(join(dir, command + ext)).isFile(); } catch { return false; } }));
 }
 
 /** Whether git would ignore the env file; outside a work tree there is nothing to commit. */
@@ -257,20 +256,20 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
   try {
     const text = readTrustedFile(envFile.path, context, { confine: true });
     if (text === undefined) {
-      if (envFile.explicit) problems.push({ level: "error", key: ENV.AIDLC_ENV_FILE, message: `env file not found: ${envFile.path}` });
+      if (envFile.explicit) problems.push({ level: PROBLEM_LEVEL.ERROR, key: ENV.AIDLC_ENV_FILE, message: `env file not found: ${envFile.path}` });
     } else {
       const values = parseEnvFile(text, relative(root, envFile.path) || envFile.path);
       fileKeys = Object.keys(values);
       for (const [key, value] of Object.entries(values)) if (value !== "") set(key, value, ENV_SOURCE.FILE);
-      if (!gitignored(root, envFile.path)) problems.push({ level: "warning", key: "", message: `${relative(root, envFile.path)} is not git-ignored; add "loop.env" to .agents/.gitignore so credentials are never committed` });
+      if (!gitignored(root, envFile.path)) problems.push({ level: PROBLEM_LEVEL.WARNING, key: "", message: `${relative(root, envFile.path)} is not git-ignored; add "loop.env" to .agents/.gitignore so credentials are never committed` });
     }
   } catch (error) {
-    problems.push({ level: "error", key: ENV.AIDLC_ENV_FILE, message: error instanceof Error ? error.message : String(error) });
+    problems.push({ level: PROBLEM_LEVEL.ERROR, key: ENV.AIDLC_ENV_FILE, message: error instanceof Error ? error.message : String(error) });
   }
 
-  if (mode !== LOOP_MODE.LOCAL && mode !== LOOP_MODE.FLEET) problems.push({ level: "error", key: "", message: 'loop.mode is off: set "loop": { "mode": "local", "lead": { "provider": "<codex|claude|opencode>" }, "workers": { "worker-a": { "provider": "<provider>" } } } in .agents/config.json, or run: aidlc-kit init --loop-mode local' });
-  else if (!roster.problems.length && (!providers.lead || !providers.workers.length)) problems.push({ level: "error", key: "", message: 'loop needs a lead and at least one worker, each { "provider": "<codex|claude|opencode>" }, in .agents/config.json' });
-  for (const message of roster.problems) problems.push({ level: "error", key: "", message });
+  if (mode !== LOOP_MODE.LOCAL && mode !== LOOP_MODE.FLEET) problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: 'loop.mode is off: set "loop": { "mode": "local", "lead": { "provider": "<codex|claude|opencode>" }, "workers": { "worker-a": { "provider": "<provider>" } } } in .agents/config.json, or run: aidlc-kit init --loop-mode local' });
+  else if (!roster.problems.length && (!providers.lead || !providers.workers.length)) problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: 'loop needs a lead and at least one worker, each { "provider": "<codex|claude|opencode>" }, in .agents/config.json' });
+  for (const message of roster.problems) problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message });
 
   set(ENV.AIDLC_LOOP_EVENT_LOG, join(root, ".agents", "data", "loop", "ui-events.jsonl"), ENV_SOURCE.DERIVED);
 
@@ -280,8 +279,8 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
     keys.add(ENV.AIDLC_OPENCODE_MODEL);
     if (!merged[ENV.AIDLC_OPENCODE_MODEL]) { const found = opencodeModel(context); if (found) set(ENV.AIDLC_OPENCODE_MODEL, found.value, found.source); }
     const model = merged[ENV.AIDLC_OPENCODE_MODEL];
-    if (model === "" && sources[ENV.AIDLC_OPENCODE_MODEL] === ENV_SOURCE.SHELL) problems.push({ level: "error", key: ENV.AIDLC_OPENCODE_MODEL, message: "AIDLC_OPENCODE_MODEL is exported empty in the shell, which overrides the env file and opencode.json: unset it or set provider/model" });
-    else if (model && !OPENCODE_MODEL_PATTERN.test(model)) problems.push({ level: "error", key: ENV.AIDLC_OPENCODE_MODEL, message: `AIDLC_OPENCODE_MODEL must look like provider/model[#variant] (from ${sources[ENV.AIDLC_OPENCODE_MODEL]})` });
+    if (model === "" && sources[ENV.AIDLC_OPENCODE_MODEL] === ENV_SOURCE.SHELL) problems.push({ level: PROBLEM_LEVEL.ERROR, key: ENV.AIDLC_OPENCODE_MODEL, message: "AIDLC_OPENCODE_MODEL is exported empty in the shell, which overrides the env file and opencode.json: unset it or set provider/model" });
+    else if (model && !OPENCODE_MODEL_PATTERN.test(model)) problems.push({ level: PROBLEM_LEVEL.ERROR, key: ENV.AIDLC_OPENCODE_MODEL, message: `AIDLC_OPENCODE_MODEL must look like provider/model[#variant] (from ${sources[ENV.AIDLC_OPENCODE_MODEL]})` });
   }
 
   // Per-agent model resolution: an agent's own `model` (specific) beats the shared
@@ -294,12 +293,12 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
     const label = agentId === LOOP_ROLE.LEAD ? "loop.lead" : `loop.workers.${agentId}`;
     if (entry !== undefined) {
       if (typeof entry.model !== "string" || !entry.model.trim()) {
-        problems.push({ level: "error", key: "", message: `${label}.model must be a non-empty string (.agents/config.json)` });
+        problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: `${label}.model must be a non-empty string (.agents/config.json)` });
         return undefined;
       }
       const model = entry.model.trim();
       if (provider === PROVIDER.OPENCODE ? !OPENCODE_MODEL_PATTERN.test(model) : !MODEL_NAME.test(model)) {
-        problems.push({ level: "error", key: "", message: provider === PROVIDER.OPENCODE ? `${label}.model must look like provider/model[#variant]` : `${label}.model must be a non-empty model name (at most 128 characters, no spaces)` });
+        problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: provider === PROVIDER.OPENCODE ? `${label}.model must look like provider/model[#variant]` : `${label}.model must be a non-empty model name (at most 128 characters, no spaces)` });
         return undefined;
       }
       return { model, source: ENV_SOURCE.CONFIG };
@@ -307,7 +306,7 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
     if (provider !== PROVIDER.OPENCODE) return undefined; // provider default
     const model = merged[ENV.AIDLC_OPENCODE_MODEL];
     if (!model) {
-      problems.push({ level: "error", key: ENV.AIDLC_OPENCODE_MODEL, message: `opencode ${agentId === LOOP_ROLE.LEAD ? "lead" : `worker ${agentId}`} needs a model: add ${label}.model to .agents/config.json, AIDLC_OPENCODE_MODEL=<provider/model> to ${relative(root, envFile.path)}, or set "model" in opencode.json (list models with: opencode models)` });
+      problems.push({ level: PROBLEM_LEVEL.ERROR, key: ENV.AIDLC_OPENCODE_MODEL, message: `opencode ${agentId === LOOP_ROLE.LEAD ? "lead" : `worker ${agentId}`} needs a model: add ${label}.model to .agents/config.json, AIDLC_OPENCODE_MODEL=<provider/model> to ${relative(root, envFile.path)}, or set "model" in opencode.json (list models with: opencode models)` });
       return undefined;
     }
     return { model, source: sources[ENV.AIDLC_OPENCODE_MODEL] ?? ENV_SOURCE.SHELL };
@@ -334,12 +333,12 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
       keys.add(key);
       if (!merged[key]) {
         const note = notes.find((entry) => entry.provider === provider);
-        problems.push({ level: "warning", key, message: note ? note.message : `${provider} workers need ${key} for the build phase: add it to ${relative(root, envFile.path)}` });
+        problems.push({ level: PROBLEM_LEVEL.WARNING, key, message: note ? note.message : `${provider} workers need ${key} for the build phase: add it to ${relative(root, envFile.path)}` });
       }
     }
   }
 
-  if (mode === LOOP_MODE.LOCAL && !commandExists("docker", merged)) problems.push({ level: "warning", key: "", message: "docker was not found on PATH; local workers run in Docker during the build phase" });
+  if (mode === LOOP_MODE.LOCAL && !commandExists("docker", merged)) problems.push({ level: PROBLEM_LEVEL.WARNING, key: "", message: "docker was not found on PATH; local workers run in Docker during the build phase" });
   for (const key of [ENV.AIDLC_WORKER_DOCKER_IMAGE, ENV.AIDLC_LOCAL_WORKTREES_ROOT, ...fileKeys]) if (merged[key]) keys.add(key);
 
   const entries = [...keys].map((key) => {
@@ -353,7 +352,7 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
   // billing). Env-file keys are explicit, like shell exports, and reach the lead too.
   const leadExclude = [...workerKeys].filter((key) => key in applied && String(sources[key]).startsWith(`${ENV_SOURCE.DERIVED}:`));
   if (leadExclude.length) applied[ENV.AIDLC_LEAD_ENV_EXCLUDE] = leadExclude.join(",");
-  return { root, mode, providers: providers.all, envFile: { path: envFile.path, explicit: envFile.explicit, loaded: fileKeys.length > 0 || existsSync(envFile.path) }, entries, models: modelMap, problems, applied, ok: !problems.some((problem) => problem.level === "error") };
+  return { root, mode, providers: providers.all, envFile: { path: envFile.path, explicit: envFile.explicit, loaded: fileKeys.length > 0 || existsSync(envFile.path) }, entries, models: modelMap, problems, applied, ok: !problems.some((problem) => problem.level === PROBLEM_LEVEL.ERROR) };
 }
 
 /** A report safe to print: the `applied` values are dropped. */
@@ -369,7 +368,7 @@ export function formatLoopEnvReport(report) {
     const shown = !entry.set ? "missing" : entry.secret ? "set" : entry.value;
     lines.push(`  ${entry.set ? "✓" : "✗"} ${entry.key.padEnd(width)}  ${shown}${entry.source ? `  [${entry.source}]` : ""}`);
   }
-  for (const problem of report.problems) lines.push(`  ${problem.level === "error" ? "ERROR" : "WARN "} ${problem.message}`);
+  for (const problem of report.problems) lines.push(`  ${problem.level === PROBLEM_LEVEL.ERROR ? "ERROR" : "WARN "} ${problem.message}`);
   if (report.ok) lines.push("  ready: the daemon can start");
   return lines.join("\n");
 }

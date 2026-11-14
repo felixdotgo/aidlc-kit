@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_UI_PORT, DIAGNOSTIC_LEVEL, ENV, LOOP_ACTION } from "../model.js";
+import { CLI_ACTION, DEFAULT_HOST, DEFAULT_UI_PORT, DIAGNOSTIC_LEVEL, ENV, LOOP_ACTION, PROBLEM_LEVEL } from "../model.js";
 import { doctor, doctorData, status, statusData } from "../installer.js";
 import { applyMcpSetup, planMcpSetup, type McpSetupOptions } from "../mcp-setup.js";
 import { loadProjectConfig, resolveProfiles } from "../profiles.js";
@@ -91,7 +91,7 @@ export const runUi = async (args: string[]): Promise<void> => {
   const port = Number(value(args, "--port") ?? DEFAULT_UI_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be an integer between 1 and 65535");
   await serveDashboard({
-    root: resolve(rootArg(args)), host: value(args, "--host") ?? "127.0.0.1", port, open: flags(args).has("--open"),
+    root: resolve(rootArg(args)), host: value(args, "--host") ?? DEFAULT_HOST, port, open: flags(args).has("--open"),
     ...(reviewerTokenFile ? { reviewerTokenFile } : {}),
   });
 };
@@ -113,7 +113,7 @@ export const runMcpSetup = async (args: string[]): Promise<void> => {
   console.log(`MCP setup written to ${plan.target}. MCP remains ${options.enable ? "enabled" : "disabled"}; start Docker explicitly with docker compose --env-file .env -f ${join(plan.target, "compose.yaml")} up -d.`);
 };
 
-export const runMcp = async (args: string[]): Promise<void> => { if (args[0] !== "setup") throw new Error("Unknown command: mcp"); return runMcpSetup(args); };
+export const runMcp = async (args: string[]): Promise<void> => { if (args[0] !== CLI_ACTION.SETUP) throw new Error("Unknown command: mcp"); return runMcpSetup(args); };
 
 export const runStatus = (args: string[]): void => {
   assertKnownOptions(args, STATUS_FLAGS);
@@ -129,7 +129,7 @@ export const runDoctor = (args: string[]): void => {
   if (flags(args).has("--json")) {
     const data = doctorData(root, strict);
     console.log(JSON.stringify(data));
-    if (data.level === "error") process.exitCode = 1;
+    if (data.level === PROBLEM_LEVEL.ERROR) process.exitCode = 1;
   } else {
     const result = doctor(root, strict);
     console.log(result);
@@ -145,4 +145,4 @@ export const runProfileValidate = (args: string[]): void => {
   console.log(`OK: ${profiles.map((item) => item.id).join(" → ")}`);
 };
 
-export const runProfile = (args: string[]): void => { if (args[0] !== "validate") throw new Error("Unknown command: profile"); return runProfileValidate(args); };
+export const runProfile = (args: string[]): void => { if (args[0] !== CLI_ACTION.VALIDATE) throw new Error("Unknown command: profile"); return runProfileValidate(args); };

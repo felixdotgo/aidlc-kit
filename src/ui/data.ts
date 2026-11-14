@@ -5,13 +5,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkGate, gateView } from "../gate.js";
-import { EVIDENCE_KIND, EVIDENCE_RESULT, GATE, LOOP_MODE, TASK_STATUS } from "../model.js";
+import { ARTIFACTS, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, LOOP_MODE, STATE_SCHEMA_VERSION, TASK_STATUS } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
 import { assertTaskArtifactPath, loadState, loadTask } from "../state.js";
 import { runNode } from "./daemon.js";
 import { loopArgs, uiMode, type UiOptions } from "./options.js";
-
-export const ARTIFACT_NAMES = ["intent", "design", "workplan"] as const;
 
 const FEEDBACK_DETAIL = /^Cancelled gate wait at (G0_confirm|G1_review|G2_codereview): /;
 
@@ -53,7 +51,7 @@ export const readUiState = async (options: UiOptions, maxAgeMs = 0): Promise<Wor
   return sharedFleetRead(`${options.root}\0tasks`, maxAgeMs, async () => {
     const parsed = JSON.parse(await runNode(options.root, loopArgs(options.root, "tasks"), { timeout: FLEET_READ_TIMEOUT_MS })) as { tasks?: TaskState[] };
     if (!Array.isArray(parsed.tasks)) throw new Error("Fleet task list is unavailable");
-    return { schemaVersion: 4, tasks: Object.fromEntries(parsed.tasks.map((task) => [task.id, task])), archive: {} } as WorkflowState;
+    return { schemaVersion: STATE_SCHEMA_VERSION, tasks: Object.fromEntries(parsed.tasks.map((task) => [task.id, task])), archive: {} } as WorkflowState;
   });
 };
 export const readUiTask = (options: UiOptions, id: string, state: WorkflowState): TaskState | undefined =>
@@ -77,9 +75,9 @@ export const taskGatePayload = async (options: UiOptions, id: string, known?: Wo
 };
 
 export const artifactPayload = (root: string, id: string, name: string, task: TaskState | undefined = loadTask(root, id)): { ok: boolean; error?: string; name?: string; content?: string } => {
-  if (!(ARTIFACT_NAMES as readonly string[]).includes(name)) return { ok: false, error: `Unknown artifact: ${name}` };
+  if (!(ARTIFACTS as readonly string[]).includes(name)) return { ok: false, error: `Unknown artifact: ${name}` };
   if (!task) return { ok: false, error: `Task not found: ${id}` };
-  const artifactPath = task.artifacts?.[name as (typeof ARTIFACT_NAMES)[number]];
+  const artifactPath = task.artifacts?.[name as (typeof ARTIFACTS)[number]];
   if (!artifactPath) return { ok: false, error: `Artifact ${name} not recorded for ${id}` };
   assertTaskArtifactPath(id, artifactPath);
   try {

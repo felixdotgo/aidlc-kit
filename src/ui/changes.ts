@@ -31,7 +31,7 @@ import type { TaskState, WorkflowState } from "../model.js";
 import { fleetGate, readUiState, readUiTask } from "./data.js";
 import { HTTP_STATUS } from "./http.js";
 import { scrubbedEnv, uiMode, type UiOptions } from "./options.js";
-import { DIFF_WHITESPACE } from "./ui-constants.js";
+import { CHANGE_FILE_STATUS, CHANGE_SOURCE, DIFF_WHITESPACE } from "./ui-constants.js";
 
 export { ID_PATTERN };
 export const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
@@ -49,7 +49,6 @@ export const INTEGRATION_ITEM = "integration";
 export const TASK_RANGE_ITEM = "task";
 
 /** Where a changes payload came from. */
-const CHANGE_SOURCE = Object.freeze({ ASSIGNMENTS: "assignments", FLEET: "fleet", TASK_RANGE: "task-range", WORKING_TREE: "working-tree", NONE: "none" } as const);
 export type ChangeSource = (typeof CHANGE_SOURCE)[keyof typeof CHANGE_SOURCE];
 /** `whitespaceOnly`: listed by git but without a diff while whitespace is ignored (`ws=ignore`). */
 export interface ChangedFile { path: string; oldPath?: string; status: string; added: number; removed: number; binary: boolean; whitespaceOnly?: boolean }
@@ -57,8 +56,8 @@ export interface ChangedFile { path: string; oldPath?: string; status: string; a
 export interface ChangeItem { itemId: string; workerId?: string; commit: string; base?: string; files: ChangedFile[]; patch: string; truncated: boolean; note?: string; patchOmitted?: boolean; workingTree?: true }
 export interface ChangesPayload { ok: true; source: ChangeSource; items: ChangeItem[]; note?: string }
 export type ChangesResult =
-  | { status: 200; payload: ChangesPayload; task: TaskState; state: WorkflowState }
-  | { status: 400 | 404; payload: { ok: false; error: string } };
+  | { status: typeof HTTP_STATUS.OK; payload: ChangesPayload; task: TaskState; state: WorkflowState }
+  | { status: typeof HTTP_STATUS.BAD_REQUEST | typeof HTTP_STATUS.NOT_FOUND; payload: { ok: false; error: string } };
 /** Request options beyond the ids: `ws` is the raw `?ws=` query value (only `ignore` is accepted). */
 export interface ChangesQuery { ws?: string | null }
 
@@ -117,7 +116,7 @@ const firstParent = async (root: string, full: string): Promise<string | undefin
  * Parsing `-z` output
  * ------------------------------------------------------------------------- */
 
-const STATUS_NAMES: Record<string, string> = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type-changed", U: "unmerged", X: "unknown" };
+const STATUS_NAMES: Record<string, string> = { A: CHANGE_FILE_STATUS.ADDED, M: CHANGE_FILE_STATUS.MODIFIED, D: CHANGE_FILE_STATUS.DELETED, R: CHANGE_FILE_STATUS.RENAMED, C: CHANGE_FILE_STATUS.COPIED, T: CHANGE_FILE_STATUS.TYPE_CHANGED, U: CHANGE_FILE_STATUS.UNMERGED, X: CHANGE_FILE_STATUS.UNKNOWN };
 
 /** `--name-status -z`: `S\0path\0` or `R<score>\0old\0new\0`. */
 export const parseNameStatus = (raw: string): Array<{ status: string; path: string; oldPath?: string }> => {
@@ -126,7 +125,7 @@ export const parseNameStatus = (raw: string): Array<{ status: string; path: stri
   for (let i = 0; i < tokens.length;) {
     const code = tokens[i++] ?? "";
     if (!code) continue;
-    const status = STATUS_NAMES[code[0] ?? ""] ?? "modified";
+    const status = STATUS_NAMES[code[0] ?? ""] ?? CHANGE_FILE_STATUS.MODIFIED;
     if (code[0] === "R" || code[0] === "C") {
       const oldPath = tokens[i++]; const path = tokens[i++];
       if (oldPath === undefined || path === undefined) break;
@@ -344,7 +343,7 @@ const assignmentItem = async (root: string, record: AssignmentRecord, flags: str
 const untrackedFiles = async (root: string): Promise<{ files: ChangedFile[]; overflow: boolean } | { error: string }> => {
   const status = await runGit(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
   if (!status.ok && !status.overflow) return { error: gitFailure(status, "the working tree") };
-  return { files: parseUntracked(status.stdout.toString("utf8")).map((path) => ({ path, status: "untracked", added: 0, removed: 0, binary: false })), overflow: status.overflow };
+  return { files: parseUntracked(status.stdout.toString("utf8")).map((path) => ({ path, status: CHANGE_FILE_STATUS.UNTRACKED, added: 0, removed: 0, binary: false })), overflow: status.overflow };
 };
 
 const workingTreeItem = async (root: string, flags: string[]): Promise<ChangeItem> => {

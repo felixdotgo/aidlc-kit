@@ -47,3 +47,40 @@ export const CORE_OWNER = Object.freeze(/** @type {const} */ ({
   AIDLC_CORE: "aidlc-core",
 }));
 export const CORE_OWNERS = Object.freeze(Object.values(CORE_OWNER));
+
+/** Owner ids of installed files. */
+export const FILE_OWNER = Object.freeze(/** @type {const} */ ({
+  PROJECT: "aidlc-project",
+  STATE: "aidlc-state",
+  MEMORY: "aidlc-memory",
+  CORE: "aidlc-core",
+}));
+export const FILE_OWNERS = Object.freeze(Object.values(FILE_OWNER));
+
+/** Install planning flows. */
+export const INSTALL_FLOW = Object.freeze(/** @type {const} */ ({
+  INIT: "init",
+  UPGRADE: "upgrade",
+}));
+export const INSTALL_FLOWS = Object.freeze(Object.values(INSTALL_FLOW));
+
+/** Outcomes of reading the workflow manifest file. */
+export const MANIFEST_READ_STATUS = Object.freeze(/** @type {const} */ ({
+  PARSED: "parsed",
+  MISSING: "missing",
+  INVALID: "invalid",
+}));
+export const MANIFEST_READ_STATUSES = Object.freeze(Object.values(MANIFEST_READ_STATUS));
+
+/** Tracker providers. */
+export const TRACKER_PROVIDER = Object.freeze(/** @type {const} */ ({
+  BACKLOG: "backlog",
+}));
+export const TRACKER_PROVIDERS = Object.freeze(Object.values(TRACKER_PROVIDER));
+
+/** Tracker workflows. */
+export const TRACKER_WORKFLOW = Object.freeze(/** @type {const} */ ({
+  WATERFALL: "waterfall",
+  SCRUM: "scrum",
+}));
+export const TRACKER_WORKFLOWS = Object.freeze(Object.values(TRACKER_WORKFLOW));

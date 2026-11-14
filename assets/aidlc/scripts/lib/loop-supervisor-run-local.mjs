@@ -13,10 +13,8 @@ import { ASSIGNMENT_STATE_LABELS, effectiveAssignmentState, reconcileLocalAssign
 import { ensureWorkerImage, defaultWorkerImageTag } from "./loop-worker-image.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
 import { agentModel } from "./loop-env.mjs";
-import { COMPLETION_MARKER, CLAIM_STATUS, ENV, ID_PATTERN, ITEM_STATUS, LOOP_MODE, LOOP_ROLE, LOOP_RUN_STATE, NEXT_ACTION, PHASE, PROVIDER, TASK_STATUS } from "./constants/index.mjs";
+import { COMMAND_TIMEOUT_MS, COMPLETION_MARKER, CLAIM_STATUS, ENV, ID_PATTERN, ITEM_STATUS, LOOP_EVENT, LOOP_MODE, LOOP_ROLE, LOOP_RUN_MODE, LOOP_RUN_STATE, NEXT_ACTION, PHASE, PROVIDER, TASK_STATUS } from "./constants/index.mjs";
 
-const RUN_MODE = Object.freeze({ RUN: "run", RESUME: "resume" });
-const COMMAND_TIMEOUT_MS = 30000;
 const COMMAND_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -37,8 +35,8 @@ export function createLocalLoopSupervisor({ root: rootInput, taskId, agent, limi
   const execute = async (mode) => {
     requireLocalAuthority();
     const record = getRecord();
-    if (mode === RUN_MODE.RUN && record) throw new Error("Local loop record already exists; use resume");
-    if (mode === RUN_MODE.RESUME && !record) throw new Error("Local loop record missing; use start");
+    if (mode === LOOP_RUN_MODE.RUN && record) throw new Error("Local loop record already exists; use resume");
+    if (mode === LOOP_RUN_MODE.RESUME && !record) throw new Error("Local loop record missing; use start");
     if (record && record.agent !== agent) throw new Error("Resume must use the recorded lead agent");
     let nextMode = mode;
     return runSupervisor({ taskId, authority: LOOP_MODE.LOCAL, ...adapter, pollMs, signal, untilStop, onEvent,
@@ -52,14 +50,14 @@ export function createLocalLoopSupervisor({ root: rootInput, taskId, agent, limi
           expected = { taskId, phase: snapshot.task.phase, taskHash: digest(snapshot.task), evidenceHash: digest(snapshot.task.evidence), evidenceCount: snapshot.task.evidence.length };
         }
         const result = await runner({ root, taskId, agent, mode: nextMode, limits, driver, preflight, precondition: expected, onEvent, signal, cancelSignal });
-        nextMode = RUN_MODE.RESUME;
+        nextMode = LOOP_RUN_MODE.RESUME;
         return result;
       }
     });
   };
   return {
-    start: () => execute(RUN_MODE.RUN),
-    resume: () => execute(RUN_MODE.RESUME),
+    start: () => execute(LOOP_RUN_MODE.RUN),
+    resume: () => execute(LOOP_RUN_MODE.RESUME),
     async status() {
       requireLocalAuthority();
       const snapshot = await adapter.readTask({ taskId });
@@ -137,7 +135,7 @@ export async function dispatchLocalBuild({ root, taskId, task, workers, images =
   const { assignments } = reconcileLocalAssignments(root, taskId);
   const { jobs: planned, deferred } = planLocalBuildBatch({ taskId, task, workers, assignments });
   if (!planned.length) return;
-  for (const { id, reason } of deferred) await onEvent({ type: "build_deferred", taskId, itemId: id, reason });
+  for (const { id, reason } of deferred) await onEvent({ type: LOOP_EVENT.BUILD_DEFERRED, taskId, itemId: id, reason });
   const jobs = planned.map((job) => ({ ...job, model: agentModel({ agentId: job.workerId, provider: job.agent, models }), prompt: prompt(root, taskId, job.itemId) }));
   // Auto-build any missing per-provider image before dispatch so the user never
   // has to build the worker image by hand.
@@ -171,13 +169,13 @@ export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, 
   const credentials = docker?.credentials ?? Object.fromEntries(Object.entries(workers).map(([id, provider]) => [id, workerCredentialKeys(provider, { ...process.env, [ENV.AIDLC_OPENCODE_MODEL]: agentModel({ agentId: id, provider, models }) ?? process.env[ENV.AIDLC_OPENCODE_MODEL] ?? "" })]));
   // The lead's own model reaches the driver via this env; process.env is never mutated.
   const leadModel = agentModel({ agentId: LOOP_ROLE.LEAD, provider: agent, models });
-  const leadEnv = leadModel ? { ...process.env, [agent === PROVIDER.OPENCODE ? ENV.AIDLC_OPENCODE_MODEL : agent === PROVIDER.CODEX ? ENV.AIDLC_CODEX_MODEL : "ANTHROPIC_MODEL"]: leadModel } : process.env;
+  const leadEnv = leadModel ? { ...process.env, [agent === PROVIDER.OPENCODE ? ENV.AIDLC_OPENCODE_MODEL : agent === PROVIDER.CODEX ? ENV.AIDLC_CODEX_MODEL : ENV.ANTHROPIC_MODEL]: leadModel } : process.env;
   const worktrees = resolve(worktreesRoot ?? process.env[ENV.AIDLC_LOCAL_WORKTREES_ROOT] ?? join(tmpdir(), "aidlc-local-worktrees"));
   const execute = async (mode) => {
     requireLocalAuthority();
     const record = getRecord();
-    if (mode === RUN_MODE.RUN && record) throw new Error("Local loop record already exists; use resume");
-    if (mode === RUN_MODE.RESUME && !record) throw new Error("Local loop record missing; use start");
+    if (mode === LOOP_RUN_MODE.RUN && record) throw new Error("Local loop record already exists; use resume");
+    if (mode === LOOP_RUN_MODE.RESUME && !record) throw new Error("Local loop record missing; use start");
     if (record && record.agent !== agent) throw new Error("Resume must use the recorded lead agent");
     let nextMode = mode;
     return runSupervisor({ taskId, authority: LOOP_MODE.LOCAL, ...adapter, pollMs, signal, untilStop, onEvent,
@@ -192,14 +190,14 @@ export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, 
         }
         const dispatchBuild = async ({ root, taskId, task }) => dispatchLocalBuild({ root, taskId, task, workers, images, credentials, models, worktreesRoot: worktrees, onEvent, cancelSignal });
         const result = await runner({ root, taskId, agent, mode: nextMode, limits, driver, dispatchBuild, preflight, precondition: expected, onEvent, signal, cancelSignal, env: leadEnv });
-        nextMode = RUN_MODE.RESUME;
+        nextMode = LOOP_RUN_MODE.RESUME;
         return result;
       }
     });
   };
   return {
-    start: () => execute(RUN_MODE.RUN),
-    resume: () => execute(RUN_MODE.RESUME),
+    start: () => execute(LOOP_RUN_MODE.RUN),
+    resume: () => execute(LOOP_RUN_MODE.RESUME),
     async status() {
       requireLocalAuthority();
       const snapshot = await adapter.readTask({ taskId });

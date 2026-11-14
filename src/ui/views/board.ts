@@ -3,7 +3,7 @@ import { listTaskSummaries } from "../../state.js";
 import { pendingFeedback, readUiState } from "../data.js";
 import { escapeHtml } from "../http.js";
 import { uiMode, type UiOptions } from "../options.js";
-import { CLIENT_SCRIPT } from "../ui-constants.js";
+import { CLIENT_SCRIPT, LIVE_REGION } from "../ui-constants.js";
 import { CLOSED_STATUSES, closedAtText, feedbackPill, gateLabel, gatePill, isClosedStatus, PHASES, phaseSteps, relativeTime, RISK_TONE, riskPill, STATUS_META, statusPill } from "./components.js";
 import { liveRegion, pageHead, pageScripts, renderHeader, renderModals, reviewQueue } from "./layout.js";
 
@@ -154,7 +154,7 @@ export const renderDashboard = async (options: UiOptions): Promise<string> => {
 ${renderHeader(options.root, uiMode(options), reviewQueue(state))}
 <main class="section ad-main">
   <div class="container is-fluid">
-    ${liveRegion("board", renderBoard(state))}
+    ${liveRegion(LIVE_REGION.BOARD, renderBoard(state))}
   </div>
 </main>
 ${renderModals()}

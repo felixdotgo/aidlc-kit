@@ -5,9 +5,6 @@ import { DEFAULT_RUNNER_TIMEOUT_MS, PROTOCOL_VERSION } from "../config.js";
 import { CONTINUATION_EXIT_CODE, DOCTOR_TIMEOUT_MS, MAX_CONTROL_RESUMES, RUNNER_EVENT, TRANSPORT } from "../eval.js";
 import { DIAGNOSTIC_CODE, DRIVER_EVENT, COMMAND_STATUS, ENV, PROVIDER } from "../../../src/model.js";
 
-const ITEM_STARTED_EVENT = "item.started";
-const WEB_SEARCH_ITEM = "web_search";
-
 if (process.argv.includes("--doctor")) {
   const check = spawnSync(PROVIDER.CODEX, ["--version"], { encoding: "utf8", timeout: DOCTOR_TIMEOUT_MS, shell: false });
   // spawnSync leaves stdout/stderr null when the CLI is missing (ENOENT); report that instead of crashing.
@@ -79,7 +76,7 @@ const writableAgents = join(request.workspace, ".agents");for (const [index, tur
       if (event.type === DRIVER_EVENT.THREAD_STARTED && typeof event.thread_id === "string") threadId = event.thread_id;
       const item = event.item as Record<string, unknown> | undefined;
       if (event.type === DRIVER_EVENT.ITEM_COMPLETED && item?.type === DRIVER_EVENT.AGENT_MESSAGE && typeof item.text === "string") transcripts.push(item.text);
-      if ((event.type === ITEM_STARTED_EVENT || event.type === DRIVER_EVENT.ITEM_COMPLETED) && item?.type === WEB_SEARCH_ITEM) allEvents.push({ type: RUNNER_EVENT.NETWORK, tool: WEB_SEARCH_ITEM });
+      if ((event.type === DRIVER_EVENT.ITEM_STARTED || event.type === DRIVER_EVENT.ITEM_COMPLETED) && item?.type === DRIVER_EVENT.WEB_SEARCH) allEvents.push({ type: RUNNER_EVENT.NETWORK, tool: DRIVER_EVENT.WEB_SEARCH });
       if (event.type === DRIVER_EVENT.ITEM_COMPLETED && item?.type === DRIVER_EVENT.COMMAND_EXECUTION) {
         const exitCode = item.exit_code; const status = item.status; const expectedContinuation = continuationCommand(item);
         allEvents.push({ type: RUNNER_EVENT.COMMAND, command: item.command, exitCode, status });

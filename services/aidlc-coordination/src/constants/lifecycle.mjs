@@ -138,6 +138,32 @@ export const DIAGNOSTIC_LEVELS = Object.freeze(Object.values(DIAGNOSTIC_LEVEL));
 export const DIAGNOSTIC_CODE = Object.freeze(/** @type {const} */ ({
   UNRESOLVED_DECISION: "UNRESOLVED_DECISION",
   CONTINUATION_REQUIRED: "CONTINUATION_REQUIRED",
+  STATE_TRANSITION: "STATE_TRANSITION",
+  G0_APPROVAL: "G0_APPROVAL",
+  G1_APPROVAL: "G1_APPROVAL",
+  G2_APPROVAL: "G2_APPROVAL",
+  VERIFY_EVIDENCE: "VERIFY_EVIDENCE",
+  REVIEW_EVIDENCE: "REVIEW_EVIDENCE",
+  LESSON_DISPOSITION: "LESSON_DISPOSITION",
+  PARTITION_SCOPE: "PARTITION_SCOPE",
+  PARTITION_OVERLAP: "PARTITION_OVERLAP",
+  ARTIFACT_REFERENCE: "ARTIFACT_REFERENCE",
+  ARTIFACT_MISSING: "ARTIFACT_MISSING",
+  ARTIFACT_UNSAFE: "ARTIFACT_UNSAFE",
+  TASK_UNKNOWN: "TASK_UNKNOWN",
+  GATE_STATE: "GATE_STATE",
+  TASK_TERMINAL: "TASK_TERMINAL",
+  TASK_HANDOFF: "TASK_HANDOFF",
+  TASK_ID: "TASK_ID",
+  TASK_FIELDS: "TASK_FIELDS",
+  INTENT_HEADING: "INTENT_HEADING",
+  DESIGN_HEADING: "DESIGN_HEADING",
+  TASKS_OPEN: "TASKS_OPEN",
+  REPAIR_BOUND: "REPAIR_BOUND",
+  GATE_OK: "GATE_OK",
+  STOP_ALLOWED: "STOP_ALLOWED",
+  LESSON_INDEX_STALE: "LESSON_INDEX_STALE",
+  RENDER_FAILED: "RENDER_FAILED",
 }));
 export const DIAGNOSTIC_CODES = Object.freeze(Object.values(DIAGNOSTIC_CODE));
 
@@ -178,3 +204,39 @@ export const TRANSITION_MODE = Object.freeze(/** @type {const} */ ({
   AUDITED: "audited",
 }));
 export const TRANSITION_MODES = Object.freeze(Object.values(TRANSITION_MODE));
+
+/** Task artifact names. */
+export const ARTIFACT = Object.freeze(/** @type {const} */ ({
+  INTENT: "intent",
+  DESIGN: "design",
+  WORKPLAN: "workplan",
+}));
+export const ARTIFACTS = Object.freeze(Object.values(ARTIFACT));
+
+/** Context packet modes. */
+export const CONTEXT_MODE = Object.freeze(/** @type {const} */ ({
+  STANDARD: "standard",
+}));
+export const CONTEXT_MODES = Object.freeze(Object.values(CONTEXT_MODE));
+
+/** Promotion label of a lesson that was not promoted to memory. */
+export const DEFAULT_LESSON_PROMOTION = "not promoted";
+
+/** Where a task summary comes from. */
+export const SUMMARY_SOURCE = Object.freeze(/** @type {const} */ ({
+  ACTIVE: "active",
+  ARCHIVE: "archive",
+}));
+export const SUMMARY_SOURCES = Object.freeze(Object.values(SUMMARY_SOURCE));
+
+/** Current workflow state schema version. */
+export const STATE_SCHEMA_VERSION = 4;
+/** Workflow state schema versions the store reads. */
+export const SUPPORTED_STATE_SCHEMA_VERSIONS = Object.freeze([1, 2, 3, 4]);
+
+/** Evidence kinds that verify build output. */
+export const VERIFICATION_EVIDENCE_KINDS = Object.freeze([EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT]);
+/** Build item statuses that no longer block a gate. */
+export const SETTLED_ITEM_STATUSES = Object.freeze([ITEM_STATUS.DONE, ITEM_STATUS.DEFERRED]);
+/** Build item statuses that still need work. */
+export const OPEN_ITEM_STATUSES = Object.freeze([ITEM_STATUS.TODO, ITEM_STATUS.IN_PROGRESS]);

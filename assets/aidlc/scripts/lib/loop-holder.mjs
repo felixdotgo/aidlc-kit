@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname } from "node:path";
-import { LEASE_STATE } from "./constants/index.mjs";
+import { HOLDER_ERROR_CODE, HOLDER_KIND, LEASE_STATE, LOOP_EVENT } from "./constants/index.mjs";
 
 export const LEASE_TTL_MS = 60000;
 export const LEASE_HEARTBEAT_MS = 15000;
@@ -26,7 +26,6 @@ export const GUARD_WAIT_MS = 5000;
 export const LEASES_COMMAND = "node .agents/aidlc/scripts/loop-entry.mjs leases";
 export const CLEAR_STALE_COMMAND = `${LEASES_COMMAND} --clear-stale`;
 
-const HOLDER_KIND = Object.freeze({ LEASE: "lease", LOCK: "lock" });
 const KINDS = new Set([HOLDER_KIND.LEASE, HOLDER_KIND.LOCK]);
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const iso = (ms) => new Date(ms).toISOString();
@@ -271,12 +270,12 @@ export function acquireHolder({
       const entry = readHolder(path, { ttlMs });
       if (entry.state === LEASE_STATE.LIVE) return { blocked: entry };
       if (entry.state === LEASE_STATE.CORRUPT && !entry.reclaimable) {
-        throw new HolderError(`Corrupt ${kind} file ${path} (modified ${formatAge(entry.ageMs)} ago); it is reclaimed automatically once older than ${formatAge(ttlMs)}. If no loop process is running, run: ${CLEAR_STALE_COMMAND} after that`, "HOLDER_CORRUPT", entry);
+        throw new HolderError(`Corrupt ${kind} file ${path} (modified ${formatAge(entry.ageMs)} ago); it is reclaimed automatically once older than ${formatAge(ttlMs)}. If no loop process is running, run: ${CLEAR_STALE_COMMAND} after that`, HOLDER_ERROR_CODE.HOLDER_CORRUPT, entry);
       }
       if (entry.state === LEASE_STATE.STALE && entry.version === 2 && entry.holder.scope !== scope) throw new Error(`Conflicting holder scope in ${path}: ${entry.holder.scope} (expected ${scope})`);
       if (entry.state !== LEASE_STATE.ABSENT) {
         ignoreMissing(() => unlinkSync(path));
-        onWarning({ type: "holder_reclaimed", path, previous: entry.holder, reason: entry.reason });
+        onWarning({ type: LOOP_EVENT.HOLDER_RECLAIMED, path, previous: entry.holder, reason: entry.reason });
       }
       const value = build();
       createExclusive(path, value);
@@ -285,7 +284,7 @@ export function acquireHolder({
     if (outcome.value) { current = outcome.value; break; }
     if (Date.now() >= deadline) {
       const message = busyMessage ? busyMessage(outcome.blocked) : describeHolder(outcome.blocked);
-      throw new HolderError(message, "HOLDER_BUSY", outcome.blocked);
+      throw new HolderError(message, HOLDER_ERROR_CODE.HOLDER_BUSY, outcome.blocked);
     }
     sleep(10);
   }
@@ -294,7 +293,7 @@ export function acquireHolder({
     const first = lost === null;
     lost ??= reason;
     if (timer) { clearInterval(timer); timer = null; }
-    if (first && reason !== "released") { try { onLost(reason); } catch (error) { onWarning({ type: "holder_lost_callback_failed", path, error: error.message }); } }
+    if (first && reason !== "released") { try { onLost(reason); } catch (error) { onWarning({ type: LOOP_EVENT.HOLDER_LOST_CALLBACK_FAILED, path, error: error.message }); } }
   };
   const renew = (patch) => withHolderGuard(path, () => {
     const onDisk = readOwnToken(path);
@@ -315,7 +314,7 @@ export function acquireHolder({
     heartbeat() {
       if (lost) return false;
       try { return renew(); }
-      catch (error) { onWarning({ type: "holder_heartbeat_failed", path, error: error.message }); return false; }
+      catch (error) { onWarning({ type: LOOP_EVENT.HOLDER_HEARTBEAT_FAILED, path, error: error.message }); return false; }
     },
     setActivity(next) {
       handle.assertOwned();

@@ -5,16 +5,10 @@
  */
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
-import { LOOP_LIMIT_BOUNDS, LOOP_MODE, LOOP_MODES, LOOP_POLL_MS, LOOP_PROVIDERS, OPENCODE_MODEL_PATTERN, PHASES, PROVIDER, RISK_LEVEL, RISK_LEVELS, STATE_MUTATION_MODE } from "./model.js";
+import { CONTEXT_MAX_CHARS, LOOP_LIMIT_BOUNDS, LOOP_MODE, LOOP_MODES, LOOP_POLL_MS, LOOP_PROVIDERS, MCP_POLL_MS, OPENCODE_MODEL_PATTERN, PHASES, PROVIDER, RISK_LEVEL, RISK_LEVELS, STATE_MUTATION_MODE, TRACKER_PROVIDER, TRACKER_WORKFLOWS, WORK_ITEM_PROVIDER } from "./model.js";
 import type { AgentId, CommandSpec, LoopConfig, LoopAgent, LoopLimits, LoopProviderEntry, McpConfig, Profile, ProjectConfig, RiskLevel, StateMutationMode, TrackerConfig } from "./model.js";
 
-/** Tracker and MCP provider names and workflow kinds; no shared constant exists for these yet. */
-const TRACKER_PROVIDER = Object.freeze({ BACKLOG: "backlog" });
-const TRACKER_WORKFLOWS = Object.freeze(["waterfall", "scrum"]);
-const MCP_PROVIDER = Object.freeze({ JIRA: "jira", TRELLO: "trello", GITHUB_ISSUES: "github-issues" });
 const LOOP_CONFIG_KEYS = Object.freeze(["mode", "lead", "workers", "workerImage", "pollMs", "limits"]);
-const MCP_POLL_MS = Object.freeze({ MIN: 1_000, MAX: 3_600_000 });
-const CONTEXT_MAX_CHARS = Object.freeze({ MIN: 4_000, DEFAULT: 16_000, MAX: 128_000 });
 
 const loopProviderNames = `${LOOP_PROVIDERS.slice(0, -1).join(", ")}, or ${LOOP_PROVIDERS[LOOP_PROVIDERS.length - 1]}`;
 const isLoopProvider = (value: unknown): value is LoopAgent => typeof value === "string" && (LOOP_PROVIDERS as readonly string[]).includes(value);
@@ -130,7 +124,7 @@ const tracker = (value: unknown): TrackerConfig | undefined => {
   if (value === undefined) return undefined;
   const item = object(value, "config.tracker");
   if (item.enabled === false) return undefined;
-  if (item.enabled !== true || item.provider !== TRACKER_PROVIDER.BACKLOG || typeof item.spaceUrl !== "string" || !/^https:\/\/[^/]+\/?$/.test(item.spaceUrl) || typeof item.project !== "string" || !item.project.trim() || typeof item.tokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(item.tokenEnv) || !TRACKER_WORKFLOWS.includes(String(item.workflow))) throw new Error("config.tracker must be a complete enabled Backlog configuration");
+  if (item.enabled !== true || item.provider !== TRACKER_PROVIDER.BACKLOG || typeof item.spaceUrl !== "string" || !/^https:\/\/[^/]+\/?$/.test(item.spaceUrl) || typeof item.project !== "string" || !item.project.trim() || typeof item.tokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(item.tokenEnv) || !(TRACKER_WORKFLOWS as readonly string[]).includes(String(item.workflow))) throw new Error("config.tracker must be a complete enabled Backlog configuration");
   const mapping = object(item.mapping ?? {}, "config.tracker.mapping");
   const statuses = mapping.statuses === undefined ? undefined : object(mapping.statuses, "config.tracker.mapping.statuses");
   const statusValues = statuses ? Object.fromEntries(Object.entries(statuses).map(([phase, id]) => {
@@ -149,7 +143,7 @@ const mcp = (value: unknown): McpConfig => {
   if (item.tokenEnv !== undefined && (typeof item.tokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(item.tokenEnv))) throw new Error("config.mcp.tokenEnv is invalid");
   if (item.pollMs !== undefined && (!Number.isInteger(item.pollMs) || Number(item.pollMs) < MCP_POLL_MS.MIN || Number(item.pollMs) > MCP_POLL_MS.MAX)) throw new Error("config.mcp.pollMs must be an integer from 1000 to 3600000");
   const providers = item.providers === undefined ? undefined : strings(item.providers, "config.mcp.providers");
-  if (providers?.some((provider) => !(Object.values(MCP_PROVIDER) as string[]).includes(provider))) throw new Error("config.mcp.providers is invalid");
+  if (providers?.some((provider) => !(Object.values(WORK_ITEM_PROVIDER) as string[]).includes(provider))) throw new Error("config.mcp.providers is invalid");
   return { enabled: true, endpoint: item.endpoint, workspace: item.workspace, ...(item.tokenEnv === undefined ? {} : { tokenEnv: item.tokenEnv }), ...(item.pollMs === undefined ? {} : { pollMs: Number(item.pollMs) }), ...(providers === undefined ? {} : { providers: providers as McpConfig["providers"] }) };
 };
 

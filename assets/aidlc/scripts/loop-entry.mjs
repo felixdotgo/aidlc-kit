@@ -43,7 +43,7 @@ import { formatLeases, runLeases } from "./lib/loop-leases.mjs";
 import { migrateAllTaskRuntime } from "./lib/task-runtime-migrate.mjs";
 import { formatLoopEnvReport, loadLoopEnv, loopRoster, publicReport } from "./lib/loop-env.mjs";
 import { callRemoteTool } from "./lib/remote-state-client.mjs";
-import { ENV, ID_PATTERN, LOOP_ACTION, LOOP_MODE, PROVIDER, RUNTIME_MIGRATION_ACTION } from "./lib/constants/index.mjs";
+import { ENV, ID_PATTERN, LOOP_ACTION, LOOP_MODE, MCP_TOOL, PROBLEM_LEVEL, PROVIDER, REQUIREMENT_MAX_BYTES, RUNTIME_MIGRATION_ACTION } from "./lib/constants/index.mjs";
 
 const rawArgv = process.argv.slice(2);
 /** `intake` option flags (the dashboard adds `--derive-model` and `--title`); the
@@ -80,7 +80,7 @@ const ID = ID_PATTERN;
 const ACTIONS = [LOOP_ACTION.START, LOOP_ACTION.RESUME, LOOP_ACTION.STATUS, LOOP_ACTION.INTAKE, LOOP_ACTION.TASKS, LOOP_ACTION.TASK, LOOP_ACTION.GATE, LOOP_ACTION.RESUME_TASK, LOOP_ACTION.APPROVE, LOOP_ACTION.FEEDBACK];
 const readStdin = async (prompt) => {
   if (stdin.isTTY) { const rl = createInterface({ input: stdin, output: stdout }); try { return await rl.question(prompt); } finally { rl.close(); } }
-  const chunks = []; for await (const chunk of stdin) { chunks.push(chunk); if (chunks.reduce((n, c) => n + c.length, 0) > 8192) throw new Error("Input exceeds 8192 bytes"); } return Buffer.concat(chunks).toString("utf8");
+  const chunks = []; for await (const chunk of stdin) { chunks.push(chunk); if (chunks.reduce((n, c) => n + c.length, 0) > REQUIREMENT_MAX_BYTES) throw new Error("Input exceeds 8192 bytes"); } return Buffer.concat(chunks).toString("utf8");
 };
 const requireTaskId = () => { if (!ID.test(taskArg ?? "")) throw new Error("Valid task ID required"); return taskArg; };
 const print = (value) => console.log(JSON.stringify(value, null, 2));
@@ -96,7 +96,7 @@ async function runLeasesAction(argv) {
   try { config = JSON.parse(readFileSync(join(leasesRoot, ".agents", "config.json"), "utf8")); } catch { config = null; }
   const env = process.env;
   const fleetReader = config?.loop?.mode === LOOP_MODE.FLEET && env[ENV.AIDLC_FLEET_URL] && env[ENV.AIDLC_FLEET_TOKEN] && env[ENV.AIDLC_FLEET_WORKSPACE]
-    ? () => callRemoteTool({ url: env[ENV.AIDLC_FLEET_URL], token: env[ENV.AIDLC_FLEET_TOKEN] }, "fleet_get", { workspace: env[ENV.AIDLC_FLEET_WORKSPACE] })
+    ? () => callRemoteTool({ url: env[ENV.AIDLC_FLEET_URL], token: env[ENV.AIDLC_FLEET_TOKEN] }, MCP_TOOL.FLEET_GET, { workspace: env[ENV.AIDLC_FLEET_WORKSPACE] })
     : undefined;
   const report = await runLeases({ root: leasesRoot, taskId: taskValue || undefined, clearStale: flagSet.has("--clear-stale"), fleetReader });
   if (config?.loop?.mode === LOOP_MODE.FLEET && !fleetReader) report.fleet = { revision: null, entries: [], error: "lead credential not set (AIDLC_FLEET_URL, AIDLC_FLEET_TOKEN, AIDLC_FLEET_WORKSPACE); fleet leases not shown" };
@@ -161,7 +161,7 @@ try {
     if (mode === LOOP_MODE.LOCAL && action === LOOP_ACTION.START) {
       // Zero-config start: shell > AIDLC env file > values derived from the providers' own config.
       const loaded = loadLoopEnv({ root, config });
-      for (const problem of loaded.problems) process.stderr.write(`loop: ${problem.level === "error" ? "error" : "warning"}: ${problem.message}\n`);
+      for (const problem of loaded.problems) process.stderr.write(`loop: ${problem.level === PROBLEM_LEVEL.ERROR ? PROBLEM_LEVEL.ERROR : PROBLEM_LEVEL.WARNING}: ${problem.message}\n`);
       if (!loaded.ok) throw new Error("environment is incomplete; fix the errors above (check with: aidlc-kit loop env)");
       Object.assign(process.env, loaded.applied);
     }

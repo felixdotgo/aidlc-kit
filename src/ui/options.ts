@@ -3,12 +3,9 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { ID_PATTERN, LOOP_MODE } from "../model.js";
+import { ENV, ID_PATTERN, LOOP_MODE, UI_CREDENTIAL_LENGTH } from "../model.js";
 
 export type UiAuthorityMode = typeof LOOP_MODE.LOCAL | typeof LOOP_MODE.FLEET;
-/** Length bounds of a credential file's token. */
-const CREDENTIAL_MIN_LENGTH = 16;
-const CREDENTIAL_MAX_LENGTH = 256;
 
 export interface UiOptions {
   root: string;
@@ -24,7 +21,7 @@ export interface UiOptions {
 }
 
 /** Credentials that never reach the daemon or read-only child processes. */
-const SCRUBBED_ENV = ["AIDLC_FLEET_REVIEWER_TOKEN", "AIDLC_UI_REVIEWER_TOKEN_FILE"];
+const SCRUBBED_ENV = [ENV.AIDLC_FLEET_REVIEWER_TOKEN, ENV.AIDLC_UI_REVIEWER_TOKEN_FILE];
 export const scrubbedEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of SCRUBBED_ENV) delete env[name];
@@ -51,7 +48,7 @@ export const readCredentialFile = (root: string, path: string, { create }: { cre
   if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Credential file must be a regular file, not a symlink");
   if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) throw new Error(`Credential file must be private to its owner (chmod 600 ${target})`);
   const token = readFileSync(target, "utf8").trim();
-  if (token.length < CREDENTIAL_MIN_LENGTH || token.length > CREDENTIAL_MAX_LENGTH || /\s/.test(token)) throw new Error("Credential file must contain one token of 16–256 non-whitespace characters");
+  if (token.length < UI_CREDENTIAL_LENGTH.MIN || token.length > UI_CREDENTIAL_LENGTH.MAX || /\s/.test(token)) throw new Error("Credential file must contain one token of 16–256 non-whitespace characters");
   return token;
 };
 

@@ -6,9 +6,9 @@
  * with `?ws=ignore`, which the server maps to `git diff -w`).
  */
 import { ID_PATTERN, INTEGRATION_ITEM, MAX_FILES, MAX_PATCH_BYTES, MAX_TASK_PATCH_BYTES, TASK_RANGE_ITEM, taskChanges, WORKING_TREE_ITEM, type ChangedFile, type ChangeItem, type ChangesPayload, type ChangesQuery } from "../changes.js";
-import { DIFF_WHITESPACE, CLIENT_SCRIPT } from "../ui-constants.js";
+import { CHANGE_FILE_STATUS, CHANGE_SOURCE, DIFF_WHITESPACE, CLIENT_SCRIPT } from "../ui-constants.js";
 import { readUiState } from "../data.js";
-import { escapeHtml } from "../http.js";
+import { escapeHtml, HTTP_STATUS } from "../http.js";
 import { uiMode, type UiOptions } from "../options.js";
 import { gatePill, statusPill } from "./components.js";
 import { pageHead, pageScripts, renderHeader, renderModals, reviewQueue } from "./layout.js";
@@ -17,14 +17,21 @@ import { pageHead, pageScripts, renderHeader, renderModals, reviewQueue } from "
 export const changesHref = (taskId: string): string => `/tasks/${encodeURIComponent(taskId)}/changes`;
 
 const SOURCE_LABEL: Record<ChangesPayload["source"], string> = {
-  assignments: "loop assignments",
-  fleet: "fleet review snapshot",
-  "task-range": "task range",
-  "working-tree": "working tree",
-  none: "unavailable",
+  [CHANGE_SOURCE.ASSIGNMENTS]: "loop assignments",
+  [CHANGE_SOURCE.FLEET]: "fleet review snapshot",
+  [CHANGE_SOURCE.TASK_RANGE]: "task range",
+  [CHANGE_SOURCE.WORKING_TREE]: "working tree",
+  [CHANGE_SOURCE.NONE]: "unavailable",
 };
 
-const STATUS_TONE: Record<string, string> = { added: "is-success", deleted: "is-danger", modified: "is-info", renamed: "is-link", copied: "is-link", untracked: "is-warning" };
+const STATUS_TONE: Record<string, string> = {
+  [CHANGE_FILE_STATUS.ADDED]: "is-success",
+  [CHANGE_FILE_STATUS.DELETED]: "is-danger",
+  [CHANGE_FILE_STATUS.MODIFIED]: "is-info",
+  [CHANGE_FILE_STATUS.RENAMED]: "is-link",
+  [CHANGE_FILE_STATUS.COPIED]: "is-link",
+  [CHANGE_FILE_STATUS.UNTRACKED]: "is-warning",
+};
 
 const statusBadge = (status: string): string => `<span class="ad-pill ad-diff-status ${STATUS_TONE[status] ?? ""}" title="${escapeHtml(status)}">${escapeHtml(status)}</span>`;
 
@@ -61,7 +68,7 @@ const renderLines = (lines: string[]): string =>
   `<div class="ad-diff" role="presentation">${lines.map((line) => `<div class="ad-diff-line ${lineClass(line)}">${escapeHtml(line)}</div>`).join("")}</div>`;
 
 const fileBody = (file: ChangedFile, section: string[] | undefined, truncated: boolean, omitted = false): string => {
-  if (file.status === "untracked") return '<p class="ad-diff-note">Untracked file: not in git yet, content not shown.</p>';
+  if (file.status === CHANGE_FILE_STATUS.UNTRACKED) return '<p class="ad-diff-note">Untracked file: not in git yet, content not shown.</p>';
   if (file.binary) return '<p class="ad-diff-note">Binary file changed.</p>';
   if (file.whitespaceOnly) return '<p class="ad-diff-note">Whitespace-only changes (hidden while whitespace is ignored).</p>';
   if (!section && omitted) return '<p class="ad-diff-note">Diff not loaded in the whole-task view: select this item to see it.</p>';
@@ -85,12 +92,12 @@ const renderItem = (item: ChangeItem, index: number, hidden: boolean): string =>
     : "";
   const note = item.note ? `<div class="ad-callout is-info ad-changes-banner" data-changes-note><span aria-hidden="true">ℹ</span><span>${escapeHtml(item.note)}</span></div>` : "";
   const list = item.files.length
-    ? `<ul>${item.files.map((file, fileIndex) => `<li><a href="#${anchor(fileIndex)}" data-changes-file>${statusBadge(file.status)}<span class="ad-diff-path" title="${escapeHtml(file.oldPath ? `${file.oldPath} → ${file.path}` : file.path)}">${escapeHtml(file.path)}</span>${file.binary ? '<span class="ad-diff-stat">binary</span>' : file.whitespaceOnly ? '<span class="ad-diff-stat">whitespace</span>' : file.status === "untracked" ? "" : `<span class="ad-diff-stat"><span class="ad-diff-plus">+${file.added}</span> <span class="ad-diff-minus">−${file.removed}</span></span>`}</a></li>`).join("")}</ul>`
+    ? `<ul>${item.files.map((file, fileIndex) => `<li><a href="#${anchor(fileIndex)}" data-changes-file>${statusBadge(file.status)}<span class="ad-diff-path" title="${escapeHtml(file.oldPath ? `${file.oldPath} → ${file.path}` : file.path)}">${escapeHtml(file.path)}</span>${file.binary ? '<span class="ad-diff-stat">binary</span>' : file.whitespaceOnly ? '<span class="ad-diff-stat">whitespace</span>' : file.status === CHANGE_FILE_STATUS.UNTRACKED ? "" : `<span class="ad-diff-stat"><span class="ad-diff-plus">+${file.added}</span> <span class="ad-diff-minus">−${file.removed}</span></span>`}</a></li>`).join("")}</ul>`
     : '<p class="ad-empty-line">No changed files.</p>';
   // Untracked and whitespace-only files never have a patch section; the others keep git's order.
   let sectionIndex = 0;
   const blocks = item.files.map((file, fileIndex) => {
-    const section = file.status === "untracked" || file.whitespaceOnly ? undefined : sections[sectionIndex++];
+    const section = file.status === CHANGE_FILE_STATUS.UNTRACKED || file.whitespaceOnly ? undefined : sections[sectionIndex++];
     const head = `${statusBadge(file.status)}<code class="ad-diff-path">${file.oldPath ? `${escapeHtml(file.oldPath)} → ` : ""}${escapeHtml(file.path)}</code>`;
     return `<article class="ad-diff-file" id="${anchor(fileIndex)}"><header class="ad-diff-file-head">${head}</header>${fileBody(file, section, item.truncated, item.patchOmitted)}</article>`;
   }).join("");
@@ -114,12 +121,12 @@ const errorPage = (options: UiOptions, title: string, message: string, reviews: 
 export const renderChangesPage = async (options: UiOptions, taskId: string, itemId: string | null, query: ChangesQuery = {}): Promise<{ status: number; html: string }> => {
   const state = await readUiState(options);
   const reviews = reviewQueue(state);
-  if (itemId !== null && !ID_PATTERN.test(itemId)) return { status: 400, html: errorPage(options, "Invalid request", "Invalid item id", reviews) };
+  if (itemId !== null && !ID_PATTERN.test(itemId)) return { status: HTTP_STATUS.BAD_REQUEST, html: errorPage(options, "Invalid request", "Invalid item id", reviews) };
   // The page always renders every item; `?item=` only selects which one is visible.
   const result = await taskChanges(options, taskId, null, state, itemId, query);
-  if (result.status !== 200) return { status: result.status, html: errorPage(options, result.status === 400 ? "Invalid request" : "Task not found", result.payload.error, reviews) };
+  if (result.status !== HTTP_STATUS.OK) return { status: result.status, html: errorPage(options, result.status === HTTP_STATUS.BAD_REQUEST ? "Invalid request" : "Task not found", result.payload.error, reviews) };
   const { payload, task } = result;
-  if (itemId !== null && !payload.items.some((item) => item.itemId === itemId)) return { status: 404, html: errorPage(options, "Item not found", `No changes recorded for item ${itemId}`, reviews) };
+  if (itemId !== null && !payload.items.some((item) => item.itemId === itemId)) return { status: HTTP_STATUS.NOT_FOUND, html: errorPage(options, "Item not found", `No changes recorded for item ${itemId}`, reviews) };
   const taskHref = `/tasks/${encodeURIComponent(task.id)}`;
   const itemOptions = payload.items.map((item) => `<option value="${escapeHtml(item.itemId)}"${item.itemId === itemId ? " selected" : ""}>${escapeHtml(itemTitle(item))}${item.workerId ? ` · ${escapeHtml(item.workerId)}` : ""}</option>`).join("");
   const ignoreWs = query.ws === DIFF_WHITESPACE.IGNORE;
@@ -158,5 +165,5 @@ ${renderModals()}
 ${pageScripts(CLIENT_SCRIPT.COMMON, CLIENT_SCRIPT.CHANGES, CLIENT_SCRIPT.LIVE_LOG)}
 </body>
 </html>`;
-  return { status: 200, html };
+  return { status: HTTP_STATUS.OK, html };
 };

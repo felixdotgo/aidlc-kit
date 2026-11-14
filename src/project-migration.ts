@@ -1,11 +1,8 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
+import { FILE_OWNER, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { PlannedWrite } from "./model.js";
 import { resolveProjectPath } from "./project-path.js";
-
-/** Owner id of project-owned files; no shared constant exists for it yet. */
-const PROJECT_OWNER = Object.freeze({ AIDLC_PROJECT: "aidlc-project" });
 
 const safePath = (root: string, relative: string): string => resolveProjectPath(root, relative, "Unsafe migration path");
 
@@ -124,12 +121,12 @@ const planMigrationFile = (project: string, plan: PlannedWrite[], sourcePath: st
     ? payloadBuffer(existingPlan)
     : existsSync(destination) && lstatSync(destination).isFile() ? readFileSync(destination) : undefined;
   if (existsSync(destination) && !lstatSync(destination).isFile()) {
-    plan.push({ path: destinationPath, owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.CONFLICT, reason: `legacy migration destination is not a regular file: ${sourcePath}` });
+    plan.push({ path: destinationPath, owner: FILE_OWNER.PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.CONFLICT, reason: `legacy migration destination is not a regular file: ${sourcePath}` });
     return;
   }
   if (destinationContent) {
     if (!destinationContent.equals(payloadBuffer(payload))) {
-      plan.push({ path: destinationPath, owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, ...payload, action: PLAN_ACTION.CONFLICT, reason: `legacy source differs from existing destination: ${sourcePath}` });
+      plan.push({ path: destinationPath, owner: FILE_OWNER.PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, ...payload, action: PLAN_ACTION.CONFLICT, reason: `legacy source differs from existing destination: ${sourcePath}` });
       return;
     }
   } else if (existingPlan?.action === PLAN_ACTION.CREATE) {
@@ -139,10 +136,10 @@ const planMigrationFile = (project: string, plan: PlannedWrite[], sourcePath: st
     }
     Object.assign(existingPlan, payload, { action: PLAN_ACTION.MIGRATE, reason: `migrate legacy project file from ${sourcePath}` });
   } else {
-    plan.push({ path: destinationPath, owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, ...payload, action: PLAN_ACTION.MIGRATE, reason: `migrate legacy project file from ${sourcePath}` });
+    plan.push({ path: destinationPath, owner: FILE_OWNER.PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, ...payload, action: PLAN_ACTION.MIGRATE, reason: `migrate legacy project file from ${sourcePath}` });
   }
   if (!plan.some((item) => item.path === sourcePath && item.action === PLAN_ACTION.DELETE)) {
-    plan.push({ path: sourcePath, owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.DELETE, reason: `remove migrated legacy project file after creating ${destinationPath}` });
+    plan.push({ path: sourcePath, owner: FILE_OWNER.PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.DELETE, reason: `remove migrated legacy project file after creating ${destinationPath}` });
   }
 };
 
@@ -151,7 +148,7 @@ const planLegacyTreeMigration = (project: string, plan: PlannedWrite[]): void =>
   const legacyRoot = safePath(project, ".aidlc");
   if (!existsSync(legacyRoot)) return;
   if (lstatSync(legacyRoot).isSymbolicLink() || !lstatSync(legacyRoot).isDirectory()) {
-    plan.push({ path: ".aidlc", owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.CONFLICT, reason: "legacy migration root must be a real directory" });
+    plan.push({ path: ".aidlc", owner: FILE_OWNER.PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.CONFLICT, reason: "legacy migration root must be a real directory" });
     return;
   }
   const visit = (directory: string, prefix = ""): void => {
@@ -159,7 +156,7 @@ const planLegacyTreeMigration = (project: string, plan: PlannedWrite[]): void =>
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const sourcePath = `.aidlc/${relative}`;
       if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile())) {
-        plan.push({ path: sourcePath, owner: PROJECT_OWNER.AIDLC_PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.CONFLICT, reason: "legacy migration refuses symlink or special filesystem entry" });
+        plan.push({ path: sourcePath, owner: FILE_OWNER.PROJECT, ownershipClass: OWNERSHIP_CLASS.PROJECT, content: "", action: PLAN_ACTION.CONFLICT, reason: "legacy migration refuses symlink or special filesystem entry" });
       } else if (entry.isDirectory()) visit(safePath(project, sourcePath), relative);
       else planMigrationFile(project, plan, sourcePath, legacyDestination(relative), relative);
     }

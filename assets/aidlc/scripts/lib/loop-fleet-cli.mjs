@@ -12,15 +12,11 @@ import { workerDockerInvocation, workerCredentialKeys } from "./loop-worker-dock
 import { openWorkerLog } from "./loop-worker-log.mjs";
 import { defaultWorkerImageTag, ensureWorkerImage, validWorkerImageTag } from "./loop-worker-image.mjs";
 import {
-  COMPLETION_MARKER, ENV, EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_PROCESS_ROLE, LOOP_MODE, LOOP_POLL_MS, LOOP_RUN_STATE, PROVIDER,
+  COMMAND_TIMEOUT_MS, COMPLETION_MARKER, ENV, EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_PROCESS_ROLE, LOOP_EVENT, LOOP_MODE, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, PROVIDER,
 } from "./constants/index.mjs";
 
-/** Result statuses of the fleet CLI loops that have no shared constant. */
-const FLEET_CLI_STATUS = Object.freeze({ RECONCILE: "reconcile", ACTIVE: "active" });
 /** Accepted values of the code-only retry switch. */
 const CODE_ONLY_RETRY = Object.freeze({ OFF: "0", ON: "1" });
-/** Timeout, in milliseconds, of a docker or remote-state subprocess call. */
-const SUBPROCESS_TIMEOUT_MS = 30000;
 /** Output cap, in bytes, of the remote phase context subprocess. */
 const PHASE_CONTEXT_MAX_BUFFER = 2 * 1024 * 1024;
 
@@ -122,7 +118,7 @@ export async function runFleetCli(argv, { callTool, env = process.env, out = con
     const workerAgent = workerProvider(env, workerId);
     const requestedImage = workerImageTag({ env, root, agent: workerAgent, onEvent: emit });
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$/.test(requestedImage)) throw new Error("Invalid Docker worker image");
-    const image = execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", requestedImage], {env:{PATH:env.PATH ?? "/usr/bin:/bin"},encoding:"utf8",timeout:SUBPROCESS_TIMEOUT_MS,stdio:["ignore","pipe","ignore"]}).trim();
+    const image = execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", requestedImage], {env:{PATH:env.PATH ?? "/usr/bin:/bin"},encoding:"utf8",timeout:COMMAND_TIMEOUT_MS,stdio:["ignore","pipe","ignore"]}).trim();
     if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error("Docker worker image lacks immutable image ID");
     const uid = process.getuid?.(), gid = process.getgid?.();
     if (!Number.isSafeInteger(uid) || uid < 1 || !Number.isSafeInteger(gid) || gid < 1) throw new Error("Docker worker requires a non-root host uid and gid");
@@ -130,15 +126,15 @@ export async function runFleetCli(argv, { callTool, env = process.env, out = con
       const empty = mkdtempSync(join(tmpdir(), "aidlc-worker-preflight-"));
       try {
         const invocation = workerDockerInvocation({workspace:empty,image,command:agent,args:["--version"],credentialEnv:workerCredentialKeys(agent, env),hostEnv:env,uid,gid});
-        execFileSync("docker", ["info"], {env:{PATH:invocation.env.PATH},stdio:"ignore",timeout:SUBPROCESS_TIMEOUT_MS});
-        execFileSync("docker", ["image","inspect",image], {env:{PATH:invocation.env.PATH},stdio:"ignore",timeout:SUBPROCESS_TIMEOUT_MS});
+        execFileSync("docker", ["info"], {env:{PATH:invocation.env.PATH},stdio:"ignore",timeout:COMMAND_TIMEOUT_MS});
+        execFileSync("docker", ["image","inspect",image], {env:{PATH:invocation.env.PATH},stdio:"ignore",timeout:COMMAND_TIMEOUT_MS});
         const name = `aidlc-worker-preflight-${randomUUID()}`;
         const args = invocation.args.filter((arg,index) => !(index===1 && arg==="--rm"));
         args.splice(1,0,"--name",name);
         let failure;
-        try { execFileSync(invocation.command, args, {env:invocation.env,stdio:"ignore",timeout:SUBPROCESS_TIMEOUT_MS}); }
+        try { execFileSync(invocation.command, args, {env:invocation.env,stdio:"ignore",timeout:COMMAND_TIMEOUT_MS}); }
         catch (error) { failure = error; }
-        try { execFileSync("docker",["rm","--force",name],{env:{PATH:invocation.env.PATH},stdio:"ignore",timeout:SUBPROCESS_TIMEOUT_MS}); }
+        try { execFileSync("docker",["rm","--force",name],{env:{PATH:invocation.env.PATH},stdio:"ignore",timeout:COMMAND_TIMEOUT_MS}); }
         catch { throw new Error("Could not confirm Docker preflight container removal"); }
         if (failure) throw failure;
       } finally { rmSync(empty,{recursive:true,force:true}); }
@@ -152,7 +148,7 @@ export async function runFleetCli(argv, { callTool, env = process.env, out = con
     // this worker checkout's .agents/data/tasks/<task>/runtime/workers (the
     // index entry carries this host's name). Best-effort: reported once, never fatal.
     const openLog = (job) => {
-      const diagnostic = (error) => emit({ type: "diagnostic", taskId: job.taskId, itemId: job.itemId, message: `Worker log unavailable for assignment ${job.assignmentId}: ${error instanceof Error ? error.message : String(error)}` });
+      const diagnostic = (error) => emit({ type: LOOP_EVENT.DIAGNOSTIC, taskId: job.taskId, itemId: job.itemId, message: `Worker log unavailable for assignment ${job.assignmentId}: ${error instanceof Error ? error.message : String(error)}` });
       try { return openWorkerLog({ root, taskId: job.taskId, assignmentId: job.assignmentId, itemId: job.itemId, workerId, agent: job.agent, mode: LOOP_MODE.FLEET, onError: diagnostic }); }
       catch (error) { diagnostic(error); return null; }
     };
@@ -190,7 +186,7 @@ export async function runFleetCli(argv, { callTool, env = process.env, out = con
         return result;
       } finally {
         if (started) {
-          try { execFileSync("docker",["rm","--force",name],{env:{PATH:env.PATH ?? "/usr/bin:/bin"},stdio:"ignore",timeout:SUBPROCESS_TIMEOUT_MS}); }
+          try { execFileSync("docker",["rm","--force",name],{env:{PATH:env.PATH ?? "/usr/bin:/bin"},stdio:"ignore",timeout:COMMAND_TIMEOUT_MS}); }
           catch { throw new Error("Could not confirm isolated Docker worker removal; reconcile before continuing"); }
         }
       }
@@ -221,7 +217,7 @@ export async function runFleetCli(argv, { callTool, env = process.env, out = con
   const leadTaskFor = (taskId) => ({ ownerId: env[ENV.AIDLC_FLEET_LEAD_ID] ?? "lead", workerIds, workerProviders, allowCodeOnlyRetry: env[ENV.AIDLC_FLEET_CODE_ONLY_RETRY] === CODE_ONLY_RETRY.ON, pollMs, limits, handoff, completeItem: repository.completeItem,
       packet: async (snapshot, leadEpoch) => {
         const fleetEnv = { ...env, [ENV.AIDLC_FLEET_LEAD_EPOCH]: String(leadEpoch), [ENV.AIDLC_FLEET_LEAD_OWNER_TOKEN]: repository.leadOwnerToken() };
-        const raw = execFileSync(process.execPath, [remoteState, "phase", "context", taskId], { cwd: root, env: fleetEnv, encoding: "utf8", timeout: SUBPROCESS_TIMEOUT_MS, maxBuffer: PHASE_CONTEXT_MAX_BUFFER });
+        const raw = execFileSync(process.execPath, [remoteState, "phase", "context", taskId], { cwd: root, env: fleetEnv, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: PHASE_CONTEXT_MAX_BUFFER });
         const packet = JSON.parse(raw);
         if (packet?.ok !== true || typeof packet.result?.content !== "string" || !packet.result.content) throw new Error("Remote phase context is empty or invalid");
         const feedback = pendingFeedback(snapshot.task);
@@ -254,15 +250,15 @@ export async function runFleetCli(argv, { callTool, env = process.env, out = con
         if (result.status === LOOP_RUN_STATE.STOPPED) return { status: LOOP_RUN_STATE.STOPPED, featureId: targetId, results };
         if (result.status === LOOP_RUN_STATE.GATE) return { status: LOOP_RUN_STATE.GATE, featureId: targetId, results, blockedTaskIds: readiness.items.filter((item) => !item.ready && item.blockers.length).map((item) => item.taskId) };
       }
-      const stopped = results.some((entry) => [LOOP_RUN_STATE.BLOCKED, FLEET_CLI_STATUS.RECONCILE, LOOP_RUN_STATE.PAUSED, LOOP_RUN_STATE.TERMINAL].includes(entry.status));
-      const result = { status: !ready.length || stopped ? LOOP_RUN_STATE.BLOCKED : FLEET_CLI_STATUS.ACTIVE, featureId: targetId, results, blockedTaskIds: readiness.items.filter((member) => !member.ready && member.blockers.length).map((member) => member.taskId) };
+      const stopped = results.some((entry) => [LOOP_RUN_STATE.BLOCKED, LOOP_RESULT_STATUS.RECONCILE, LOOP_RUN_STATE.PAUSED, LOOP_RUN_STATE.TERMINAL].includes(entry.status));
+      const result = { status: !ready.length || stopped ? LOOP_RUN_STATE.BLOCKED : LOOP_RESULT_STATUS.ACTIVE, featureId: targetId, results, blockedTaskIds: readiness.items.filter((member) => !member.ready && member.blockers.length).map((member) => member.taskId) };
       if (once || result.status === LOOP_RUN_STATE.BLOCKED) return result;
       await pause(pollMs, signal, cancelSignal);
       continue;
     }
     const result = await runTask(targetId);
     emit(result);
-    if (once || [LOOP_RUN_STATE.TERMINAL, LOOP_RUN_STATE.COMPLETE, LOOP_RUN_STATE.BLOCKED, LOOP_RUN_STATE.PAUSED, FLEET_CLI_STATUS.RECONCILE, LOOP_RUN_STATE.GATE, LOOP_RUN_STATE.STOPPED].includes(result.status)) return result;
+    if (once || [LOOP_RUN_STATE.TERMINAL, LOOP_RUN_STATE.COMPLETE, LOOP_RUN_STATE.BLOCKED, LOOP_RUN_STATE.PAUSED, LOOP_RESULT_STATUS.RECONCILE, LOOP_RUN_STATE.GATE, LOOP_RUN_STATE.STOPPED].includes(result.status)) return result;
     await pause(pollMs, signal, cancelSignal);
   }
 }

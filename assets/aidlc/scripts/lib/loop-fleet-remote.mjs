@@ -1,33 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { explainFleetConflict } from "./loop-holder.mjs";
-import { EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_ERROR_CODE, GATE_CHECKPOINT_STATUS, ITEM_STATUS, JOB_STATUS } from "./constants/index.mjs";
+import { EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_ERROR_CODE, GATE_CHECKPOINT_STATUS, ITEM_STATUS, JOB_STATUS, MCP_TOOL, STATE_COMMAND } from "./constants/index.mjs";
 
-/** Coordination service MCP tools this adapter calls. */
-const MCP_TOOL = Object.freeze({
-  FLEET_GET: "fleet_get",
-  STATE_GET: "state_get",
-  STATE_APPLY: "state_apply",
-  TASK_GET: "task_get",
-  SUPERVISOR_CLAIM: "supervisor_claim",
-  SUPERVISOR_HEARTBEAT: "supervisor_heartbeat",
-  SUPERVISOR_RELEASE: "supervisor_release",
-  GATE_CHECKPOINT_GET: "gate_checkpoint_get",
-  GATE_SNAPSHOT_PUT: "gate_snapshot_put",
-  FEATURE_READY: "feature_ready",
-  RUN_CLAIM: "run_claim",
-  RUN_HEARTBEAT: "run_heartbeat",
-  RUN_RELEASE: "run_release",
-  JOB_SCHEDULE: "job_schedule",
-  JOB_CLAIM: "job_claim",
-  JOB_HEARTBEAT: "job_heartbeat",
-  JOB_CHECKPOINT: "job_checkpoint",
-  JOB_REPORT: "job_report",
-  JOB_ABANDON: "job_abandon",
-  JOB_RECONCILE: "job_reconcile",
-  JOB_RECOVER: "job_recover",
-});
-/** Lifecycle state commands sent through state_apply. */
-const STATE_COMMAND = Object.freeze({ UPSERT_TASK: "upsertTask" });
 /** Attempts of a revision-conflicted mutation when retrying is enabled. */
 const REVISION_RETRY_ATTEMPTS = 3;
 /** Longest abandon reason, in characters. */

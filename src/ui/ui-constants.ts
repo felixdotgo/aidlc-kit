@@ -23,39 +23,22 @@ export const SETTING_KEY = Object.freeze({
 } as const);
 export const TOAST_KIND = Object.freeze({ INFO: "info", SUCCESS: "success", WARNING: "warning", DANGER: "danger" } as const);
 export const LIVE_STATE = Object.freeze({ OK: "ok", PAUSED: "paused", RECONNECTING: "reconnecting" } as const);
-export const LIVE_REGION = Object.freeze({ DRAWER: "drawer" } as const);
+export const LIVE_REGION = Object.freeze({ NOTIFY: "notify", DAEMON: "daemon", BOARD: "board", DETAIL: "detail", DRAWER: "drawer" } as const);
+export const CHANGE_SOURCE = Object.freeze({ ASSIGNMENTS: "assignments", FLEET: "fleet", TASK_RANGE: "task-range", WORKING_TREE: "working-tree", NONE: "none" } as const);
+export const CHANGE_FILE_STATUS = Object.freeze({
+  ADDED: "added",
+  MODIFIED: "modified",
+  DELETED: "deleted",
+  RENAMED: "renamed",
+  COPIED: "copied",
+  TYPE_CHANGED: "type-changed",
+  UNMERGED: "unmerged",
+  UNKNOWN: "unknown",
+  UNTRACKED: "untracked"
+} as const);
+export const LOG_LINES = Object.freeze({ FULL: 2000, DRAWER: 20 } as const);
 export const LOG_ACTOR = Object.freeze({ LEAD: "lead", LOOP: "loop" } as const);
 export const LOG_TONE = Object.freeze({ ERROR: "error", WARN: "warn", OK: "ok", MUTED: "muted" } as const);
-export const LOG_COMMAND_STATUS = Object.freeze({ IN_PROGRESS: "in_progress" } as const);
-export const LOG_EVENT = Object.freeze({
-  TURN_START: "turn_start",
-  WORKER_TURN_START: "worker_turn_start",
-  TURN_END: "turn_end",
-  TURN_COMPLETED: "turn_completed",
-  AGENT_TEXT: "agent_text",
-  AGENT_TOOL: "agent_tool",
-  AGENT_EVENT: "agent_event",
-  LIFECYCLE_COMMAND: "lifecycle_command",
-  GATE: "gate",
-  WAITING: "waiting",
-  DAEMON_TURN: "daemon_turn",
-  DAEMON_TURN_ERROR: "daemon_turn_error",
-  DAEMON_POLL: "daemon_poll",
-  DAEMON_POLL_ERROR: "daemon_poll_error",
-  DAEMON_START: "daemon_start",
-  LOOP_STOPPED: "loop_stopped",
-  BUILD_DEFERRED: "build_deferred",
-  WORKER_IMAGE_BUILD: "worker_image_build",
-  WORKER_REPORTED: "worker_reported",
-  JOB_INTEGRATED: "job_integrated",
-  JOB_SCHEDULED: "job_scheduled",
-  DIAGNOSTIC: "diagnostic",
-  RESUME: "resume",
-  CONTEXT_CHANGED: "context_changed",
-  JOBS_ACTIVE: "jobs_active",
-  RELEASE_FAILED: "release_failed",
-  RESYNC: "resync"
-} as const);
 export const CLIENT_SCRIPT = Object.freeze({
   COMMON: "common",
   DASHBOARD: "dashboard",

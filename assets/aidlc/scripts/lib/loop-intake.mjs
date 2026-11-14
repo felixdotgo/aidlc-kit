@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { ensureTaskRuntimeDir, resolveTaskRuntimeRead } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
 import { normalizeTitle } from "./store.mjs";
-import { ID_PATTERN, LOOP_MODE, UI_BODY_LIMIT_BYTES } from "./constants/index.mjs";
+import { ID_PATTERN, LOOP_MODE, REQUIREMENT_MAX_BYTES } from "./constants/index.mjs";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
@@ -26,7 +26,7 @@ export function deriveTaskIdentity(requirement) {
 export async function prepareLoopIntake({ root, taskId, requirement, authority, createTask, readTask, title }) {
   if (!ID_PATTERN.test(taskId ?? "")) throw new Error("Invalid task ID");
   if (![LOOP_MODE.LOCAL, LOOP_MODE.FLEET].includes(authority)) throw new Error("Invalid loop authority");
-  if (typeof requirement !== "string" || !requirement.trim() || Buffer.byteLength(requirement) > UI_BODY_LIMIT_BYTES) throw new Error("Requirement must contain 1–8192 bytes");
+  if (typeof requirement !== "string" || !requirement.trim() || Buffer.byteLength(requirement) > REQUIREMENT_MAX_BYTES) throw new Error("Requirement must contain 1–8192 bytes");
   if (typeof createTask !== "function" || typeof readTask !== "function") throw new Error("Intake requires lifecycle callbacks");
   const project = resolve(root), base = join(project, ".agents", "data", "tasks");
   for (const path of [join(project, ".agents"), join(project, ".agents", "data"), base]) {

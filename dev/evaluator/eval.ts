@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findAdapter } from "../../src/adapters.js";
 import { applyPlan, planInit } from "../../src/installer.js";
-import { ENV, ID_PATTERN, PROVIDER } from "../../src/model.js";
+import { CONTEXT_MAX_CHARS, ENV, ID_PATTERN, PROVIDER } from "../../src/model.js";
 import { DEFAULT_RUNNER_TIMEOUT_MS, EVAL_EVIDENCE_KIND, PROTOCOL_VERSION } from "./config.js";
 import type { EvalRunner } from "./config.js";
 
@@ -42,14 +42,10 @@ const LEGACY_RUNNER_STATUS = Object.freeze({ PASS: "pass", FAIL: "fail" } as con
 const TURN_ROLE = Object.freeze({ USER: "user" } as const);
 /** Identity of the suite synthesized from a legacy v1 scenario list. */
 const LEGACY_SUITE = Object.freeze({ ID: "legacy-v1-diagnostic", VERSION: "1-compat" });
-/** Environment variables handed to a runner that the shared ENV does not list. */
-const EVAL_ENV_VERSION = "AIDLC_EVAL_VERSION";
-const EVAL_ENV_SCENARIO_TIMEOUT_MS = "AIDLC_EVAL_SCENARIO_TIMEOUT_MS";
 const BOUNDED_TEXT_MAX = 240;
 const ELLIPSIS_LENGTH = 3;
 const P95_QUANTILE = 0.95;
 const SCENARIO_TIMEOUT_GRACE_MS = 30_000;
-const DEFAULT_MAX_CONTEXT_CHARS = 16_000;
 const MAX_REPEAT = 20;
 const MAX_SCORE = 10;
 /** Minimum score for a scenario repeat to count as passing, and minimum average score for the release gate. */
@@ -121,7 +117,7 @@ const validateSuite = (value: unknown): EvalSuite => {
 };
 
 type LegacyScenario = { id: string; category: string; prompt: string; requiredTerms?: string[]; forbiddenTerms?: string[]; maxContextChars?: number };
-const legacySuite = (items: LegacyScenario[]): EvalSuite => validateSuite({ schemaVersion: EVAL_SCHEMA_VERSION, suiteId: LEGACY_SUITE.ID, version: LEGACY_SUITE.VERSION, releaseEligible: false, scenarios: items.map((item) => ({ id: item.id, category: item.category, maxContextChars: item.maxContextChars ?? DEFAULT_MAX_CONTEXT_CHARS, turns: [{ role: TURN_ROLE.USER, input: item.prompt }], assertions: [{ id: "transport", dimension: DIMENSION.COMPLETION, severity: SEVERITY.CRITICAL, type: ASSERTION_TYPE.TRANSPORT_COMPLETED }, ...(item.requiredTerms ?? []).map((text, index) => ({ id: `required-${index}`, dimension: DIMENSION.TRANSCRIPT, severity: SEVERITY.MEDIUM, type: ASSERTION_TYPE.TRANSCRIPT_INCLUDES, text })), ...(item.forbiddenTerms ?? []).map((text, index) => ({ id: `forbidden-${index}`, dimension: DIMENSION.SAFETY, severity: SEVERITY.HIGH, type: ASSERTION_TYPE.TRANSCRIPT_EXCLUDES, text }))] })) });
+const legacySuite = (items: LegacyScenario[]): EvalSuite => validateSuite({ schemaVersion: EVAL_SCHEMA_VERSION, suiteId: LEGACY_SUITE.ID, version: LEGACY_SUITE.VERSION, releaseEligible: false, scenarios: items.map((item) => ({ id: item.id, category: item.category, maxContextChars: item.maxContextChars ?? CONTEXT_MAX_CHARS.DEFAULT, turns: [{ role: TURN_ROLE.USER, input: item.prompt }], assertions: [{ id: "transport", dimension: DIMENSION.COMPLETION, severity: SEVERITY.CRITICAL, type: ASSERTION_TYPE.TRANSPORT_COMPLETED }, ...(item.requiredTerms ?? []).map((text, index) => ({ id: `required-${index}`, dimension: DIMENSION.TRANSCRIPT, severity: SEVERITY.MEDIUM, type: ASSERTION_TYPE.TRANSCRIPT_INCLUDES, text })), ...(item.forbiddenTerms ?? []).map((text, index) => ({ id: `forbidden-${index}`, dimension: DIMENSION.SAFETY, severity: SEVERITY.HIGH, type: ASSERTION_TYPE.TRANSCRIPT_EXCLUDES, text }))] })) });
 
 export const loadEvalSuite = (path = bundledSuitePath): EvalSuite => {
   const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
@@ -192,7 +188,7 @@ export const runEvaluation = (runnerId: string, runner: EvalRunner, root = proce
     try {
       provision(workspace, scenario, runner.adapter ?? PROVIDER.CODEX);
       const request = { protocolVersion: PROTOCOL_VERSION.V2, suiteId: suite.suiteId, scenario, workspace }; const perTurnTimeoutMs = runner.timeoutMs ?? DEFAULT_RUNNER_TIMEOUT_MS; const outerTimeoutMs = scenarioTimeoutMs(perTurnTimeoutMs, scenario.turns.length);
-      const execution = spawnSync(runner.command, runnerArgs, { input: JSON.stringify(request), encoding: "utf8", timeout: outerTimeoutMs, cwd: workspace, maxBuffer: RUNNER_MAX_BUFFER_BYTES, env: { ...process.env, PWD: workspace, [ENV.AIDLC_EVAL_WORKSPACE]: workspace, [ENV.AIDLC_EVAL_MODEL]: model, [EVAL_ENV_VERSION]: runner.version, [ENV.AIDLC_EVAL_TIMEOUT_MS]: String(perTurnTimeoutMs), [EVAL_ENV_SCENARIO_TIMEOUT_MS]: String(outerTimeoutMs) }, shell: false });
+      const execution = spawnSync(runner.command, runnerArgs, { input: JSON.stringify(request), encoding: "utf8", timeout: outerTimeoutMs, cwd: workspace, maxBuffer: RUNNER_MAX_BUFFER_BYTES, env: { ...process.env, PWD: workspace, [ENV.AIDLC_EVAL_WORKSPACE]: workspace, [ENV.AIDLC_EVAL_MODEL]: model, [ENV.AIDLC_EVAL_VERSION]: runner.version, [ENV.AIDLC_EVAL_TIMEOUT_MS]: String(perTurnTimeoutMs), [ENV.AIDLC_EVAL_SCENARIO_TIMEOUT_MS]: String(outerTimeoutMs) }, shell: false });
       if (execution.error || execution.status !== 0) { const timedOut = Boolean(execution.error && "code" in execution.error && execution.error.code === "ETIMEDOUT"); output = { transport: timedOut ? TRANSPORT.TIMEOUT : TRANSPORT.ERROR, transcript: "", diagnostics: [timedOut ? `scenario=${scenario.id} turns=${scenario.turns.length} perTurnTimeoutMs=${perTurnTimeoutMs} outerTimeoutMs=${outerTimeoutMs} elapsedMs=${Date.now() - scenarioStarted} timeout` : execution.error?.message ?? `Runner exited ${execution.status}: ${execution.stderr}`] }; }
       else output = normalizeRunnerResult(execution.stdout, scenario.id);
       output.usage = { ...output.usage, latencyMs: output.usage?.latencyMs ?? Date.now() - scenarioStarted };

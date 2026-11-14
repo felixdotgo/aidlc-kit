@@ -63,6 +63,51 @@ test("derived lists mirror their domain objects", () => {
   assert.equal(constants.COMPLETION_MARKER, "AI-DLC-ITEM-COMPLETE");
 });
 
+test("shared domains added for the file-local consolidation keep their derived lists", () => {
+  const pairs: [Record<string, unknown>, readonly unknown[]][] = [
+    [constants.HOLDER_KIND, constants.HOLDER_KINDS], [constants.HOLDER_ERROR_CODE, constants.HOLDER_ERROR_CODES],
+    [constants.LOOP_RUN_MODE, constants.LOOP_RUN_MODES], [constants.LOOP_RESULT_STATUS, constants.LOOP_RESULT_STATUSES],
+    [constants.GATE_VERDICT, constants.GATE_VERDICTS], [constants.LEGACY_FLEET_ACTION, constants.LEGACY_FLEET_ACTIONS],
+    [constants.LOOP_EVENT, constants.LOOP_EVENTS], [constants.ENV_SOURCE, constants.ENV_SOURCES],
+    [constants.PROBLEM_LEVEL, constants.PROBLEM_LEVELS], [constants.CLAIM_EFFECTIVE_STATE, constants.CLAIM_EFFECTIVE_STATES],
+    [constants.LEASE_ENTRY_KIND, constants.LEASE_ENTRY_KINDS], [constants.LEASE_ENTRY_CATEGORY, constants.LEASE_ENTRY_CATEGORIES],
+    [constants.MCP_TOOL, constants.MCP_TOOLS], [constants.STATE_COMMAND, constants.STATE_COMMANDS],
+    [constants.STATE_OPERATION, constants.STATE_OPERATIONS], [constants.FLEET_COMMAND, constants.FLEET_COMMANDS],
+    [constants.GIT_OPERATION_STATUS, constants.GIT_OPERATION_STATUSES], [constants.BOARD_STATUS, constants.BOARD_STATUSES],
+    [constants.COMMENT_INTENT, constants.COMMENT_INTENTS], [constants.BOARD_COMMAND, constants.BOARD_COMMANDS],
+    [constants.BOARD_EVENT, constants.BOARD_EVENTS], [constants.AUTHOR_TYPE, constants.AUTHOR_TYPES],
+    [constants.WORK_ITEM_PROVIDER, constants.WORK_ITEM_PROVIDERS], [constants.WORK_ITEM_OPERATION, constants.WORK_ITEM_OPERATIONS],
+    [constants.SERVICE_ERROR_CODE, constants.SERVICE_ERROR_CODES], [constants.ARTIFACT, constants.ARTIFACTS],
+    [constants.CONTEXT_MODE, constants.CONTEXT_MODES], [constants.SUMMARY_SOURCE, constants.SUMMARY_SOURCES],
+    [constants.MCP_DEPLOYMENT, constants.MCP_DEPLOYMENTS], [constants.MCP_BIND, constants.MCP_BINDS],
+    [constants.FILE_OWNER, constants.FILE_OWNERS], [constants.INSTALL_FLOW, constants.INSTALL_FLOWS],
+    [constants.MANIFEST_READ_STATUS, constants.MANIFEST_READ_STATUSES], [constants.TRACKER_PROVIDER, constants.TRACKER_PROVIDERS],
+    [constants.TRACKER_WORKFLOW, constants.TRACKER_WORKFLOWS]
+  ];
+  for (const [domain, list] of pairs) {
+    assert.ok(Object.isFrozen(domain) && Object.isFrozen(list));
+    assert.deepEqual([...list], Object.values(domain));
+  }
+});
+
+test("shared limits and values added for the file-local consolidation", () => {
+  assert.deepEqual({ ...constants.CLAIM_LEASE_MS }, { MIN: 1000, MAX: 3600000, DEFAULT: 300000 });
+  assert.deepEqual({ ...constants.REMOTE_LEASE_MS }, { MIN: 60000, MAX: 3600000, DEFAULT: 300000 });
+  assert.deepEqual({ ...constants.MCP_POLL_MS }, { MIN: 1000, MAX: 3600000, DEFAULT: 30000 });
+  assert.deepEqual({ ...constants.CONTEXT_MAX_CHARS }, { MIN: 4000, DEFAULT: 16000, MAX: 128000 });
+  assert.deepEqual({ ...constants.PAGE_LIMIT }, { DEFAULT: 50, MAX: 100 });
+  assert.deepEqual({ ...constants.OWNER_TOKEN_LENGTH }, { MIN: 32, MAX: 256 });
+  assert.deepEqual([...constants.SUPPORTED_STATE_SCHEMA_VERSIONS], [1, 2, 3, 4]);
+  assert.equal(constants.STATE_SCHEMA_VERSION, 4);
+  assert.equal(constants.COMMAND_TIMEOUT_MS, 30000);
+  assert.equal(constants.REQUIREMENT_MAX_BYTES, constants.UI_BODY_LIMIT_BYTES);
+  assert.equal(constants.HTTP_STATUS.BAD_GATEWAY, 502);
+});
+
+test("every LOOP_EVENT key is the upper-snake of its value", () => {
+  for (const [key, value] of Object.entries(constants.LOOP_EVENT)) assert.equal(key, value.toUpperCase(), key);
+});
+
 test("PHASE_GATE covers every phase and maps to a valid gate", () => {
   assert.deepEqual(Object.keys(constants.PHASE_GATE).sort(), [...constants.PHASES].sort());
   for (const phase of constants.PHASES) assert.ok((constants.GATES as readonly string[]).includes(constants.PHASE_GATE[phase]), phase);
@@ -89,6 +134,7 @@ test("clientConstantsScript yields a deeply frozen window.AIDLC", () => {
   assert.ok(deeplyFrozen(fakeWindow.AIDLC));
   assert.deepEqual(fakeWindow.AIDLC.TASK_STATUS, constants.TASK_STATUS);
   assert.equal(fakeWindow.AIDLC.UI_BODY_LIMIT_BYTES, constants.UI_BODY_LIMIT_BYTES);
+  assert.deepEqual(fakeWindow.AIDLC.LOOP_EVENT, constants.LOOP_EVENT);
 });
 
 const filesUnder = (path: string): string[] => statSync(path).isDirectory() ? readdirSync(path).flatMap((name) => filesUnder(join(path, name))) : [path];

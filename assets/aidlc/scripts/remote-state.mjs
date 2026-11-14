@@ -8,22 +8,14 @@ import { compileContext } from "./lib/context-runtime.mjs";
 import { explainFleetConflict } from "./lib/loop-holder.mjs";
 import { checkGate, closeTask, handoffTask, nextAction, readyTaskItems, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, transitionTask, validateState } from "./lib/store.mjs";
 import { headCommit } from "./lib/repo-head.mjs";
-import { CLI_ACTION, CLI_GROUP, DECISION_STATUSES, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, EVIDENCE_RESULTS, FLEET_ERROR_CODE, GATE, ITEM_STATUSES, LANGUAGE, PHASE, RISK_LEVEL, TASK_COMMIT_FIELD, TASK_STATUS, TASK_TYPE, TRANSITION_MODE } from "./lib/constants/index.mjs";
+import { CLI_ACTION, CLI_GROUP, CONTEXT_MODE, DECISION_STATUSES, DEFAULT_LESSON_PROMOTION, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, EVIDENCE_RESULTS, FLEET_ERROR_CODE, GATE, ITEM_STATUSES, LANGUAGE, PHASE, REMOTE_LEASE_MS, RISK_LEVEL, TASK_COMMIT_FIELD, TASK_STATUS, TASK_TYPE, TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS } from "./lib/constants/index.mjs";
 
-// Missing shared constants: remote-only CLI groups/actions and a few limits.
-const REMOTE_GROUP = Object.freeze({ RUN: "run" });
-const LEASE_ACTION = Object.freeze({ CLAIM: CLI_ACTION.CLAIM, RELEASE: "release" });
-const DEFAULT_CONTEXT_MODE = "standard";
-const DEFAULT_PROMOTION = "not promoted";
-const DEFAULT_LEASE_MS = 300000;
-const MIN_LEASE_MS = 60000;
-const MAX_LEASE_MS = 3600000;
 const GIT_REMOTE_TIMEOUT_MS = 20000;
 const GIT_MAX_BUFFER_BYTES = 65536;
 const MAX_REVIEW_CHARS = 20000;
 const REVIEWER_ACTIONS = Object.freeze([CLI_ACTION.INBOX, CLI_ACTION.APPROVE]);
 const FEATURE_ACTIONS = Object.freeze([CLI_ACTION.CREATE, CLI_ACTION.SHOW, CLI_ACTION.READY, CLI_ACTION.LINK]);
-const LEASE_ACTIONS = Object.freeze([LEASE_ACTION.CLAIM, LEASE_ACTION.RELEASE]);
+const LEASE_ACTIONS = Object.freeze([CLI_ACTION.CLAIM, CLI_ACTION.RELEASE]);
 
 const parse = (argv) => {
   const positionals = []; const options = new Map();
@@ -96,7 +88,7 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
   if (route === "task ready") { if (!previous) throw new Error(`Unknown task: ${id}`); return { ok: true, result: { id, ...readyTaskItems(previous) }, nextAction: remoteAction(nextAction(previous, root)) }; }
   if (route === "phase context") {
     if (!previous) throw new Error(`Unknown task: ${id}`);
-    const packet = compileContext(root, previous, option("--phase") ?? previous.phase, { mode: option("--mode") ?? DEFAULT_CONTEXT_MODE, itemId: option("--item") });
+    const packet = compileContext(root, previous, option("--phase") ?? previous.phase, { mode: option("--mode") ?? CONTEXT_MODE.STANDARD, itemId: option("--item") });
     const warning = "Fleet lifecycle authority: use remote-state.mjs for task, evidence, decision, lesson, and gate commands. Lead credentials cannot approve gates; only a reviewer using AIDLC_FLEET_REVIEWER_TOKEN may run gate approve after explicit user assent.\n\n";
     const content = warning + remoteCommand(packet.content);
     return { ok: true, result: { ...packet, content, chars: content.length, estimatedTokens: Math.ceil(content.length / 4), canonicalRevision: current.revision } };
@@ -205,10 +197,10 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
       if (!evidenceKinds.has(kind) || !results.has(result)) throw new Error("Invalid evidence kind or result");
       const area = option("--area");
       if (area && !task.areas.includes(area)) throw new Error("Evidence area must belong to task");
-      if ([EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT].includes(kind) && task.areas.length > 1 && !area) throw new Error("Multi-area verification requires --area");
+      if (VERIFICATION_EVIDENCE_KINDS.includes(kind) && task.areas.length > 1 && !area) throw new Error("Multi-area verification requires --area");
       task.evidence.push({ kind, gate: option("--gate"), area, result, source: option("--source") ?? "fleet lead", detail: option("--detail"), recordedAt: now() });
     } else if (route === "lesson record") {
-      recordLesson(task, { id: extra, areas: (option("--area") ?? task.areas.join(",")).split(",").map((entry) => entry.trim()).filter(Boolean), summary: option("--summary"), prevention: option("--prevention"), example: option("--example"), promotion: option("--promotion") ?? DEFAULT_PROMOTION, source: required(option("--source"), "--source") });
+      recordLesson(task, { id: extra, areas: (option("--area") ?? task.areas.join(",")).split(",").map((entry) => entry.trim()).filter(Boolean), summary: option("--summary"), prevention: option("--prevention"), example: option("--example"), promotion: option("--promotion") ?? DEFAULT_LESSON_PROMOTION, source: required(option("--source"), "--source") });
     } else if (route === "lesson none") {
       recordNoLessons(task, required(option("--reason"), "--reason"), required(option("--source"), "--source"));
     }
@@ -299,15 +291,15 @@ export const runRemoteFeature = async (argv, client) => {
 export const runRemoteLease = async (argv, client) => {
   const { positionals: args, options, option } = parse(argv);
   const [group, action, taskId] = args;
-  if (group !== REMOTE_GROUP.RUN || !LEASE_ACTIONS.includes(action) || args.length !== 3) throw new Error("Usage: run claim <task-id> [--lease-ms <ms>] | run release <task-id> --epoch <n>");
+  if (group !== CLI_GROUP.RUN || !LEASE_ACTIONS.includes(action) || args.length !== 3) throw new Error("Usage: run claim <task-id> [--lease-ms <ms>] | run release <task-id> --epoch <n>");
   required(taskId, "task id");
-  const allowed = action === LEASE_ACTION.CLAIM ? ["--lease-ms"] : ["--epoch"];
+  const allowed = action === CLI_ACTION.CLAIM ? ["--lease-ms"] : ["--epoch"];
   for (const key of options.keys()) if (!allowed.includes(key)) throw new Error(`Unsupported option: ${key}`);
   const current = await client.fleetGet();
   if (!Number.isSafeInteger(current?.revision) || !current.fleet?.leads) throw new Error("Remote fleet state unavailable");
-  if (action === LEASE_ACTION.CLAIM) {
-    const leaseMs = option("--lease-ms") === undefined ? DEFAULT_LEASE_MS : Number(option("--lease-ms"));
-    if (!Number.isSafeInteger(leaseMs) || leaseMs < MIN_LEASE_MS || leaseMs > MAX_LEASE_MS) throw new Error("--lease-ms must be 60000..3600000");
+  if (action === CLI_ACTION.CLAIM) {
+    const leaseMs = option("--lease-ms") === undefined ? REMOTE_LEASE_MS.DEFAULT : Number(option("--lease-ms"));
+    if (!Number.isSafeInteger(leaseMs) || leaseMs < REMOTE_LEASE_MS.MIN || leaseMs > REMOTE_LEASE_MS.MAX) throw new Error("--lease-ms must be 60000..3600000");
     const saved = await client.runClaim(current.revision, taskId, leaseMs);
     const lease = saved?.fleet?.leads?.[taskId];
     if (!Number.isSafeInteger(lease?.epoch) || !lease.expiresAt) throw new Error("Remote fleet service did not confirm lead claim");
@@ -325,8 +317,8 @@ if (isEntry) {
   try {
     const argv = process.argv.slice(2);
     const isReview = argv[0] === CLI_GROUP.GATE && REVIEWER_ACTIONS.includes(argv[1]);
-    const config = isReview ? reviewerConfig() : [CLI_GROUP.FEATURE, REMOTE_GROUP.RUN].includes(argv[0]) ? featureConfig() : remoteConfig();
-    const result = isReview ? await runRemoteReview(argv, createRemoteReviewerClient(config), config) : argv[0] === CLI_GROUP.FEATURE ? await runRemoteFeature(argv, createRemoteStateClient(config)) : argv[0] === REMOTE_GROUP.RUN ? await runRemoteLease(argv, createRemoteStateClient(config)) : await runRemoteState(argv, createRemoteStateClient(config), config.projectRoot, config);
+    const config = isReview ? reviewerConfig() : [CLI_GROUP.FEATURE, CLI_GROUP.RUN].includes(argv[0]) ? featureConfig() : remoteConfig();
+    const result = isReview ? await runRemoteReview(argv, createRemoteReviewerClient(config), config) : argv[0] === CLI_GROUP.FEATURE ? await runRemoteFeature(argv, createRemoteStateClient(config)) : argv[0] === CLI_GROUP.RUN ? await runRemoteLease(argv, createRemoteStateClient(config)) : await runRemoteState(argv, createRemoteStateClient(config), config.projectRoot, config);
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;
   } catch (error) { console.error(JSON.stringify({ ok: false, error: error.code === FLEET_ERROR_CODE.FLEET_CONFLICT ? explainFleetConflict(error.message) : error.message, code: error.code, currentRevision: error.current?.revision }, null, 2)); process.exitCode = 1; }

@@ -1,9 +1,8 @@
 import { lstatSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { acquireHolder, clearStaleHolder, describeHolder, GUARD_STALE_MS, LEASE_TTL_MS, readHolder } from "./loop-holder.mjs";
-import { HOLDER_ACTIVITY, ID_PATTERN, LEASE_STATE } from "./constants/index.mjs";
+import { HOLDER_ACTIVITY, HOLDER_KIND, ID_PATTERN, LEASE_STATE } from "./constants/index.mjs";
 
-const ACTIVITY_WAITING = "waiting";
 export function assertLoopPath(root, taskId, suffix = ".json") {
   if (!ID_PATTERN.test(taskId)) throw new Error(`Invalid task id: ${taskId}`);
   const base = resolve(root);
@@ -68,13 +67,13 @@ function migrateLegacySupervisorLease(root, taskId) {
  * human may approve gates) or "turn" (a loop run is executing; gate approval is
  * refused). `label` names the caller in the busy error. Returns the holder
  * handle (`assertOwned`, `setActivity`, `heartbeat`, `release`). */
-export function acquireTaskLease(root, taskId, { activity = ACTIVITY_WAITING, label = "loop", purpose = `loop ${activity}`, onWarning } = {}) {
+export function acquireTaskLease(root, taskId, { activity = HOLDER_ACTIVITY.WAITING, label = "loop", purpose = `loop ${activity}`, onWarning } = {}) {
   const path = loopLeasePath(root, taskId);
   const key = heldKey(root, taskId);
   if (held.has(key)) throw new Error(`Task ${taskId} already has a live ${label} in this process: ${describeHolder(readTaskLease(root, taskId))}`);
   migrateLegacySupervisorLease(root, taskId);
   const handle = acquireHolder({
-    path, kind: "lease", scope: `task:${taskId}`, activity, purpose, onWarning,
+    path, kind: HOLDER_KIND.LEASE, scope: `task:${taskId}`, activity, purpose, onWarning,
     busyMessage: (entry) => `Task ${taskId} already has a live ${label} (pid ${entry.holder.pid}): ${describeHolder(entry)}`,
   });
   const release = handle.release;

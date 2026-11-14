@@ -6,7 +6,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { loadMemoryRegistry, nextAction, selectAgenticMemory } from "./store.mjs";
 import { resolveTaskRuntimeRead } from "./task-runtime.mjs";
-import { ITEM_STATUS, PHASE, PHASES, RISK_LEVEL, RISK_LEVELS } from "./constants/index.mjs";
+import { CONTEXT_MAX_CHARS, CONTEXT_MODE, ITEM_STATUS, PHASE, PHASES, REQUIREMENT_MAX_BYTES, RISK_LEVEL, RISK_LEVELS, WORK_ITEM_PROVIDERS } from "./constants/index.mjs";
 
 const separator = process.platform === "win32" ? "\\" : "/";
 
@@ -143,15 +143,15 @@ const loadConfig = (root) => {
   const context = object(item.context ?? {}, "config.context");
   const riskDefault = String(risk.default ?? RISK_LEVEL.NORMAL);
   if (!RISK_LEVELS.includes(riskDefault)) throw new Error("Unsupported project risk level");
-  const maxChars = Number(context.maxChars ?? 16000);
-  if (!Number.isInteger(maxChars) || maxChars < 4000 || maxChars > 128000) throw new Error("context.maxChars must be an integer from 4000 to 128000");
+  const maxChars = Number(context.maxChars ?? CONTEXT_MAX_CHARS.DEFAULT);
+  if (!Number.isInteger(maxChars) || maxChars < CONTEXT_MAX_CHARS.MIN || maxChars > CONTEXT_MAX_CHARS.MAX) throw new Error("context.maxChars must be an integer from 4000 to 128000");
   return {
     extends: strings(item.extends ?? ["topology/single"], "config.extends"),
     specs: { roots: strings(object(item.specs ?? {}, "config.specs").roots ?? [], "config.specs.roots").map((entry) => safeRelative(entry, "config.specs.roots")) },
     commands: commands(item.commands, "config.commands"),
     rules: { include: strings(object(item.rules ?? {}, "config.rules").include ?? [], "config.rules.include").map((entry) => safeRelative(entry, "config.rules.include")) },
     risk: { default: riskDefault }, context: { maxChars },
-    mcp: item.mcp?.enabled === true ? { enabled: true, endpoint: typeof item.mcp.endpoint === "string" ? item.mcp.endpoint : undefined, workspace: typeof item.mcp.workspace === "string" ? item.mcp.workspace : undefined, tokenEnv: typeof item.mcp.tokenEnv === "string" ? item.mcp.tokenEnv : undefined, pollMs: Number.isInteger(item.mcp.pollMs) ? item.mcp.pollMs : undefined, providers: Array.isArray(item.mcp.providers) ? item.mcp.providers.filter((provider) => ["jira", "trello", "github-issues"].includes(provider)) : [] } : { enabled: false }
+    mcp: item.mcp?.enabled === true ? { enabled: true, endpoint: typeof item.mcp.endpoint === "string" ? item.mcp.endpoint : undefined, workspace: typeof item.mcp.workspace === "string" ? item.mcp.workspace : undefined, tokenEnv: typeof item.mcp.tokenEnv === "string" ? item.mcp.tokenEnv : undefined, pollMs: Number.isInteger(item.mcp.pollMs) ? item.mcp.pollMs : undefined, providers: Array.isArray(item.mcp.providers) ? item.mcp.providers.filter((provider) => WORK_ITEM_PROVIDERS.includes(provider)) : [] } : { enabled: false }
   };
 };
 
@@ -233,9 +233,9 @@ export const compileContext = (root, task, phase = task.phase, options = {}) => 
     // The intake requirement (runtime/requirement.md, or the pre-runtime task-root copy); symlinked components are refused by the resolver.
     let cursor;
     try { cursor = resolveTaskRuntimeRead(root, task.id, "requirement.md"); } catch { throw new Error("Unsafe requirement path"); }
-    if (existsSync(cursor)) { const requirement = readFileSync(cursor, "utf8"); if (Buffer.byteLength(requirement) > 8192) throw new Error("Requirement exceeds intake limit"); intake = `## User requirement\n${requirement}`; }
+    if (existsSync(cursor)) { const requirement = readFileSync(cursor, "utf8"); if (Buffer.byteLength(requirement) > REQUIREMENT_MAX_BYTES) throw new Error("Requirement exceeds intake limit"); intake = `## User requirement\n${requirement}`; }
   }
-  let content = [`# AI-DLC phase packet — ${phase}`, `mode: ${options.mode ?? "standard"}${options.itemId ? ` · item: ${options.itemId}` : ""}`, "## Next action / stop contract", JSON.stringify(nextAction(task, root), null, 2), "## Phase contract", phaseContract, ...(intake ? [intake] : []), "## Canonical task state", compact, "## Resolved profiles", profiles.map((item) => JSON.stringify({ id: item.id, topology: item.topology, discovery: item.discovery, specs: item.specs, commands: item.commands })).join("\n"), "## Effective project configuration", JSON.stringify({ discovery: effective.discovery, specs: effective.specs, commands: effective.commands, risk: effective.risk, context: effective.context }, null, 2), "## Invariants", invariants].join("\n\n");
+  let content = [`# AI-DLC phase packet — ${phase}`, `mode: ${options.mode ?? CONTEXT_MODE.STANDARD}${options.itemId ? ` · item: ${options.itemId}` : ""}`, "## Next action / stop contract", JSON.stringify(nextAction(task, root), null, 2), "## Phase contract", phaseContract, ...(intake ? [intake] : []), "## Canonical task state", compact, "## Resolved profiles", profiles.map((item) => JSON.stringify({ id: item.id, topology: item.topology, discovery: item.discovery, specs: item.specs, commands: item.commands })).join("\n"), "## Effective project configuration", JSON.stringify({ discovery: effective.discovery, specs: effective.specs, commands: effective.commands, risk: effective.risk, context: effective.context }, null, 2), "## Invariants", invariants].join("\n\n");
   if (content.length > config.context.maxChars) throw new Error("Context budget is too small for the full phase contract, next action, canonical task state, and mandatory invariants");
   const omittedRules = [];
   for (const path of rules) {

@@ -6,25 +6,19 @@ import { createHash, randomUUID } from "node:crypto";
 import { readyTaskItems, formatGateView, pathsOverlap } from "./store.mjs";
 import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { explainFleetConflict, LEASES_COMMAND } from "./loop-holder.mjs";
-import { COMPLETION_MARKER, GATE, ID_PATTERN, ITEM_STATUS, JOB_STATUS, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_POLL_MS, LOOP_RUN_STATE, NEXT_ACTION, PHASE } from "./constants/index.mjs";
+import { COMPLETION_MARKER, FLEET_LIMIT_BOUNDS, FLEET_LIMIT_DEFAULTS, GATE, ID_PATTERN, ITEM_STATUS, JOB_STATUS, LEGACY_FLEET_ACTION, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE } from "./constants/index.mjs";
 
-/** Classifications and result statuses accepted here that are not in the shared NEXT_ACTION (a later item removes them). */
-const LEGACY_ACTION = Object.freeze({ DISPATCH: "dispatch", RECONCILE: "reconcile" });
-/** Result and report statuses of the coordinator and worker loops that have no shared constant. */
-const FLEET_RESULT = Object.freeze({ IDLE: "idle", SUPERSEDED: "superseded" });
-/** Upper bounds of the fleet-only limits (the loop limit bounds are shared). */
-const FLEET_LIMIT_BOUNDS = Object.freeze({ maxWorkers: 100, leaseMs: 3_600_000, heartbeatMs: 600_000, pickupTimeoutMs: 3_600_000 });
 /** Extra milliseconds a stale worker turn gets to quiesce beyond its turn timeout and heartbeat. */
 const QUIESCE_MARGIN_MS = 1000;
 /** Job states that still occupy a worker slot or owned paths. */
 const ACTIVE_JOB_STATES = Object.freeze([JOB_STATUS.READY, JOB_STATUS.LEASED, JOB_STATUS.REPORTED, JOB_STATUS.UNCERTAIN]);
 
-export const FLEET_LIMITS = Object.freeze({ ...LOOP_LIMIT_DEFAULTS, maxWorkers: 4, leaseMs: 300_000, heartbeatMs: 60_000 });
+export const FLEET_LIMITS = Object.freeze({ ...LOOP_LIMIT_DEFAULTS, ...FLEET_LIMIT_DEFAULTS });
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const integer = (value, name, max) => { if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new Error(`${name} must be an integer from 1 to ${max}`); return value; };
 const required = (object, method) => { if (typeof object?.[method] !== "function") throw new Error(`Fleet adapter requires ${method}()`); return object[method].bind(object); };
 const assertId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`); return value; };
-const actionKind = (action) => { if (![NEXT_ACTION.RUN_PHASE, LEGACY_ACTION.DISPATCH, NEXT_ACTION.AWAIT_USER, LEGACY_ACTION.RECONCILE, NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(action?.classification)) throw new Error(`Invalid canonical nextAction: ${action?.classification}`); return action.classification; };
+const actionKind = (action) => { if (![NEXT_ACTION.RUN_PHASE, LEGACY_FLEET_ACTION.DISPATCH, NEXT_ACTION.AWAIT_USER, LEGACY_FLEET_ACTION.RECONCILE, NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(action?.classification)) throw new Error(`Invalid canonical nextAction: ${action?.classification}`); return action.classification; };
 
 export function validateFleetLimits(input = {}) {
   const value = { ...FLEET_LIMITS, ...input };
@@ -175,20 +169,20 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
         if (kind === NEXT_ACTION.AWAIT_USER) {
           const reconciled = await reconcileFleetJobs({ repository, taskId, leadEpoch: epoch, snapshot, handoff, allowCodeOnlyRetry, quiesceMs: limits.turnTimeoutMs + limits.heartbeatMs + QUIESCE_MARGIN_MS });
           if (reconciled.pending.length && reconciled.pending.every((entry) => entry.waitUntil)) { await wait(pollMs, signal, stopSignal); continue; }
-          if (reconciled.pending.length) return { status: LEGACY_ACTION.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
+          if (reconciled.pending.length) return { status: LEGACY_FLEET_ACTION.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
           const gate = snapshot.nextAction.gate;
           const baseReview = await (gateView ?? ((value) => formatGateView(value.task, [], "markdown")))(snapshot);
           if (typeof baseReview !== "string" || !baseReview.trim()) throw new Error("Empty gate review snapshot");
           const integrationCommit = gate === GATE.G2_CODEREVIEW ? await required(handoff, "currentCommit")() : undefined;
           const review = integrationCommit ? `${baseReview.trimEnd()}\n\nIntegration commit: ${integrationCommit}\n` : baseReview;
           const saved = await saveGateSnapshot({ taskId, leadEpoch: epoch, expectedRevision: snapshot.revision, gate, gateView: review, integrationCommit, idempotencyKey: key("gate", taskId, snapshot.revision, gate, integrationCommit ?? "") });
-          onEvent({ type: "gate", taskId, gate, snapshotId: saved.snapshotId });
+          onEvent({ type: LOOP_EVENT.GATE, taskId, gate, snapshotId: saved.snapshotId });
           return { status: LOOP_RUN_STATE.GATE, taskId, gate, snapshotId: saved.snapshotId, revision: snapshot.revision, gateView: review };
         }
         if ([NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(kind)) return { status: kind, taskId, revision: snapshot.revision, nextAction: snapshot.nextAction };
         if (turns >= limits.maxTurns) return { status: LOOP_RUN_STATE.PAUSED, taskId, reason: "turn limit reached", revision: snapshot.revision };
         const before = digest({ revision: snapshot.revision, action: snapshot.nextAction });
-        if (kind === LEGACY_ACTION.DISPATCH || (kind === NEXT_ACTION.RUN_PHASE && snapshot.task.phase === PHASE.BUILD)) {
+        if (kind === LEGACY_FLEET_ACTION.DISPATCH || (kind === NEXT_ACTION.RUN_PHASE && snapshot.task.phase === PHASE.BUILD)) {
           const reconciled = await reconcileFleetJobs({ repository, taskId, leadEpoch: epoch, snapshot, handoff, allowCodeOnlyRetry, quiesceMs: limits.turnTimeoutMs + limits.heartbeatMs + QUIESCE_MARGIN_MS });
           if (reconciled.pending.length && reconciled.pending.every((entry) => entry.waitUntil)) { await wait(pollMs, signal, stopSignal); continue; }
           if (reconciled.pending.length) {
@@ -202,11 +196,11 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
                 const committed = validateSnapshot(await readTask({ taskId }), taskId);
                 if (committed.task.tasks?.find((item) => item.id === job.itemId)?.status !== ITEM_STATUS.DONE) throw new Error(`Canonical item ${job.itemId} was not completed after integration`);
                 await required(repository, "reconcileJob")({ assignmentId: job.assignmentId, leadEpoch: epoch, decision: JOB_STATUS.INTEGRATED, idempotencyKey: key("integrated", job.assignmentId, epoch, integrated.integrationCommit) });
-                onEvent({ type: "job_integrated", taskId, itemId: job.itemId, assignmentId: job.assignmentId, commitSha: integrated.integrationCommit });
+                onEvent({ type: LOOP_EVENT.JOB_INTEGRATED, taskId, itemId: job.itemId, assignmentId: job.assignmentId, commitSha: integrated.integrationCommit });
               }
               continue;
             }
-            return { status: LEGACY_ACTION.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
+            return { status: LEGACY_FLEET_ACTION.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
           }
           const jobs = reconciled.jobs;
           const active = jobs.filter((job) => ACTIVE_JOB_STATES.includes(job.state));
@@ -227,7 +221,7 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
             active.push(job); reserved.add(item.id);
             pathClaims.push({ ...job, ownedPaths: artifact.ownedPaths, state: JOB_STATUS.READY });
             load.set(workerId, load.get(workerId) + 1);
-            onEvent({ type: "job_scheduled", taskId, itemId: item.id, assignmentId: job.assignmentId });
+            onEvent({ type: LOOP_EVENT.JOB_SCHEDULED, taskId, itemId: item.id, assignmentId: job.assignmentId });
           }
           if (active.length) {
             for (const job of active) {
@@ -238,12 +232,12 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
                 return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: `Worker did not claim assignment ${job.assignmentId} within ${pickupTimeoutMs} ms` };
               }
             }
-            onEvent({ type: "jobs_active", taskId, assignments: active.map((job) => job.assignmentId) });
+            onEvent({ type: LOOP_EVENT.JOBS_ACTIVE, taskId, assignments: active.map((job) => job.assignmentId) });
             await wait(pollMs, signal, stopSignal);
             continue;
           }
         }
-        if (kind === LEGACY_ACTION.RECONCILE) return { status: LEGACY_ACTION.RECONCILE, taskId, revision: snapshot.revision, nextAction: snapshot.nextAction };
+        if (kind === LEGACY_FLEET_ACTION.RECONCILE) return { status: LEGACY_FLEET_ACTION.RECONCILE, taskId, revision: snapshot.revision, nextAction: snapshot.nextAction };
         if (typeof packet !== "function" || typeof driver !== "function") throw new Error("Fleet lead requires packet and driver adapters");
         const prompt = await packet(snapshot, epoch);
         if (typeof prompt !== "string" || !prompt) throw new Error("Empty fleet lead packet");
@@ -261,7 +255,7 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
       }
     });
   } finally {
-    await releaseLead({ taskId, ownerId, epoch }).catch((error) => onEvent({ type: "release_failed", taskId, message: error.message }));
+    await releaseLead({ taskId, ownerId, epoch }).catch((error) => onEvent({ type: LOOP_EVENT.RELEASE_FAILED, taskId, message: error.message }));
   }
 }
 
@@ -279,7 +273,7 @@ export async function runFleetWorker({ repository, workerId = randomUUID(), work
   const reportJob = required(repository, "reportJob");
   const readTask = required(repository, "readTask");
   const job = await claimJob({ workerId, leaseMs: limits.leaseMs, idempotencyKey: key("worker-claim", workerId, randomUUID()) });
-  if (!job) return { status: FLEET_RESULT.IDLE };
+  if (!job) return { status: LOOP_RESULT_STATUS.IDLE };
   if (!isLoopProvider(job.agent) || (workerAgent !== undefined && job.agent !== workerAgent)) throw new Error(`Assigned provider does not match worker ${workerId} capability`);
   if (preflight !== undefined) {
     if (typeof preflight !== "function") throw new Error("Worker preflight must be a function");
@@ -303,8 +297,8 @@ export async function runFleetWorker({ repository, workerId = randomUUID(), work
       const snapshot = validateSnapshot(await readTask({ taskId: job.taskId }), job.taskId);
       const item = snapshot.task.tasks?.find((candidate) => candidate.id === job.itemId);
       if (!item || item.status === ITEM_STATUS.DONE) {
-        await report({ status: FLEET_RESULT.SUPERSEDED, reason: "Item absent or canonically done" });
-        return { status: FLEET_RESULT.SUPERSEDED, assignmentId: job.assignmentId };
+        await report({ status: LOOP_RESULT_STATUS.SUPERSEDED, reason: "Item absent or canonically done" });
+        return { status: LOOP_RESULT_STATUS.SUPERSEDED, assignmentId: job.assignmentId };
       }
       const kind = actionKind(snapshot.nextAction);
       if (kind === NEXT_ACTION.AWAIT_USER || kind === NEXT_ACTION.BLOCKED || kind === NEXT_ACTION.TERMINAL) {

@@ -12,6 +12,7 @@ export const CLI_GROUP = Object.freeze(/** @type {const} */ ({
   GATE: "gate",
   STATE: "state",
   MEMORY: "memory",
+  RUN: "run",
 }));
 export const CLI_GROUPS = Object.freeze(Object.values(CLI_GROUP));
 
@@ -31,18 +32,22 @@ export const CLI_ACTION = Object.freeze(/** @type {const} */ ({
   LIST: "list",
   MIGRATE: "migrate",
   NEXT: "next",
+  NONE: "none",
   PROMOTE: "promote",
   READY: "ready",
   REBUILD: "rebuild",
   RECORD: "record",
+  RELEASE: "release",
   REOPEN: "reopen",
   RETIRE: "retire",
   SEARCH: "search",
   SET: "set",
+  SETUP: "setup",
   SHOW: "show",
   STATUS: "status",
   SUPERSEDE: "supersede",
   TRANSITION: "transition",
+  VALIDATE: "validate",
 }));
 export const CLI_ACTIONS = Object.freeze(Object.values(CLI_ACTION));
 

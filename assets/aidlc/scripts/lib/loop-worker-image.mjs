@@ -2,8 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isLoopProvider } from "./loop-drivers.mjs";
-
-const DOCKER_INSPECT_TIMEOUT_MS = 30000;
+import { COMMAND_TIMEOUT_MS, LOOP_EVENT } from "./constants/index.mjs";
 
 /** Image tag must satisfy the same shape the Docker worker invocation accepts. */
 const IMAGE_TAG = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$/;
@@ -22,7 +21,7 @@ const dockerEnv = (env = process.env) => ({ PATH: env.PATH ?? "/usr/bin:/bin" })
 /** True when a local image with that tag already exists in the Docker daemon. */
 export function dockerImageExists(image, env = process.env) {
   try {
-    execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", image], { env: dockerEnv(env), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: DOCKER_INSPECT_TIMEOUT_MS });
+    execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", image], { env: dockerEnv(env), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: COMMAND_TIMEOUT_MS });
     return true;
   } catch {
     return false;
@@ -36,7 +35,7 @@ export function buildWorkerImage({ root, provider, image, env = process.env, onE
   if (!validWorkerImageTag(image)) throw new Error("Explicit Docker image is required");
   const dockerfile = workerDockerfilePath(root, provider);
   if (!existsSync(dockerfile)) throw new Error(`Worker Dockerfile is missing: ${dockerfile}`);
-  onEvent({ type: "worker_image_build", provider, image });
+  onEvent({ type: LOOP_EVENT.WORKER_IMAGE_BUILD, provider, image });
   execFileSync("docker", ["build", "-f", dockerfile, "-t", image, join(root, ".agents", "aidlc", "docker")], { env: dockerEnv(env), stdio: "inherit" });
   return image;
 }

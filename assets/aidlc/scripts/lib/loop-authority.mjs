@@ -31,10 +31,9 @@ import { createIsolatedLocalSupervisor } from "./loop-supervisor-run-local.mjs";
 import { explainFleetConflict } from "./loop-holder.mjs";
 import { loadState, loadTask, nextAction, normalizeTitle } from "./store.mjs";
 import { resolveTaskRuntimeRead, taskRuntimeDir } from "./task-runtime.mjs";
-import { ENV, GATE, ID_PATTERN, LOOP_MODE, LOOP_ROLE, NEXT_ACTION, PROVIDER, TASK_STATUS, TRANSITION_MODE, UI_BODY_LIMIT_BYTES } from "./constants/index.mjs";
+import { ENV, GATE, ID_PATTERN, LOOP_MODE, LOOP_ROLE, MCP_TOOL, MIN_REVIEWER_TOKEN_LENGTH, NEXT_ACTION, PROVIDER, REQUIREMENT_MAX_BYTES, TASK_STATUS, TRANSITION_MODE } from "./constants/index.mjs";
 
 const LEAD_CLAIM_LEASE_MS = 60000;
-const MIN_REVIEWER_TOKEN_LENGTH = 16;
 const byUpdatedAt = (a, b) => String(a.updatedAt ?? "").localeCompare(String(b.updatedAt ?? "")) || a.id.localeCompare(b.id);
 const tasksDir = (root) => join(root, ".agents", "data", "tasks");
 
@@ -93,7 +92,7 @@ const guardedIntake = async (root, taskId, readTask, body) => {
 };
 
 const validRequirement = (requirement) => {
-  if (typeof requirement !== "string" || !requirement.trim() || Buffer.byteLength(requirement) > UI_BODY_LIMIT_BYTES) throw new Error("Requirement must contain 1–8192 bytes");
+  if (typeof requirement !== "string" || !requirement.trim() || Buffer.byteLength(requirement) > REQUIREMENT_MAX_BYTES) throw new Error("Requirement must contain 1–8192 bytes");
 };
 
 /* ---------------------------------------------------------------- local */
@@ -203,7 +202,7 @@ export async function createFleetAuthority({ root, agent, workers = {}, limits, 
     isOwned: owned,
     /** Fail closed before starting: the service must answer and the integration branch must exist on the remote. */
     async preflight() {
-      await callTool({ url, token, name: "fleet_get", args: { workspace } });
+      await callTool({ url, token, name: MCP_TOOL.FLEET_GET, args: { workspace } });
       const { readIntegrationCommit } = await import("../remote-state.mjs");
       await readIntegrationCommit({ projectRoot: root, integrationBranch: leadEnv[ENV.AIDLC_FLEET_INTEGRATION_BRANCH], gitRemote: leadEnv[ENV.AIDLC_FLEET_GIT_REMOTE] ?? "origin" });
     },
@@ -238,7 +237,7 @@ export async function createFleetAuthority({ root, agent, workers = {}, limits, 
       const task = await readTask(taskId);
       if (!task) throw new Error(`Unknown task: ${taskId}`);
       const checkpoint = await repository.readGateCheckpoint({ taskId });
-      const inbox = await callTool({ url, token, name: "gate_inbox_get", args: { workspace } });
+      const inbox = await callTool({ url, token, name: MCP_TOOL.GATE_INBOX_GET, args: { workspace } });
       const snapshot = Array.isArray(inbox) ? inbox.find((entry) => entry.taskId === taskId && entry.gate === task.gate && (!checkpoint?.snapshotId || entry.id === checkpoint.snapshotId)) ?? null : null;
       return { taskId, status: task.status, gate: task.gate, checkpoint, snapshot };
     },

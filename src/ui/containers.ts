@@ -19,6 +19,7 @@ import { execFile } from "node:child_process";
 import { lstatSync, readFileSync, type Stats } from "node:fs";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
+import { ENV } from "../model.js";
 import { readUiState, readUiTask } from "./data.js";
 import { readRange } from "./files.js";
 import { HTTP_STATUS } from "./http.js";
@@ -33,7 +34,7 @@ export const TRUNCATED_PREFIX = "… (earlier output truncated)\n";
 export const DOCKER_PS_MAX_AGE_MS = 1500;
 const DOCKER_TIMEOUT_MS = 4000;
 /** The only variables the docker CLI receives: where the binary is and how to reach the daemon. */
-const DOCKER_ENV = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "USERPROFILE", "SystemRoot", "TEMP", "TMP"];
+const DOCKER_ENV = [ENV.PATH, ENV.HOME, "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "USERPROFILE", "SystemRoot", "TEMP", "TMP"];
 
 /** One recorded container turn as written by the loop (`index.json`). */
 export interface WorkerIndexEntry {
@@ -59,9 +60,9 @@ export interface ContainerEntry extends WorkerIndexEntry {
 }
 export interface ContainersPayload { ok: true; docker: "ok" | "unavailable"; host: string; containers: ContainerEntry[] }
 export type ContainersResult =
-  | { status: 200; payload: ContainersPayload }
-  | { status: 400 | 404; payload: { ok: false; error: string } };
-export interface ContainerLogResult { status: 200 | 400 | 404; body: string; contentType: "text/plain; charset=utf-8"; truncated: boolean; size: number }
+  | { status: typeof HTTP_STATUS.OK; payload: ContainersPayload }
+  | { status: typeof HTTP_STATUS.BAD_REQUEST | typeof HTTP_STATUS.NOT_FOUND; payload: { ok: false; error: string } };
+export interface ContainerLogResult { status: typeof HTTP_STATUS.OK | typeof HTTP_STATUS.BAD_REQUEST | typeof HTTP_STATUS.NOT_FOUND; body: string; contentType: "text/plain; charset=utf-8"; truncated: boolean; size: number }
 
 /* ---------------------------------------------------------------------------
  * Paths (mirrors `workerLogDirectory` / `workerLogPath` in loop-worker-log.mjs)
@@ -179,7 +180,7 @@ export const taskContainers = async (options: UiOptions, taskId: string): Promis
  */
 export const containerLog = async (options: UiOptions, taskId: string, assignmentId: string, tailBytes: number = DEFAULT_TAIL_BYTES): Promise<ContainerLogResult> => {
   const contentType = "text/plain; charset=utf-8";
-  const fail = (status: 400 | 404, body: string): ContainerLogResult => ({ status, body, contentType, truncated: false, size: 0 });
+  const fail = (status: typeof HTTP_STATUS.BAD_REQUEST | typeof HTTP_STATUS.NOT_FOUND, body: string): ContainerLogResult => ({ status, body, contentType, truncated: false, size: 0 });
   if (!ID_PATTERN.test(taskId)) return fail(HTTP_STATUS.BAD_REQUEST, "Invalid task id");
   if (!ID_PATTERN.test(assignmentId)) return fail(HTTP_STATUS.BAD_REQUEST, "Invalid assignment id");
   if (!Number.isSafeInteger(tailBytes) || tailBytes < 1) return fail(HTTP_STATUS.BAD_REQUEST, "Invalid tail: expected a positive number of bytes");

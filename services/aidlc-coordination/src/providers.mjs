@@ -1,7 +1,5 @@
-import { ENV } from "./constants/index.mjs";
+import { ENV, WORK_ITEM_OPERATION, WORK_ITEM_PROVIDER } from "./constants/index.mjs";
 
-const WORK_ITEM_PROVIDER = Object.freeze({ JIRA: "jira", TRELLO: "trello", GITHUB_ISSUES: "github-issues" });
-const WORK_ITEM_OPERATION = Object.freeze({ GET: "get", UPDATE: "update", COMMENT: "comment" });
 const required = (value, message) => { if (!value) throw new Error(message); return value; };
 const providerRequest = (provider, reference, operation, payload = {}) => {
   if (provider === WORK_ITEM_PROVIDER.JIRA) {

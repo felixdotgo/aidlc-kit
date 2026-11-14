@@ -2,9 +2,6 @@ import { failEntry, loadState, loadTask, nextAction, parseArguments, rootOption,
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { DIAGNOSTIC_CODE, NEXT_ACTION } from "./lib/constants/index.mjs";
 
-// Missing shared constant: the allowed-stop continuation code.
-const STOP_ALLOWED = "STOP_ALLOWED";
-
 try {
   requireLocalAuthority();
   const raw = process.argv.slice(2);
@@ -19,7 +16,7 @@ try {
   const required = action.classification === NEXT_ACTION.RUN_PHASE;
   const continuation = requireStop ? {
     required,
-    code: required ? DIAGNOSTIC_CODE.CONTINUATION_REQUIRED : STOP_ALLOWED,
+    code: required ? DIAGNOSTIC_CODE.CONTINUATION_REQUIRED : DIAGNOSTIC_CODE.STOP_ALLOWED,
     taskId: task.id,
     classification: action.classification,
     ...(required ? { command: action.command, reason: action.reason, ...(action.itemId !== undefined ? { itemId: action.itemId } : {}), ...(action.remainingItems !== undefined ? { remainingItems: action.remainingItems } : {}) } : {})

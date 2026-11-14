@@ -5,7 +5,7 @@ import { acquireTaskLease, assertLoopPath } from "./loop-lease.mjs";
 import { validateRoot } from "./loop-runtime.mjs";
 import { acquireStateLock, loadTask, nextAction } from "./store.mjs";
 import { recoverLeadArtifact } from "./loop-lead-artifacts.mjs";
-import { LOOP_MODE } from "./constants/index.mjs";
+import { HOLDER_ACTIVITY, LOOP_MODE } from "./constants/index.mjs";
 
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const checkAuthority = (authority) => { if (authority !== LOOP_MODE.LOCAL) throw new Error("local supervisor adapter requires local authority"); };
@@ -42,7 +42,7 @@ export function createLocalSupervisorAdapter({ root: rootInput, taskId, onWarnin
       checkScope(input);
       if (lease) throw new Error("local supervisor adapter is already acquired");
       if (input.signal?.aborted) throw new Error("supervisor already aborted");
-      const handle = acquireTaskLease(root, taskId, { activity: "waiting", label: "supervisor", purpose: "local loop supervisor", onWarning });
+      const handle = acquireTaskLease(root, taskId, { activity: HOLDER_ACTIVITY.WAITING, label: "supervisor", purpose: "local loop supervisor", onWarning });
       lease = handle;
       return { assertOwned, release: async () => { if (lease !== handle) return; try { handle.release(); } finally { lease = undefined; } } };
     },

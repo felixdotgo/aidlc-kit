@@ -4,11 +4,10 @@
  * anything still missing happens in ./prompt.ts.
  */
 import type { AgentId, InitOptions } from "../model.js";
-import { ENV } from "../model.js";
+import { ENV, MCP_POLL_MS } from "../model.js";
 import type { McpSetupOptions } from "../mcp-setup.js";
 import { flags, rootArg, value } from "./argv.js";
 
-const DEFAULT_MCP_POLL_MS = 30_000;
 
 export const initOptions = (args: string[]): InitOptions => ({
   root: rootArg(args),
@@ -40,7 +39,7 @@ export const mcpArgSelections = (args: string[]): McpArgSelections => {
     storage: value(args, "--storage") as McpSetupOptions["storage"] | undefined,
     bind: value(args, "--bind") as McpSetupOptions["bind"] | undefined,
     workspace: value(args, "--workspace"),
-    pollMs: Number(value(args, "--poll-ms") ?? DEFAULT_MCP_POLL_MS),
+    pollMs: Number(value(args, "--poll-ms") ?? MCP_POLL_MS.DEFAULT),
     tokenEnv: value(args, "--token-env") ?? ENV.AIDLC_MCP_TOKEN,
     providers: (value(args, "--providers") ?? "").split(",").filter(Boolean)
   };

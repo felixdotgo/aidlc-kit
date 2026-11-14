@@ -11,7 +11,7 @@ import { formatGateView } from "./lib/runtime.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { leadArtifactDigest } from "./lib/loop-lead-artifacts.mjs";
 import { readLocalGateCheckpoint, writeLocalGateReceipt } from "./lib/loop-local-gate-receipt.mjs";
-import { DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, ID_PATTERN, TASK_STATUS } from "./lib/constants/index.mjs";
+import { ARTIFACTS, COMMAND_TIMEOUT_MS, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, ID_PATTERN, OUTPUT_FORMAT, TASK_STATUS } from "./lib/constants/index.mjs";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function snapshot(root, taskId, state) {
@@ -22,15 +22,15 @@ function snapshot(root, taskId, state) {
   catch (error) { if (error.code !== "ENOENT") throw error; }
   const checks = checkGate(root, state, taskId, task.gate);
   if (checks.some((entry) => entry.level === DIAGNOSTIC_LEVEL.ERROR)) throw new Error("Gate checks failed; repair before approval");
-  const artifacts = Object.fromEntries(["intent", "design", "workplan"].map((name) => [name, leadArtifactDigest({ root, taskId, task, name })]));
+  const artifacts = Object.fromEntries(ARTIFACTS.map((name) => [name, leadArtifactDigest({ root, taskId, task, name })]));
   let commit = null;
   if (task.gate === GATE.G2_CODEREVIEW) {
-    commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", timeout: 30000 }).trim();
-    const status = execFileSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: root, encoding: "utf8", timeout: 30000 });
+    commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS }).trim();
+    const status = execFileSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS });
     if (status.split("\0").filter(Boolean).some((entry) => !entry.slice(3).startsWith(".agents/data/"))) throw new Error("G2 review requires a clean integration checkout outside workflow data");
   }
   const checkpoint = readLocalGateCheckpoint(root, task);
-  return { taskId, phase: task.phase, gate: task.gate, taskHash: digest(task), checkpointHash: digest(checkpoint), artifacts, commit, view: formatGateView(task, checks, "plain") };
+  return { taskId, phase: task.phase, gate: task.gate, taskHash: digest(task), checkpointHash: digest(checkpoint), artifacts, commit, view: formatGateView(task, checks, OUTPUT_FORMAT.PLAIN) };
 }
 async function main() {
   if (!stdin.isTTY || !stdout.isTTY) throw new Error("Gate approval requires the trusted host terminal");

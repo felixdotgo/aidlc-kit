@@ -11,11 +11,9 @@
  * Loaded after common.js (uses its `liveRefresh` when present).
  */
 (() => {
-  const { LOG_EVENT, LOG_ACTOR, LOG_TONE, LOG_FILTER, LOG_COMMAND_STATUS, COMMAND_STATUS, LOOP_RUN_STATE, GATE, STORAGE_KEY } = AIDLC;
+  const { LOOP_EVENT, LOG_ACTOR, LOG_TONE, LOG_FILTER, LOG_LINES, COMMAND_STATUS, LOOP_RUN_STATE, GATE, STORAGE_KEY } = AIDLC;
   const SHORT_SHA_LENGTH = 7;
   const WORKER_COLOR_COUNT = 4;
-  const LOG_LINES_MAX = 2000;
-  const LOG_LINES_COMPACT_DEFAULT = 20;
   const COMPACT_CAP_FACTOR = 10;
   const COMPACT_CAP_MIN = 200;
   const REFRESH_DEBOUNCE_MS = 150;
@@ -32,9 +30,9 @@
   const LEAD_TYPES = /^(agent_|turn_|lifecycle_command$)/;
   const actorOf = (e) => str(e.actor) || (LEAD_TYPES.test(e.type) ? LOG_ACTOR.LEAD : LOG_ACTOR.LOOP);
   // Hidden in Important mode: bookkeeping that does not tell the reader what happened.
-  const NOISE = new Set([LOG_EVENT.TURN_COMPLETED, LOG_EVENT.DAEMON_POLL, LOG_EVENT.AGENT_EVENT, LOG_EVENT.RESUME, LOG_EVENT.CONTEXT_CHANGED, LOG_EVENT.JOBS_ACTIVE, LOG_EVENT.DAEMON_START, LOG_EVENT.RESYNC]);
+  const NOISE = new Set([LOOP_EVENT.TURN_COMPLETED, LOOP_EVENT.DAEMON_POLL, LOOP_EVENT.AGENT_EVENT, LOOP_EVENT.RESUME, LOOP_EVENT.CONTEXT_CHANGED, LOOP_EVENT.JOBS_ACTIVE, LOOP_EVENT.DAEMON_START, LOOP_EVENT.RESYNC]);
   // Outcome and loop events stand on their own instead of nesting under a turn.
-  const SYSTEM = new Set([LOG_EVENT.GATE, LOG_EVENT.WAITING, LOG_EVENT.DAEMON_TURN, LOG_EVENT.DAEMON_TURN_ERROR, LOG_EVENT.LOOP_STOPPED, LOG_EVENT.JOB_INTEGRATED, LOG_EVENT.JOB_SCHEDULED, LOG_EVENT.BUILD_DEFERRED, LOG_EVENT.DIAGNOSTIC, LOG_EVENT.DAEMON_START, LOG_EVENT.DAEMON_POLL, LOG_EVENT.DAEMON_POLL_ERROR, LOG_EVENT.WORKER_IMAGE_BUILD, LOG_EVENT.RESUME, LOG_EVENT.CONTEXT_CHANGED, LOG_EVENT.JOBS_ACTIVE, LOG_EVENT.RELEASE_FAILED, LOG_EVENT.RESYNC]);
+  const SYSTEM = new Set([LOOP_EVENT.GATE, LOOP_EVENT.WAITING, LOOP_EVENT.DAEMON_TURN, LOOP_EVENT.DAEMON_TURN_ERROR, LOOP_EVENT.LOOP_STOPPED, LOOP_EVENT.JOB_INTEGRATED, LOOP_EVENT.JOB_SCHEDULED, LOOP_EVENT.BUILD_DEFERRED, LOOP_EVENT.DIAGNOSTIC, LOOP_EVENT.DAEMON_START, LOOP_EVENT.DAEMON_POLL, LOOP_EVENT.DAEMON_POLL_ERROR, LOOP_EVENT.WORKER_IMAGE_BUILD, LOOP_EVENT.RESUME, LOOP_EVENT.CONTEXT_CHANGED, LOOP_EVENT.JOBS_ACTIVE, LOOP_EVENT.RELEASE_FAILED, LOOP_EVENT.RESYNC]);
   const TOOL_VERBS = [
     [/^(bash|shell|command|command_execution|exec|run|local_shell)/i, "ran"],
     [/^(edit|multiedit|write|apply_patch|patch|notebookedit|file_change|str_replace)/i, "edited"],
@@ -64,70 +62,70 @@
     const info = { actor, parts: [], tone: "", noise: NOISE.has(e.type), system: SYSTEM.has(e.type) };
     const turnLabel = (agent) => ["Turn " + (Number(e.iteration || 0) + 1), str(e.phase), actor + (agent ? "/" + agent : ""), e.itemId ? "item " + e.itemId : ""].filter(Boolean).join(" · ");
     switch (e.type) {
-      case LOG_EVENT.TURN_START:
+      case LOOP_EVENT.TURN_START:
         info.turn = turnLabel(str(e.agent));
         info.parts = ["started turn " + (Number(e.iteration || 0) + 1) + (e.phase ? " · " + e.phase : "") + (e.agent ? " · " + e.agent : "")];
         break;
-      case LOG_EVENT.WORKER_TURN_START:
+      case LOOP_EVENT.WORKER_TURN_START:
         info.turn = turnLabel(str(e.agent));
         info.parts = [e.summary ? "worker " + e.summary : "worker started turn " + (Number(e.iteration || 0) + 1)];
         break;
-      case LOG_EVENT.TURN_END: info.parts = ["turn " + (Number(e.iteration || 0) + 1) + " finished"]; info.tone = LOG_TONE.OK; break;
-      case LOG_EVENT.TURN_COMPLETED: info.parts = ["agent finished its reply"]; info.tone = LOG_TONE.MUTED; break;
-      case LOG_EVENT.AGENT_TEXT: {
+      case LOOP_EVENT.TURN_END: info.parts = ["turn " + (Number(e.iteration || 0) + 1) + " finished"]; info.tone = LOG_TONE.OK; break;
+      case LOOP_EVENT.TURN_COMPLETED: info.parts = ["agent finished its reply"]; info.tone = LOG_TONE.MUTED; break;
+      case LOOP_EVENT.AGENT_TEXT: {
         const text = str(e.text).trim();
         info.parts = [firstLine(text)];
         if (text !== firstLine(text)) info.full = text;
         break;
       }
-      case LOG_EVENT.AGENT_TOOL: info.parts = toolSentence(e); break;
-      case LOG_EVENT.LIFECYCLE_COMMAND: {
+      case LOOP_EVENT.AGENT_TOOL: info.parts = toolSentence(e); break;
+      case LOOP_EVENT.LIFECYCLE_COMMAND: {
         const exit = e.exitCode;
         const failed = (Number.isInteger(exit) && exit !== 0) || e.status === COMMAND_STATUS.FAILED;
-        const outcome = Number.isInteger(exit) ? " → exit " + exit : e.status === LOG_COMMAND_STATUS.IN_PROGRESS ? " → running" : " → " + (str(e.status) || "unknown");
+        const outcome = Number.isInteger(exit) ? " → exit " + exit : e.status === COMMAND_STATUS.IN_PROGRESS ? " → running" : " → " + (str(e.status) || "unknown");
         info.parts = e.summary ? ["command ", code(str(e.summary)), outcome] : ["command" + outcome];
         info.tone = failed ? LOG_TONE.ERROR : Number.isInteger(exit) ? LOG_TONE.OK : "";
         break;
       }
-      case LOG_EVENT.GATE:
-      case LOG_EVENT.WAITING:
+      case LOOP_EVENT.GATE:
+      case LOOP_EVENT.WAITING:
         info.parts = ["waiting for your review at " + gateName(e.gate) + " · ", { link: "open review", href: "/tasks/" + encodeURIComponent(taskId) + "#approve-panel" }];
         info.tone = LOG_TONE.WARN;
         break;
-      case LOG_EVENT.DAEMON_TURN: {
+      case LOOP_EVENT.DAEMON_TURN: {
         const status = str(e.status) || "unknown";
         info.parts = status === LOOP_RUN_STATE.GATE && e.gate ? ["loop paused at " + gateName(e.gate)] : ["loop run ended: " + status + (e.reason ? " · " + e.reason : "")];
         info.tone = toneOfStatus(status);
         break;
       }
-      case LOG_EVENT.DAEMON_TURN_ERROR:
+      case LOOP_EVENT.DAEMON_TURN_ERROR:
         info.parts = ["loop turn failed: " + (str(e.message) || "error") + " — retry" + (e.failures ? " #" + e.failures : "") + " in " + duration(e.retryInMs)];
         info.tone = LOG_TONE.ERROR;
         break;
-      case LOG_EVENT.DAEMON_POLL_ERROR: info.parts = ["daemon poll failed: " + (str(e.message) || "error")]; info.tone = LOG_TONE.ERROR; break;
-      case LOG_EVENT.LOOP_STOPPED: info.parts = ["loop stopped" + (e.reason ? ": " + e.reason : "")]; info.tone = LOG_TONE.WARN; break;
-      case LOG_EVENT.BUILD_DEFERRED: info.parts = ["deferred item ", code(str(e.itemId) || "?"), e.reason ? ": " + e.reason : ""]; info.tone = LOG_TONE.WARN; break;
-      case LOG_EVENT.WORKER_IMAGE_BUILD: info.parts = ["building worker image ", code(str(e.image) || "?"), e.provider ? " (" + e.provider + ")" : ""]; info.tone = LOG_TONE.MUTED; break;
-      case LOG_EVENT.WORKER_REPORTED: {
+      case LOOP_EVENT.DAEMON_POLL_ERROR: info.parts = ["daemon poll failed: " + (str(e.message) || "error")]; info.tone = LOG_TONE.ERROR; break;
+      case LOOP_EVENT.LOOP_STOPPED: info.parts = ["loop stopped" + (e.reason ? ": " + e.reason : "")]; info.tone = LOG_TONE.WARN; break;
+      case LOOP_EVENT.BUILD_DEFERRED: info.parts = ["deferred item ", code(str(e.itemId) || "?"), e.reason ? ": " + e.reason : ""]; info.tone = LOG_TONE.WARN; break;
+      case LOOP_EVENT.WORKER_IMAGE_BUILD: info.parts = ["building worker image ", code(str(e.image) || "?"), e.provider ? " (" + e.provider + ")" : ""]; info.tone = LOG_TONE.MUTED; break;
+      case LOOP_EVENT.WORKER_REPORTED: {
         const count = Array.isArray(e.changedPaths) ? e.changedPaths.length : 0;
         info.parts = ["worker reported " + count + " file" + (count === 1 ? "" : "s") + (e.commit ? " (" + shortSha(e.commit) + ")" : "")];
         if (count) info.title = e.changedPaths.filter((path) => typeof path === "string").join("\n");
         info.tone = LOG_TONE.OK;
         break;
       }
-      case LOG_EVENT.JOB_INTEGRATED: {
+      case LOOP_EVENT.JOB_INTEGRATED: {
         const sha = shortSha(e.commit || e.commitSha);
         info.parts = ["integrated item ", code(str(e.itemId) || "?"), sha ? " (" + sha + ")" : ""];
         info.tone = LOG_TONE.OK;
         break;
       }
-      case LOG_EVENT.JOB_SCHEDULED: info.parts = ["scheduled item ", code(str(e.itemId) || "?")]; info.tone = LOG_TONE.MUTED; break;
-      case LOG_EVENT.DIAGNOSTIC: info.parts = [str(e.message) || str(e.summary) || "diagnostic"]; info.tone = LOG_TONE.WARN; break;
-      case LOG_EVENT.DAEMON_START: info.parts = ["daemon started" + (e.pid ? " (pid " + e.pid + ")" : "")]; info.tone = LOG_TONE.MUTED; break;
-      case LOG_EVENT.DAEMON_POLL: info.parts = ["daemon poll · " + (Array.isArray(e.actionable) ? e.actionable.length : 0) + " actionable"]; info.tone = LOG_TONE.MUTED; break;
-      case LOG_EVENT.RESUME: info.parts = ["resumed the loop"]; info.tone = LOG_TONE.MUTED; break;
-      case LOG_EVENT.CONTEXT_CHANGED: info.parts = [str(e.message) || "task context changed"]; info.tone = LOG_TONE.MUTED; break;
-      case LOG_EVENT.AGENT_EVENT: info.parts = ["provider event"]; info.tone = LOG_TONE.MUTED; break;
+      case LOOP_EVENT.JOB_SCHEDULED: info.parts = ["scheduled item ", code(str(e.itemId) || "?")]; info.tone = LOG_TONE.MUTED; break;
+      case LOOP_EVENT.DIAGNOSTIC: info.parts = [str(e.message) || str(e.summary) || "diagnostic"]; info.tone = LOG_TONE.WARN; break;
+      case LOOP_EVENT.DAEMON_START: info.parts = ["daemon started" + (e.pid ? " (pid " + e.pid + ")" : "")]; info.tone = LOG_TONE.MUTED; break;
+      case LOOP_EVENT.DAEMON_POLL: info.parts = ["daemon poll · " + (Array.isArray(e.actionable) ? e.actionable.length : 0) + " actionable"]; info.tone = LOG_TONE.MUTED; break;
+      case LOOP_EVENT.RESUME: info.parts = ["resumed the loop"]; info.tone = LOG_TONE.MUTED; break;
+      case LOOP_EVENT.CONTEXT_CHANGED: info.parts = [str(e.message) || "task context changed"]; info.tone = LOG_TONE.MUTED; break;
+      case LOOP_EVENT.AGENT_EVENT: info.parts = ["provider event"]; info.tone = LOG_TONE.MUTED; break;
       default:
         info.parts = [str(e.message) || str(e.summary) || String(e.type)];
         info.tone = /error|fail/.test(e.type) ? LOG_TONE.ERROR : "";
@@ -173,7 +171,7 @@
   };
   // Events that usually mean the canonical task changed: refresh the page regions
   // now (debounced) instead of waiting for the next poll.
-  const STATE_EVENTS = new Set([LOG_EVENT.TURN_END, LOG_EVENT.LIFECYCLE_COMMAND, LOG_EVENT.GATE, LOG_EVENT.WAITING, LOG_EVENT.DAEMON_TURN, LOG_EVENT.DAEMON_TURN_ERROR, LOG_EVENT.LOOP_STOPPED, LOG_EVENT.JOB_INTEGRATED]);
+  const STATE_EVENTS = new Set([LOOP_EVENT.TURN_END, LOOP_EVENT.LIFECYCLE_COMMAND, LOOP_EVENT.GATE, LOOP_EVENT.WAITING, LOOP_EVENT.DAEMON_TURN, LOOP_EVENT.DAEMON_TURN_ERROR, LOOP_EVENT.LOOP_STOPPED, LOOP_EVENT.JOB_INTEGRATED]);
   let refreshTimer = 0;
   const refreshSoon = () => {
     if (typeof liveRefresh !== "function") return;
@@ -184,7 +182,7 @@
   const instances = new Map();
   const createLog = (root) => {
     const compact = root.getAttribute("data-log-mode") === "compact";
-    const limit = Math.max(1, Math.min(LOG_LINES_MAX, Number(root.getAttribute("data-log-limit")) || (compact ? LOG_LINES_COMPACT_DEFAULT : LOG_LINES_MAX)));
+    const limit = Math.max(1, Math.min(LOG_LINES.FULL, Number(root.getAttribute("data-log-limit")) || (compact ? LOG_LINES.DRAWER : LOG_LINES.FULL)));
     const taskId = root.getAttribute("data-task-id") || document.body.getAttribute("data-task") || "";
     let gates = DEFAULT_GATES;
     try { gates = Object.assign({}, DEFAULT_GATES, JSON.parse(root.getAttribute("data-gate-labels") || "{}")); } catch (error) { /* defaults */ }
@@ -244,7 +242,7 @@
       if (!block || block.actor !== info.actor) openGroup(info.actor, (turns.get(info.actor) || info.actor) + " · continued", null);
       const line = lineFor(entry, current);
       block.body.append(line);
-      if (entry.event.type === LOG_EVENT.TURN_END) block = null;
+      if (entry.event.type === LOOP_EVENT.TURN_END) block = null;
       return line;
     };
     const drop = (entry) => {

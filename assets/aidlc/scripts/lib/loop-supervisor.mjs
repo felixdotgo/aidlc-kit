@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { EVIDENCE_KIND, ID_PATTERN, EVIDENCE_RESULT, GATE, GATE_CHECKPOINT_STATUS, LOOP_MODE, LOOP_POLL_MS, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
+import { EVIDENCE_KIND, ID_PATTERN, EVIDENCE_RESULT, GATE, GATE_CHECKPOINT_STATUS, GATE_VERDICT, LOOP_EVENT, LOOP_MODE, LOOP_POLL_MS, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
-const VERDICT = Object.freeze({ BLOCKED: "blocked", WAIT: "wait", RESUME: "resume" });
 const TARGET = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP };
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const required = (value, name) => { if (typeof value !== "function") throw new Error(`${name} is required`); return value; };
@@ -30,23 +29,23 @@ export async function checkGateCheckpoint({ checkpoint, snapshot, verifyFleetApp
   validId(checkpoint.taskId, "checkpoint task ID");
   validateSnapshot(snapshot, checkpoint.taskId);
   const { task, nextAction } = snapshot;
-  if (task.evidence.length < checkpoint.evidenceCount || hash(task.evidence.slice(0, checkpoint.evidenceCount)) !== checkpoint.evidenceHash) return { status: VERDICT.BLOCKED, reason: "gate evidence changed since checkpoint" };
-  if (task.status === TASK_STATUS.PAUSED || task.handoff || [NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(nextAction.classification)) return { status: VERDICT.BLOCKED, reason: "task is paused, blocked, or terminal" };
+  if (task.evidence.length < checkpoint.evidenceCount || hash(task.evidence.slice(0, checkpoint.evidenceCount)) !== checkpoint.evidenceHash) return { status: GATE_VERDICT.BLOCKED, reason: "gate evidence changed since checkpoint" };
+  if (task.status === TASK_STATUS.PAUSED || task.handoff || [NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(nextAction.classification)) return { status: GATE_VERDICT.BLOCKED, reason: "task is paused, blocked, or terminal" };
   if (task.phase === checkpoint.phase && task.gate === checkpoint.gate && task.status === TASK_STATUS.BLOCKED_ON_USER && nextAction.classification === NEXT_ACTION.AWAIT_USER) {
-    if (checkpoint.authority === LOOP_MODE.FLEET && hash(task) !== checkpoint.taskHash) return { status: VERDICT.BLOCKED, reason: "fleet review snapshot is stale" };
-    return { status: VERDICT.WAIT };
+    if (checkpoint.authority === LOOP_MODE.FLEET && hash(task) !== checkpoint.taskHash) return { status: GATE_VERDICT.BLOCKED, reason: "fleet review snapshot is stale" };
+    return { status: GATE_VERDICT.WAIT };
   }
   const appended = task.evidence.slice(checkpoint.evidenceCount);
   const approvals = appended.filter((entry) => entry.kind === EVIDENCE_KIND.APPROVAL && entry.gate === checkpoint.gate && entry.result === EVIDENCE_RESULT.PASS && typeof entry.source === "string" && entry.source.trim());
   const cancelled = appended.some((entry) => entry.kind === EVIDENCE_KIND.DIAGNOSTIC && entry.result === EVIDENCE_RESULT.PASS && typeof entry.source === "string" && entry.source.trim() && typeof entry.detail === "string" && entry.detail.startsWith(`Cancelled gate wait at ${checkpoint.gate}: `));
   if (task.phase === checkpoint.phase && task.gate === checkpoint.gate && task.status === TASK_STATUS.ACTIVE && nextAction.classification === NEXT_ACTION.RUN_PHASE && approvals.length === 0 && cancelled) return { status: GATE_CHECKPOINT_STATUS.REJECTED, precondition: { taskId: checkpoint.taskId, gate: checkpoint.gate, phase: task.phase, taskHash: hash(task), evidenceCount: task.evidence.length, evidenceHash: hash(task.evidence) } };
-  if (task.phase !== TARGET[checkpoint.gate] || task.status !== TASK_STATUS.ACTIVE || nextAction.classification !== NEXT_ACTION.RUN_PHASE || approvals.length !== 1) return { status: VERDICT.BLOCKED, reason: "gate changed without its matching approval" };
-  if (checkpoint.authority === LOOP_MODE.LOCAL && verifyLocalApproval && !await verifyLocalApproval({ checkpoint, snapshot })) return { status: VERDICT.BLOCKED, reason: "local approval lacks the matching host receipt" };
+  if (task.phase !== TARGET[checkpoint.gate] || task.status !== TASK_STATUS.ACTIVE || nextAction.classification !== NEXT_ACTION.RUN_PHASE || approvals.length !== 1) return { status: GATE_VERDICT.BLOCKED, reason: "gate changed without its matching approval" };
+  if (checkpoint.authority === LOOP_MODE.LOCAL && verifyLocalApproval && !await verifyLocalApproval({ checkpoint, snapshot })) return { status: GATE_VERDICT.BLOCKED, reason: "local approval lacks the matching host receipt" };
   if (checkpoint.authority === LOOP_MODE.FLEET) {
-    if (!checkpoint.snapshotId || !Number.isSafeInteger(checkpoint.revision) || !Number.isSafeInteger(snapshot.revision) || snapshot.revision <= checkpoint.revision) return { status: VERDICT.BLOCKED, reason: "fleet gate revision is stale" };
-    if (!await required(verifyFleetApproval, "verifyFleetApproval")({ checkpoint, snapshot })) return { status: VERDICT.BLOCKED, reason: "fleet approval does not match review snapshot" };
+    if (!checkpoint.snapshotId || !Number.isSafeInteger(checkpoint.revision) || !Number.isSafeInteger(snapshot.revision) || snapshot.revision <= checkpoint.revision) return { status: GATE_VERDICT.BLOCKED, reason: "fleet gate revision is stale" };
+    if (!await required(verifyFleetApproval, "verifyFleetApproval")({ checkpoint, snapshot })) return { status: GATE_VERDICT.BLOCKED, reason: "fleet approval does not match review snapshot" };
   }
-  return { status: VERDICT.RESUME, precondition: { taskId: checkpoint.taskId, gate: checkpoint.gate, phase: task.phase, taskHash: hash(task), evidenceCount: task.evidence.length, evidenceHash: hash(task.evidence), ...(checkpoint.authority === LOOP_MODE.FLEET ? { revision: snapshot.revision, snapshotId: checkpoint.snapshotId } : {}) } };
+  return { status: GATE_VERDICT.RESUME, precondition: { taskId: checkpoint.taskId, gate: checkpoint.gate, phase: task.phase, taskHash: hash(task), evidenceCount: task.evidence.length, evidenceHash: hash(task.evidence), ...(checkpoint.authority === LOOP_MODE.FLEET ? { revision: snapshot.revision, snapshotId: checkpoint.snapshotId } : {}) } };
 }
 
 /**
@@ -75,8 +74,8 @@ export async function runSupervisor({ taskId, authority, acquireSupervisor, read
     let precondition;
     if (checkpoint) {
       const verdict = await checkGateCheckpoint({ checkpoint, snapshot, verifyFleetApproval, verifyLocalApproval });
-      if (verdict.status === VERDICT.BLOCKED) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: verdict.reason };
-      if (verdict.status === VERDICT.WAIT) {
+      if (verdict.status === GATE_VERDICT.BLOCKED) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: verdict.reason };
+      if (verdict.status === GATE_VERDICT.WAIT) {
         if (untilStop) return { status: LOOP_RUN_STATE.GATE, taskId, gate: checkpoint.gate };
         try { await sleep(pollMs, undefined, { signal }); } catch (error) { if (error?.name !== "AbortError") throw error; }
         continue;
@@ -103,7 +102,7 @@ export async function runSupervisor({ taskId, authority, acquireSupervisor, read
     await saveCheckpoint({ taskId, authority, checkpoint: next, previous: checkpoint });
     checkpoint = next;
     if (untilStop) return { status: LOOP_RUN_STATE.GATE, taskId, gate: next.gate, ...(next.snapshotId ? { snapshotId: next.snapshotId } : {}), gateView: result.gateView };
-    await onEvent({ type: "gate", taskId, gate: next.gate, ...(next.snapshotId ? { snapshotId: next.snapshotId } : {}), gateView: result.gateView });
+    await onEvent({ type: LOOP_EVENT.GATE, taskId, gate: next.gate, ...(next.snapshotId ? { snapshotId: next.snapshotId } : {}), gateView: result.gateView });
   }
   return { status: LOOP_RUN_STATE.STOPPED, taskId };
   } finally { await ownership.release(); }

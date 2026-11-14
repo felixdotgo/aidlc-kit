@@ -14,27 +14,13 @@ import {
   GATE_CHECKPOINT_STATUS,
   NEXT_ACTION,
   PHASE,
+  STATE_COMMAND,
+  STATE_OPERATION,
+  STATE_SCHEMA_VERSION,
   TASK_STATUS,
   TERMINAL_TASK_STATUSES,
 } from "./constants/index.mjs";
 
-/** State command types handled by applyCommand and recorded for gate decisions. */
-const STATE_COMMAND = Object.freeze({
-  REPLACE_STATE: "replaceState",
-  UPSERT_TASK: "upsertTask",
-  REMOVE_TASK: "removeTask",
-  TRANSITION: "transition",
-  REPLACE_INDEX: "replaceIndex",
-  GATE_APPROVE: "gate_approve",
-  GATE_REJECT: "gate_reject",
-});
-/** Operation names hashed into the idempotency request fingerprint. */
-const STATE_OPERATION = Object.freeze({
-  APPLY: "apply",
-  GATE_SNAPSHOT_PUT: "gate_snapshot_put",
-  GATE_APPROVE: "gate_approve",
-  GATE_REJECT: "gate_reject",
-});
 const GATE_REVIEW_TEXT_MAX_CHARS = 20000;
 const GATE_SOURCE_MAX_CHARS = 2000;
 const GATE_FEEDBACK_MAX_CHARS = 2000;
@@ -60,7 +46,7 @@ const postgresRequest = async (client,workspace,key,principal,operation,payload)
 const upgradeStoredState = (state) => {
   if (Number(state?.schemaVersion) !== 3) return state;
   const next = structuredClone(state);
-  next.schemaVersion = 4;
+  next.schemaVersion = STATE_SCHEMA_VERSION;
   stampLegacyG2Waits(next);
   return next;
 };
@@ -103,7 +89,7 @@ const assertStateIntegrity = (before, after) => {
 };
 const mutationResult = (before, state, index, touchedTaskIds = []) => {
   validateState(state);
-  if (Number(state.schemaVersion) < 4) { state.schemaVersion = 4; state.archive ??= {}; validateState(state); }
+  if (Number(state.schemaVersion) < STATE_SCHEMA_VERSION) { state.schemaVersion = STATE_SCHEMA_VERSION; state.archive ??= {}; validateState(state); }
   assertStateIntegrity(before, state);
   for (const taskId of touchedTaskIds) {
     const task = state.tasks?.[taskId];

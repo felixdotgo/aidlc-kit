@@ -2,10 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { explainFleetConflict } from "./loop-holder.mjs";
 import { runFleetCoordinator, validateFleetLimits } from "./loop-fleet.mjs";
-import { GATE, GATE_CHECKPOINT_STATUS, ID_PATTERN, LOOP_POLL_MS, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
-
-/** Result statuses of the supervisor that have no shared constant. */
-const SUPERVISOR_RESULT = Object.freeze({ WAITING: "waiting" });
+import { GATE, GATE_CHECKPOINT_STATUS, ID_PATTERN, LOOP_EVENT, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
 const taskDigest = (task) => createHash("sha256").update(JSON.stringify(task)).digest("hex");
 const targets = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP };
@@ -42,8 +39,8 @@ export async function runFleetSupervisor({ repository, taskId, limits: inputLimi
       if (snapshot.nextAction?.classification === NEXT_ACTION.COMPLETE) return { status: LOOP_RUN_STATE.COMPLETE, taskId };
       if (checkpoint?.status === GATE_CHECKPOINT_STATUS.PENDING) {
         if (task.status !== TASK_STATUS.BLOCKED_ON_USER || task.gate !== checkpoint.gate || taskDigest(task) !== checkpoint.taskDigest || snapshot.nextAction?.classification !== NEXT_ACTION.AWAIT_USER) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: "Pending checkpoint does not match canonical gate" };
-        await onEvent({ type: "waiting", taskId, gate: checkpoint.gate, snapshotId: checkpoint.snapshotId });
-        if (untilStop) return { status: SUPERVISOR_RESULT.WAITING, taskId, gate: checkpoint.gate, snapshotId: checkpoint.snapshotId };
+        await onEvent({ type: LOOP_EVENT.WAITING, taskId, gate: checkpoint.gate, snapshotId: checkpoint.snapshotId });
+        if (untilStop) return { status: LOOP_RESULT_STATUS.WAITING, taskId, gate: checkpoint.gate, snapshotId: checkpoint.snapshotId };
         try { await sleep(pollMs, undefined, { signal: combined }); } catch (error) { if (error?.name !== "AbortError") throw error; }
         continue;
       }
@@ -56,7 +53,7 @@ export async function runFleetSupervisor({ repository, taskId, limits: inputLimi
       if (checkpoint?.status === GATE_CHECKPOINT_STATUS.APPROVED) {
         // A task snapshot older than the atomic approval is a read race between
         // the two reads, not a mismatch: re-read the canonical task immediately.
-        if (Number.isSafeInteger(checkpoint.approvalRevision) && checkpoint.approvalRevision > snapshot.revision) { await onEvent({ type: "resync", taskId, gate: checkpoint.gate }); continue; }
+        if (Number.isSafeInteger(checkpoint.approvalRevision) && checkpoint.approvalRevision > snapshot.revision) { await onEvent({ type: LOOP_EVENT.RESYNC, taskId, gate: checkpoint.gate }); continue; }
         if (task.phase !== targets[checkpoint.gate] || task.status !== TASK_STATUS.ACTIVE || !Number.isSafeInteger(checkpoint.approvalRevision)) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: "Approved checkpoint does not match canonical state" };
       }
       if (snapshot.nextAction?.classification !== NEXT_ACTION.RUN_PHASE || task.status !== TASK_STATUS.ACTIVE) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: "Task is not actionable or gate checkpoint is missing" };
@@ -67,7 +64,7 @@ export async function runFleetSupervisor({ repository, taskId, limits: inputLimi
       if (failure) throw failure;
       if (result?.status !== LOOP_RUN_STATE.GATE) return result;
       // gate_snapshot_put stores snapshot and checkpoint in one service transaction.
-      await onEvent({ type: "gate", taskId, gate: result.gate, snapshotId: result.snapshotId, gateView: result.gateView });
+      await onEvent({ type: LOOP_EVENT.GATE, taskId, gate: result.gate, snapshotId: result.snapshotId, gateView: result.gateView });
       if (untilStop) return { status: LOOP_RUN_STATE.GATE, taskId, gate: result.gate, snapshotId: result.snapshotId, gateView: result.gateView };
     }
     if (failure) throw new Error(`Supervisor lease renewal failed: ${explainFleetConflict(failure.message)}`);

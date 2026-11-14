@@ -7,44 +7,24 @@ import {
   ENV,
   EVIDENCE_KIND,
   EVIDENCE_RESULT,
+  FLEET_COMMAND,
   GATE,
   GATE_CHECKPOINT_STATUS,
+  GIT_OPERATION_STATUS,
   JOB_STATUS,
   LOOP_ROLE,
   NEXT_ACTION,
+  OWNER_TOKEN_LENGTH,
   PHASE,
   PROVIDERS,
+  REMOTE_LEASE_MS,
+  SUPERVISOR_COMMAND_PREFIX,
   TASK_STATUS,
   isId,
 } from "./constants/index.mjs";
 
-/** Fleet command types accepted by applyFleetCommand. */
-const FLEET_COMMAND = Object.freeze({
-  FEATURE_APPLY: "feature_apply",
-  SUPERVISOR_CLAIM: "supervisor_claim",
-  SUPERVISOR_HEARTBEAT: "supervisor_heartbeat",
-  SUPERVISOR_RELEASE: "supervisor_release",
-  RUN_CLAIM: "run_claim",
-  RUN_HEARTBEAT: "run_heartbeat",
-  RUN_RELEASE: "run_release",
-  JOB_SCHEDULE: "job_schedule",
-  JOB_CLAIM: "job_claim",
-  JOB_HEARTBEAT: "job_heartbeat",
-  JOB_CHECKPOINT: "job_checkpoint",
-  JOB_REPORT: "job_report",
-  JOB_ABANDON: "job_abandon",
-  JOB_RECOVER: "job_recover",
-  JOB_RECONCILE: "job_reconcile",
-});
-const SUPERVISOR_COMMAND_PREFIX = "supervisor_";
-/** Git operation statuses stored by the fleet repositories. */
-const GIT_OPERATION_STATUS = Object.freeze({ PENDING: "pending", COMPLETE: "complete" });
-const LEASE_MS_MIN = 60000;
-const LEASE_MS_MAX = 3600000;
 const MAX_FEATURE_TASKS = 100;
 const MAX_JOB_PATHS = 100;
-const OWNER_TOKEN_MIN_LENGTH = 32;
-const OWNER_TOKEN_MAX_LENGTH = 256;
 const SESSION_ID_MAX_LENGTH = 256;
 const JOB_CHECKPOINT_MAX_CHARS = 4000;
 const JOB_REASON_MAX_CHARS = 2000;
@@ -57,7 +37,7 @@ const id = isId;
 const branchName = (value) => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/.test(value) && !value.includes("..") && !value.endsWith("/");
 const copy = (value) => structuredClone(value);
 const initial = () => ({ schemaVersion: 1, features: {}, leads: {}, supervisors: {}, jobs: {} });
-const validLease = (value) => Number.isInteger(value) && value >= LEASE_MS_MIN && value <= LEASE_MS_MAX;
+const validLease = (value) => Number.isInteger(value) && value >= REMOTE_LEASE_MS.MIN && value <= REMOTE_LEASE_MS.MAX;
 
 export class FleetConflict extends Error {
   constructor(message, current) { super(message); this.name = "FleetConflict"; this.current = current; }
@@ -137,7 +117,7 @@ export const applyFleetCommand = (before, command, actor, role, time = now()) =>
     if (old && c.feature.revision !== old.revision) throw new FleetConflict("feature revision conflict");
     state.features[feature.id] = { ...feature, revision: (old?.revision ?? 0) + 1, updatedAt: iso(time) };
   } else if (c.type === FLEET_COMMAND.SUPERVISOR_CLAIM) {
-    if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !validLease(c.leaseMs) || typeof c.ownerToken !== "string" || c.ownerToken.length < OWNER_TOKEN_MIN_LENGTH || c.ownerToken.length > OWNER_TOKEN_MAX_LENGTH) throw new Error("invalid supervisor claim");
+    if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !validLease(c.leaseMs) || typeof c.ownerToken !== "string" || c.ownerToken.length < OWNER_TOKEN_LENGTH.MIN || c.ownerToken.length > OWNER_TOKEN_LENGTH.MAX) throw new Error("invalid supervisor claim");
     state.supervisors ??= {};
     const old = state.supervisors[c.taskId], lead = state.leads[c.taskId];
     if ((old && Date.parse(old.expiresAt) > time) || (lead && Date.parse(lead.expiresAt) > time)) throw new FleetConflict("supervisor or prior lead claim is held");
@@ -149,11 +129,11 @@ export const applyFleetCommand = (before, command, actor, role, time = now()) =>
     else supervisor.expiresAt = iso(time);
   } else if (c.type === FLEET_COMMAND.RUN_CLAIM) {
     if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !validLease(c.leaseMs)) throw new Error("invalid lead claim");
-    if (c.ownerToken !== undefined && (typeof c.ownerToken !== "string" || c.ownerToken.length < OWNER_TOKEN_MIN_LENGTH || c.ownerToken.length > OWNER_TOKEN_MAX_LENGTH)) throw new Error("invalid owner token");
+    if (c.ownerToken !== undefined && (typeof c.ownerToken !== "string" || c.ownerToken.length < OWNER_TOKEN_LENGTH.MIN || c.ownerToken.length > OWNER_TOKEN_LENGTH.MAX)) throw new Error("invalid owner token");
     const supervisor = state.supervisors?.[c.taskId];
     if (supervisor) {
       requireSupervisor(state, c.taskId, actor, c.supervisorEpoch, time, c.supervisorOwnerToken);
-      if (typeof c.ownerToken !== "string" || c.ownerToken.length < OWNER_TOKEN_MIN_LENGTH) throw new Error("supervised run requires a secret owner token");
+      if (typeof c.ownerToken !== "string" || c.ownerToken.length < OWNER_TOKEN_LENGTH.MIN) throw new Error("supervised run requires a secret owner token");
     }
     const old = state.leads[c.taskId];
     if (old && Date.parse(old.expiresAt) > time) throw new FleetConflict("lead claim is held");

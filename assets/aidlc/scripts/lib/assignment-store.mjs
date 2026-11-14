@@ -5,14 +5,9 @@ import { dirname, join } from "node:path";
 import { acquireHolder, describeHolder } from "./loop-holder.mjs";
 import { resolveTaskRuntimeRead, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
-import { CLAIM_STATUS, CLAIM_STATUSES, ID_PATTERN, ITEM_STATUS, PHASE, TASK_STATUS } from "./constants/index.mjs";
+import { CLAIM_EFFECTIVE_STATE, CLAIM_LEASE_MS, CLAIM_STATUS, CLAIM_STATUSES, COMMAND_TIMEOUT_MS, ID_PATTERN, ITEM_STATUS, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
 const states = new Set(CLAIM_STATUSES);
-const EFFECTIVE_STATE_EXPIRED = "expired";
-const LEASE_MS_MIN = 1000;
-const LEASE_MS_MAX = 3600000;
-const LEASE_MS_DEFAULT = 300000;
-const CANONICAL_TIMEOUT_MS = 30000;
 const safeId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`); return value; };
 const iso = () => new Date().toISOString();
 
@@ -87,7 +82,7 @@ function locked(root, taskId, action) {
 /** User-facing labels for the persisted assignment (claim) states. */
 export const ASSIGNMENT_STATE_LABELS = Object.freeze({
   [CLAIM_STATUS.LEASED]: "claim held",
-  [EFFECTIVE_STATE_EXPIRED]: "claim expired; needs reconcile",
+  [CLAIM_EFFECTIVE_STATE.EXPIRED]: "claim expired; needs reconcile",
   [CLAIM_STATUS.UNCERTAIN]: "expired or outcome unknown; needs reconcile",
   [CLAIM_STATUS.REPORTED]: "worker reported; awaiting integration",
   [CLAIM_STATUS.INTEGRATED]: "integrated",
@@ -97,7 +92,7 @@ export const ASSIGNMENT_STATE_LABELS = Object.freeze({
 /** Display state computed at read time: a `leased` claim past its
  * leaseExpiresAt shows as `expired` (mutations persist it as `uncertain`). */
 export function effectiveAssignmentState(assignment, now = Date.now()) {
-  return assignment.state === CLAIM_STATUS.LEASED && Date.parse(assignment.leaseExpiresAt) <= now ? EFFECTIVE_STATE_EXPIRED : assignment.state;
+  return assignment.state === CLAIM_STATUS.LEASED && Date.parse(assignment.leaseExpiresAt) <= now ? CLAIM_EFFECTIVE_STATE.EXPIRED : assignment.state;
 }
 
 const reconcileCommand = (taskId) => `node .agents/aidlc/scripts/assignment.mjs reconcile ${taskId}`;
@@ -114,7 +109,7 @@ export function assignmentRemedy(taskId, assignment, now = Date.now()) {
   const release = `${releaseCommand(taskId, assignment.id)} to drop the claim (discards the worker's unintegrated result)`;
   const state = effectiveAssignmentState(assignment, now);
   if (state === CLAIM_STATUS.LEASED) return `wait for the worker to report or for the claim to expire; if the worker is gone, run ${release}`;
-  if (state === EFFECTIVE_STATE_EXPIRED || state === CLAIM_STATUS.UNCERTAIN) return `the claim expired or its outcome is unknown: run ${reconcileCommand(taskId)} (marks it integrated if the item is done); if the item is not done and the worker is gone, run ${release}`;
+  if (state === CLAIM_EFFECTIVE_STATE.EXPIRED || state === CLAIM_STATUS.UNCERTAIN) return `the claim expired or its outcome is unknown: run ${reconcileCommand(taskId)} (marks it integrated if the item is done); if the item is not done and the worker is gone, run ${release}`;
   return `run ${reconcileCommand(taskId)} once the item is done in canonical state; or run ${release}`;
 }
 
@@ -126,7 +121,7 @@ function notLeased(taskId, assignmentId, item, suffix = "") {
 }
 
 function canonical(root, taskId) {
-  const raw = execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/state.mjs"), "task", "show", taskId, "--root", root], { cwd: root, encoding: "utf8", timeout: CANONICAL_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 });
+  const raw = execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/state.mjs"), "task", "show", taskId, "--root", root], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 });
   const result = JSON.parse(raw);
   if (result?.ok !== true || result.result?.id !== taskId) throw new Error(`Unknown canonical task: ${taskId}`);
   return result.result;
@@ -147,10 +142,10 @@ export function showLocalAssignments(root, taskId) {
   return { ...value, assignments: value.assignments.map((assignment) => { const effectiveState = effectiveAssignmentState(assignment, now); return { ...assignment, effectiveState, stateLabel: ASSIGNMENT_STATE_LABELS[effectiveState] ?? effectiveState }; }) };
 }
 
-export function claimLocalAssignment(root, { taskId, itemId, workerId, ownedPaths, leaseMs = LEASE_MS_DEFAULT, baseCommit = null, branch = null, sessionId = null }) {
+export function claimLocalAssignment(root, { taskId, itemId, workerId, ownedPaths, leaseMs = CLAIM_LEASE_MS.DEFAULT, baseCommit = null, branch = null, sessionId = null }) {
   safeId(taskId, "task id"); safeId(itemId, "item id"); safeId(workerId, "worker id");
   if (!Array.isArray(ownedPaths) || ownedPaths.length < 1 || ownedPaths.length > 64 || !ownedPaths.every(safeOwnedPath)) throw new Error("ownedPaths must contain safe relative paths");
-  if (!Number.isSafeInteger(leaseMs) || leaseMs < LEASE_MS_MIN || leaseMs > LEASE_MS_MAX) throw new Error("leaseMs must be 1000..3600000");
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < CLAIM_LEASE_MS.MIN || leaseMs > CLAIM_LEASE_MS.MAX) throw new Error("leaseMs must be 1000..3600000");
   if (sessionId !== null && (typeof sessionId !== "string" || !sessionId || sessionId.length > 300)) throw new Error("Invalid sessionId");
   const task = canonical(root, taskId);
   const item = task.tasks?.find((entry) => entry.id === itemId);
@@ -171,8 +166,8 @@ export function claimLocalAssignment(root, { taskId, itemId, workerId, ownedPath
   });
 }
 
-export function heartbeatLocalAssignment(root, taskId, assignmentId, leaseMs = LEASE_MS_DEFAULT, sessionId) {
-  if (!Number.isSafeInteger(leaseMs) || leaseMs < LEASE_MS_MIN || leaseMs > LEASE_MS_MAX) throw new Error("leaseMs must be 1000..3600000");
+export function heartbeatLocalAssignment(root, taskId, assignmentId, leaseMs = CLAIM_LEASE_MS.DEFAULT, sessionId) {
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < CLAIM_LEASE_MS.MIN || leaseMs > CLAIM_LEASE_MS.MAX) throw new Error("leaseMs must be 1000..3600000");
   return locked(root, taskId, () => {
     const value = read(root, taskId); expire(value, Date.now());
     const item = value.assignments.find((entry) => entry.id === assignmentId);

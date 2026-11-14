@@ -1,18 +1,8 @@
 /** HTTP response helpers, HTML escaping, and request-body parsing. */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { UI_BODY_LIMIT_BYTES } from "../model.js";
+import { HTTP_STATUS, UI_BODY_LIMIT_BYTES } from "../model.js";
 
-/** HTTP status codes the dashboard answers with. */
-export const HTTP_STATUS = Object.freeze({
-  OK: 200,
-  CREATED: 201,
-  BAD_REQUEST: 400,
-  FORBIDDEN: 403,
-  NOT_FOUND: 404,
-  CONFLICT: 409,
-  INTERNAL_ERROR: 500,
-  BAD_GATEWAY: 502
-} as const);
+export { HTTP_STATUS };
 
 export const sendJson = (res: ServerResponse, status: number, body: unknown): void => {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
