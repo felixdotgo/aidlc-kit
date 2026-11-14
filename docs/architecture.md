@@ -22,34 +22,35 @@ Layouts: **source** (editable `assets/aidlc/`, `skills/`), **bundle** (generated
 | --- | --- | --- |
 | CLI and installation | `src/cli.ts` + `src/cli/` (`argv`, `options`, `prompt`, `commands`), `src/installer.ts`, `src/workflow.ts`, `src/adapters.ts`, `src/mcp-setup.ts` | Parse commands, select adapters, plan deterministic writes, install managed assets (incl. coordination-service template), status/doctor. |
 | Shared planning core | `src/managed-planning.ts` | Manifest reading, inventory keys, managed-file planning ladder (create/skip/update/conflict), init vs upgrade policies. |
-| Lifecycle domain | `src/model/` (barrel `src/model.ts`), `src/state/` (barrel `src/state.ts`), `src/gate.ts`, `src/context.ts` | Validate state, compute transitions and gate readiness, classify next actions, build phase packets. |
+| Lifecycle domain | `src/model/` (barrel `src/model.ts`), `src/state/` (barrel `src/state.ts`), `src/context-runtime.ts` | Typed facades over the installed script library: state validation, transitions, gate checks and views, next actions, profile resolution, and phase packets all delegate to `assets/aidlc/scripts/lib/` ([Installed script library](#installed-script-library)). |
 | Profiles | `src/profiles.ts` | Resolve and validate config/profiles (incl. schema-only `tracker`), expand effective rules. |
 | Migration | `src/upgrade.ts`, `src/project-migration.ts`, `src/legacy.ts`, `src/upgrade-board.ts` | Legacy-data and version-layout migration (incl. legacy `BOARD.md`) with audit backups. |
 | Web dashboard | `src/task-ui.ts` (barrel) over `src/ui/`; browser scripts `assets/ui/*.js` | Serve `aidlc-kit ui` dependency-free; mutations only spawn installed scripts, never write state. |
 | Shared file semantics | `src/project-path.ts`, `src/managed-content.ts` | Path containment, unsafe-symlink rejection, managed-block marker format. |
 | Development evaluator | `dev/evaluator/` | Repository-only; never in the published CLI. |
 
-`src/state/`: `io`, `paths`, `domain`, `guards`, `archive-record`, `items`, `commands`, `transitions`, `validate`, `store`, `memory`, `lessons`, `lifecycle`, `render`, `migrate`, `lock`.
+`src/state/`: `shared` (typed re-exports of the canonical lifecycle core), `guards`, `paths`, `migrate`. Domain values come from `src/model/constants.ts`, which re-exports the shared constants.
 
 ### Web dashboard modules
 
-- `src/ui/server`: route table (`ROUTES`) and `startUiServer`.
-- `src/ui/security`: Host and request-shape checks (Origin, `Sec-Fetch-Site`, custom header); there is no session token.
+- `src/ui/server`: server construction, the route table (`ROUTES`), dispatch, and bounded shutdown (`closeUiServer`). `src/ui/routing` holds the route matchers and `RouteContext`.
+- `src/ui/handlers/`: one module per route family (`pages`, `api`, `actions`); the three POST actions (resume, feedback, approve) share one `withTask` wrapper.
+- `src/ui/authority` (port `UiAuthority`), `authority-local`, `authority-fleet`, `authority-factory`: the authority is chosen once at start-up from `loop.mode`; data functions and handlers call it and never compare the mode. The fleet implementation runs `loop-entry.mjs` and passes the reviewer credential only to the child it spawns.
+- `src/ui/security`: Host and request-shape checks (Origin, `Sec-Fetch-Site`, custom header); there is no session token. `src/ui/options` resolves port, host, and allowed origins (`resolveUiSettings`) and holds the child-process credential hygiene.
+- `src/ui/log`: JSON log lines on stderr; repeated errors are limited to one line per minute per event.
+- `src/ui/task-detail` (`loadTaskDetail`: all I/O for the detail page, returning plain data) and `src/ui/views/task-panels` (pure panel functions composed by `src/ui/views/task`). `src/ui/gate-info` holds the one gate table; `src/ui/task-state` the one waiting-at-gate predicate.
 - `src/ui/containers`: per-task worker container index and raw log tail (`.agents/data/tasks/<id>/runtime/workers/`), with `docker ps` enrichment.
-- `src/ui/changes`: code changes with one source order for every mode (fleet snapshot → assignments → task range from `baseCommit`/`finalCommit` → working tree).
-- `src/ui/options`, `src/ui/http`: option parsing, HTTP helpers.
-- `src/ui/assets`: whitelisted static CSS/JS from `assets/ui/`.
-- `src/ui/daemon`: daemon status, health, spawned script actions.
-- `src/ui/data`: local and fleet reads.
-- `src/ui/changes`: task diffs via Git.
+- `src/ui/changes`: code changes with one source order for every mode (fleet snapshot, assignments, task range from `baseCommit`/`finalCommit`, working tree), using Git without a shell.
+- `src/ui/data`: local and fleet reads; `src/ui/daemon`: daemon status, health, spawned script actions.
 - `src/ui/live`, `src/ui/sse`: `/api/live` regions and `/api/events`.
-- `src/ui/markdown`: Markdown rendering.
+- `src/ui/files`, `src/ui/request`, `src/ui/http`, `src/ui/markdown`: byte-range file reads that refuse symlinked path components, request-body helpers, HTTP helpers, Markdown rendering.
 - `src/ui/docs`: read-only packaged `docs/*.md` via the fixed `DOC_PAGES` whitelist.
-- `src/ui/files`: byte-range file reads, optionally refusing symlinks.
-- `src/ui/views/`: `layout`, `components`, `board`, `task`, `changes`, `docs`.
-- `assets/ui/*.js`: plain browser scripts `common`, `dashboard`, `detail`, `live-log`, `changes`.
+- `src/ui/assets`, `src/ui/client-constants`, `src/ui/ui-constants`: whitelisted static files from `assets/ui/`, the generated `/assets/constants.js`, and the values only the dashboard needs.
+- `src/ui/views/`: `layout`, `components`, `board`, `task`, `task-panels`, `changes`, `docs`.
 
-New page: route in `ROUTES` (`src/ui/server.ts`) + view in `src/ui/views/`.
+**Browser scripts** (`assets/ui/*.js`) are classic scripts. `constants.js` is generated from the shared constants plus `src/ui/ui-constants.ts` and defines the frozen global `AIDLC`; it always loads first. Shared modules `settings`, `http`, `notify`, `modal`, `morph`, `drawer`, `live`, `clipboard`, `settings-dialog`, and `editor` each publish one `AIDLC_UI.<name>` namespace and may use only the namespaces of the modules they depend on. `common.js` bootstraps the page shell, and the page scripts (`dashboard`, `detail`, `live-log`, `changes`) follow. The `<script>` order of each page is derived from one dependency table (`CLIENT_SCRIPT_DEPENDENCIES` in `src/ui/ui-constants.ts`, applied by `scriptLoadOrder` in `src/ui/assets.ts`).
+
+New page: route in `ROUTES` (`src/ui/server.ts`), a handler in `src/ui/handlers/`, and a view in `src/ui/views/`.
 
 ### Dependency direction
 
@@ -57,7 +58,8 @@ New page: route in `ROUTES` (`src/ui/server.ts`) + view in `src/ui/views/`.
 - Planning core depends only on `model`, `workflow`, `managed-content`, `profiles`; never on CLI, installer, or upgrade.
 - Migration never imports installation (`upgrade.ts` uses `managed-planning.ts` directly); the only `installer.ts` → `project-migration.ts` edge is init-time legacy-layout planning.
 - Lifecycle never depends on installation; the evaluator may provision one but is not published runtime.
-- `src/ledger.ts` and `src/tracker.ts` were removed as dead code; `tracker` config is schema-only (`TrackerConfig`).
+- `tracker` config is schema-only (`TrackerConfig`).
+- In the installed script library, `constants/` imports nothing from the library, and `core/*` imports only `constants/`, `fs-safe`, `util`, and `store-sqlite`; everything else reaches the lifecycle core through the `store.mjs` barrel.
 
 ## Installed workflow runtime
 
@@ -98,9 +100,8 @@ Every variant is a wrapper around the same data: the canonical task state (inclu
 
 **Agent support.**
 
-- Host-executed lead turns: Codex, Claude Code, OpenCode.
-- Container-isolated lead turns: Codex, Claude Code; OpenCode rejected with a diagnostic (file-based credentials; `lib/loop-lead-sandbox.mjs`).
-- Docker workers (local and fleet): all three; OpenCode uses environment credentials, XDG roots redirected into the ephemeral worker HOME (`lib/loop-worker-docker.mjs`).
+- Lead turns run on the host: Codex, Claude Code, OpenCode.
+- Docker workers (local and fleet): all three; OpenCode uses environment credentials, XDG roots redirected into the ephemeral worker HOME (`lib/loop-worker-docker.mjs`). Provider-specific knowledge (model variable and validation, forwarded credential keys, container environment) lives in one descriptor table, `lib/loop-providers.mjs`.
 
 **Leases, locks, and claims.** One holder-file primitive (`lib/loop-holder.mjs`), three meanings:
 
@@ -113,6 +114,38 @@ One file format and liveness rule; 15 s renewal, 60 s TTL; a `<file>.guard` seri
 ### Installed entry points
 
 A shared strict argv parser validates command shape before root discovery, lock acquisition, and state reads. Explicit roots must be validated project directories; implicit roots use nearest-ancestor `.agents/aidlc/` discovery, never an arbitrary cwd.
+
+## Installed script library
+
+`assets/aidlc/scripts/lib/` is dependency-free ESM, installed to `.agents/aidlc/scripts/lib/`. The entry scripts under `assets/aidlc/scripts/` (`state.mjs`, `remote-state.mjs`, `task-next.mjs`, `gate-check.mjs`, `gate-view.mjs`, `render.mjs`, `context.mjs`, `assignment.mjs`, `loop.mjs`, `loop-entry.mjs`, `loop-gate.mjs`) parse arguments and call into it.
+
+| Layer | Modules | Responsibility |
+| --- | --- | --- |
+| Shared constants | `constants/` (`lifecycle`, `loop`, `runtime`, `service`, `ids`, `cli`, `install`, barrel `index.mjs`) | The single source of domain values (statuses, phases, gates, modes, providers, roles, event and error codes, environment variable names `ENV`, limits, ports). TypeScript re-exports them through `src/model/constants.ts`; the dashboard receives them as the generated `AIDLC` global. |
+| Lifecycle core | `core/*` behind the barrel `store.mjs` | Pure rules and persistence of lifecycle state, one responsibility per module: `paths`, `shared`, `validate`, `items`, `evidence`, `lock`, `persist`, `archive`, `migrate`, `lessons`, `memory`, `commands`, `next-action`, `gates`, `mutations`, `task-list`, `render`. `store-sqlite.mjs` is the embedded database. |
+| Low-level helpers | `fs-safe` (symlink guard, `writeAtomic` with fsync, `writeProjection` without), `util` (digests, sleep), `cli` (one argument parser with a policy per script family, one failure reporter), `mcp-client` (the single MCP HTTP transport) | Shared by the scripts and, through the copy manifest, by the service. |
+| Lifecycle store port | `lifecycle-store.mjs` (port and factory), `lifecycle-store-local.mjs`, `lifecycle-store-remote.mjs`, `state-commands.mjs` | `state-commands.mjs` is the command table of `state.mjs` (argument schema, lock policy, handler per command). Handlers shared by `state.mjs` and `remote-state.mjs` talk to a `LifecycleStore` (`load`, `loadTask`, `beginUpdate`, `nextAction`, `saveTasks`) and never to a backend. `core/commands.mjs` describes follow-up commands as data (`{ op, taskId, args }`) with one formatter per CLI. |
+| Authority ports | `loop-authority.mjs` (factory), `loop-authority-shared.mjs` (ports, shared intake and resume flows), `loop-authority-local.mjs`, `loop-authority-fleet.mjs` | `LoopRunner` (`mode`, `prepare`, `listActionable`, `runTask`, `intake`, `resumeTask`, `status`) is implemented by both authorities; `ReviewPort` (`listTasks`, `getTask`, `gate`, `approve`, `feedback`) only by the fleet authority. `loop-entry.mjs` builds the authority once and checks the capability. |
+| Providers | `loop-providers.mjs` (descriptor table), `loop-drivers.mjs` (turn execution per provider), `loop-worker-docker.mjs`, `loop-worker-image.mjs`, `loop-container.mjs` | Adding a provider is one descriptor registration plus a driver and a Dockerfile. |
+| Local loop | `loop-daemon.mjs`, `loop-supervisor*.mjs`, `loop-runtime.mjs`, `loop-local-workers.mjs` (`prepareBatch`, `executeJobs`, `integrateResults`) with `loop-local-batch`, `-outcome`, `-docker`, `-git`, `-disposal`, `-sweep`, `-gate-receipt` | Singleton daemon, one supervised lead run per task, and the isolated worker batch with its pure planning and outcome helpers. |
+| Fleet loop | `loop-fleet-config.mjs` (the only reader of the fleet environment), `loop-fleet-cli.mjs` (one function per role: coordinator, feature, supervisor, worker), `loop-fleet.mjs`, `loop-fleet-supervisor.mjs`, `loop-fleet-remote.mjs`, `remote-state-client.mjs` | Roles of the fleet runner over the coordination service. |
+| Shared loop pieces | `loop-shared.mjs` (barrel over `loop-feedback`, `loop-limits`, `loop-heartbeat`, `loop-worker-prompt`, `loop-snapshot`), `claims.mjs`, `loop-holder.mjs`, `loop-lease.mjs`, `loop-leases.mjs`, `loop-redact.mjs`, `loop-worker-log.mjs`, `loop-stream.mjs`, `loop-env.mjs` | Logic used by both loops: one claim record shape, one holder-file primitive, secret redaction, worker logs, the event stream, and the single resolver of loop settings (worker image, worktrees root, per-agent model). |
+| Runtime data | `task-runtime.mjs`, `task-runtime-migrate.mjs`, `assignment-store.mjs`, `feature-store.mjs`, `context-runtime.mjs` | Per-task runtime paths, assignment records, feature manifests, and phase packet compilation. |
+
+## Coordination service
+
+`services/aidlc-coordination/` is an HTTP (MCP) service with SQLite or PostgreSQL storage. Paths in the table below are relative to that directory.
+
+| Part | Modules | Responsibility |
+| --- | --- | --- |
+| Entry points | `src/main.mjs` (loads configuration, migrates or checks the schema, listens, installs shutdown handlers), `src/migrate.mjs` (`npm run migrate`), `src/server.mjs` (`createApp` and `buildServer` only; importing it has no side effects) | Process wiring. |
+| Configuration | `src/config.mjs`, `src/shutdown.mjs` | The only module that reads the environment (`loadConfig`); graceful shutdown. |
+| Domain | `src/domain/` (`state-rules`, `gates`, `fleet-commands`, `board`) | Pure rules: no I/O. |
+| Use cases | `src/usecases/` (`state`, `state-gates`, `state-common`, `fleet`, `board`, `repositories`) | One script per use case, written once as `(tx, input) => result` over a transaction port (`StateTx`, `FleetTx`, `BoardTx`, defined in `src/store/tx.mjs`). `repositories.mjs` builds the repository facades that run one use case per call in one transaction. |
+| Store | `src/store/` | `schema.mjs` (DDL as data), `migrations.mjs` and `migration-runner.mjs` (versioned migrations), table query modules, and per backend (`sqlite-*`, `postgres-*`) a transaction runner and SQL-only port implementations. SQLite transactions are `BEGIN IMMEDIATE` behind a per-connection async mutex. |
+| Facades | `src/repository.mjs`, `src/fleet.mjs`, `src/coordination.mjs` | Barrels that keep the repository class names and method signatures. |
+
+**How the copies reach the service.** The service ships the lifecycle core verbatim. `scripts/core-manifest.mjs` lists every copy in `CORE_COPIES` (source under `assets/aidlc/scripts/lib/` to a path under `services/aidlc-coordination/src/`): `store.mjs` as `lifecycle-core.mjs`, `fs-safe.mjs`, `util.mjs`, `store-sqlite.mjs`, `mcp-client.mjs`, and the `constants/` and `core/` directories. `npm run sync-core` (`scripts/sync-core.mjs`) refreshes them and removes stale files in copied directories. `DIST_MIRROR` in the same file lists what `scripts/build-assets.mjs` mirrors into `dist/assets/aidlc/scripts/lib/` for the compiled TypeScript facades.
 
 ## Trust and safety boundaries
 

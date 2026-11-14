@@ -15,6 +15,13 @@ Symptom- and error-code recovery for the AI-DLC workflow and the loop: lifecycle
 - Messages: `Corrupt local assignments for <task-id>`, `Corrupt loop run record`, `Corrupt <lease|lock> file <path> (modified <age> ago)` ([leases](#loop-leases-locks-and-claims)), `<label> is corrupted or unreadable: ...` (state JSON or the SQLite state row).
 - Canonical state lives in the SQLite database `.agents/data/state/aidlc.db`; `.agents/data/state/aidlc-state.json` and `archive/*.json` are checkpoint projections regenerated on every save. To recover, either restore those JSON files from `.agents/data/state/backups/upgrade-<timestamp>` (created by `upgrade`/migration) or git and delete the database (it re-imports on next access), or restore the database itself. Never hand-edit canonical state or its checkpoint.
 
+## Committed checkpoint differs from the local database
+
+- Message: `The committed checkpoint .agents/data/state/aidlc-state.json changed outside the local state database (typical causes: git pull or a branch switch). …`. Every lifecycle command stops until you choose; nothing is overwritten.
+- To adopt the committed checkpoint: delete `.agents/data/state/aidlc.db`, `aidlc.db-wal`, and `aidlc.db-shm`; the checkpoint is re-imported on the next command.
+- To keep the local state: rerun the command with `AIDLC_STATE_CHECKPOINT=local`; the next save re-syncs the checkpoint.
+- A database that predates the recorded checkpoint digest is adopted without this error; the check starts after its first save.
+
 ## `LESSON_INDEX_STALE` warning
 
 - A mutation committed but the derived lesson-index rebuild failed; the mutation stays committed and the exit code stays `0`.
@@ -180,10 +187,16 @@ aidlc-kit loop migrate-data              # move it (also runs when the daemon st
 
 ## Worker image missing at build dispatch
 
-- Local build dispatch auto-builds `aidlc-worker-<provider>:local` from the packaged Dockerfile, so this rarely surfaces.
-- If the build cannot complete (no Docker daemon, no network for the CLI, removed Dockerfile), the batch fails with `Docker engine, image, or provider CLI preflight failed`. Run `aidlc-kit loop worker-image --provider <provider>` to see the build output, or set `AIDLC_WORKER_DOCKER_IMAGE` to an image you built.
-- Fleet workers resolve the image on their own machine: `AIDLC_WORKER_DOCKER_IMAGE`, else `loop.workerImage[provider]`, else `aidlc-worker-<provider>:local` (auto-built). Provider: `AIDLC_FLEET_WORKER_AGENT`, else the worker's entry in `AIDLC_FLEET_WORKER_PROVIDERS`, else `AIDLC_FLEET_AGENT` (a copied lead env never overrides the worker's own mapping); without one: `AIDLC_WORKER_DOCKER_IMAGE is required when the worker provider is unknown`. Build ahead with `aidlc-kit loop worker-image --provider codex|claude|opencode` on that machine.
+- Local build dispatch auto-builds the default image `aidlc-worker-<provider>:<12 hex>` (a digest of the packaged Dockerfile and the build arguments) from the packaged Dockerfile, so this rarely surfaces. Changing the Dockerfile, `AIDLC_WORKER_NODE_IMAGE`, or `AIDLC_WORKER_CLI_VERSION` selects, and builds, a new tag; older tags stay unused until you remove them.
+- If the build cannot complete (no Docker daemon, no network for the CLI, removed Dockerfile), the batch fails with `Docker engine, image, or provider CLI preflight failed`. Run `aidlc-kit loop worker-image --provider <provider>` to see the build output, or set `AIDLC_WORKER_DOCKER_IMAGE` to an image you built. `aidlc-kit loop env` shows which image and source each provider resolves to, and exits non-zero when local workers are configured on a non-Linux host or without `docker` on `PATH`.
+- Fleet workers resolve the image on their own machine: `AIDLC_WORKER_DOCKER_IMAGE`, else `loop.workerImage[provider]`, else the default `aidlc-worker-<provider>:<12 hex>` (auto-built). Provider: `AIDLC_FLEET_WORKER_AGENT`, else the worker's entry in `AIDLC_FLEET_WORKER_PROVIDERS`, else `AIDLC_FLEET_AGENT` (a copied lead env never overrides the worker's own mapping); without one: `AIDLC_WORKER_DOCKER_IMAGE is required when the worker provider is unknown`. Build ahead with `aidlc-kit loop worker-image --provider codex|claude|opencode` on that machine.
 - Fleet e2e tests: in `test/unit/loop-fleet-e2e.test.ts` the CLI e2e skips with `Docker worker image unavailable` and the loop-daemon e2e fails when the image (default `aidlc-worker-fleet-e2e-test:local`, overridable via `AIDLC_WORKER_DOCKER_IMAGE`) is missing. Build it, or set `AIDLC_TEST_WORKER_IMAGE`/`AIDLC_WORKER_DOCKER_IMAGE`; Postgres coverage also needs `TEST_POSTGRES_URL`.
+
+## Coordination service does not start
+
+- `aidlc MCP state service cannot start:` followed by one `- <problem>` line per invalid setting (values are never printed): an unknown `MCP_STATE_DATABASE` (anything but `sqlite` or `postgres`; an empty value counts as unset), `MCP_STATE_PORT` not an integer from 0 to 65535, `MCP_STATE_POSTGRES_URL` missing for PostgreSQL, `MCP_STATE_AUTH_TOKEN` missing when binding beyond localhost without fleet mode, a malformed `MCP_FLEET_WORKER_TOKENS` (must be a JSON object of worker id to token), or fleet credentials that are missing, too short, or not distinct. Fix them and restart.
+- `database schema is behind (pending migrations: …); run `npm run migrate`` — the service runs with `MCP_STATE_MIGRATE_ON_START=0` and the database lacks a migration. Run `npm run migrate` (same environment as the service; in compose, start the one-shot `migrate` or `migrate-fleet` service) or start without `MCP_STATE_MIGRATE_ON_START=0` so the service migrates itself.
+- `GET /readyz` answers `503 {"ready":false}` when a configured repository cannot be reached; `/healthz` only proves the process is up ([Coordination service](./coordination-service.md#configuration-and-operations)).
 
 ## Dashboard live log or actions do nothing
 
@@ -198,6 +211,7 @@ aidlc-kit loop migrate-data              # move it (also runs when the daemon st
 ### Dashboard `403`
 
 - `403 … Origin …`, `403 … Sec-Fetch-Site …`, or `403 … x-aidlc-request …` — a state-changing request that does not look like the dashboard's own `fetch` (a curl without the headers, a form post from another page, an old cached script). Use the dashboard page itself after a hard refresh; scripted calls must send `Origin: http://<host:port>` and `x-aidlc-request: 1`.
+- `403 … Origin …` behind a TLS proxy — the browser's origin (for example `https://dash.example.com`) differs from `http://<Host>`; add it to `AIDLC_UI_ALLOWED_ORIGINS` (comma-separated exact origins) and restart. The proxy must still send a `Host` header that matches the bound address.
 - `403 Host header does not match this dashboard; open it at its bound address` — opened under another host name (for example a LAN name while bound to `127.0.0.1`). Use the printed URL; any loopback name works when bound to loopback.
 - `403 Cross-origin request rejected` — a state-changing request from another origin; use the dashboard page itself.
 - `403 Fleet approval needs the reviewer credential …` — restart `aidlc-kit ui` with `AIDLC_FLEET_REVIEWER_TOKEN` or `--reviewer-token-file <file>` (outside the project, mode `600`), or approve from a reviewer terminal with `remote-state.mjs gate approve <task-id> --snapshot <id> --source "<approval>"`.

@@ -50,9 +50,9 @@ One Linux host: the lead runs on the host (Codex, Claude Code, or OpenCode), bui
 
 | Requirement | Notes |
 | --- | --- |
-| Linux host, non-root user | `loop-local-workers.mjs` rejects non-Linux hosts; Docker workers need a non-root uid/gid. |
+| Linux host, non-root user | `loop env` reports an error for local workers on another host and the worker batch rejects it; Docker workers need a non-root uid/gid. |
 | Docker engine | The worker batch preflights `docker info` and the worker image. |
-| Worker Docker image | Auto-built on first build dispatch; `AIDLC_WORKER_DOCKER_IMAGE` only overrides the default. |
+| Worker Docker image | Auto-built on first build dispatch under a content-addressed default tag; `AIDLC_WORKER_DOCKER_IMAGE` or `loop.workerImage` override it. |
 | Provider credentials | In `.agents/loop.env` (git-ignored) or exported; never in `.agents/config.json`. |
 
 ### Step 1 — Configure `local`
@@ -79,7 +79,8 @@ Set `loop.mode` to `local` with a lead and workers, as shown in [Enable the loop
 | `OPENAI_API_KEY` | if a provider is `codex` | Codex worker credential. Detected: `~/.codex/auth.json` after `codex login --with-api-key` (a ChatGPT-only login is not enough). |
 | `ANTHROPIC_API_KEY` | if a provider is `claude` | Claude Code worker credential. Detected: `"env"` in `.claude/settings.local.json`, `.claude/settings.json`, or `~/.claude/settings.json`. |
 | `OPENCODE_API_KEY` | if a provider is `opencode` | OpenCode worker credential; the key follows the model prefix (`openai/` → `OPENAI_API_KEY`, `anthropic/` → `ANTHROPIC_API_KEY`, otherwise `OPENCODE_API_KEY`). Detected: `~/.local/share/opencode/auth.json`. |
-| `AIDLC_WORKER_DOCKER_IMAGE` | no | Single-image override; the default `aidlc-worker-<provider>:local` is auto-built and recorded in `loop.workerImage`. |
+| `AIDLC_WORKER_DOCKER_IMAGE` | no | Single-image override; it beats `loop.workerImage`, which beats the default `aidlc-worker-<provider>:<12 hex>` (a digest of the Dockerfile and build arguments, auto-built when missing). |
+| `AIDLC_WORKER_NODE_IMAGE`, `AIDLC_WORKER_CLI_VERSION` | no | Pin the worker base image and the agent CLI version of the image being built ([Worker image](./command-reference.md#loop-environment-local-mode)). |
 
 Check the result (secrets never printed) with `./.agents/aidlc/scripts/loop.sh check` (= `aidlc-kit loop env`).
 
@@ -88,8 +89,8 @@ Rarely set: `AIDLC_LOCAL_WORKTREES_ROOT` (worker worktrees root, default a syste
 ### Step 3 — Build the worker image (usually automatic)
 
 ```sh
-npx @felixdotgo/aidlc-kit loop worker-image --provider codex    # → aidlc-worker-codex:local
-npx @felixdotgo/aidlc-kit loop worker-image --provider opencode # → aidlc-worker-opencode:local
+npx @felixdotgo/aidlc-kit loop worker-image --provider codex    # → aidlc-worker-codex:<12 hex>
+npx @felixdotgo/aidlc-kit loop worker-image --provider opencode # → aidlc-worker-opencode:<12 hex>
 ```
 
 - Records the tag in `loop.workerImage`; the supervisor auto-builds any missing per-provider image before dispatch.
@@ -161,6 +162,7 @@ Fleet mode spreads the loop across machines through the coordination service: `r
 | `AIDLC_FLEET_GIT_REMOTE` | no | Git remote name; default `origin`. |
 | `AIDLC_FLEET_AGENT` | direct runner only | Lead provider when running `fleet-run.mjs` directly (default `codex`); `aidlc-kit loop` sets it from `loop.lead.provider`. Also the per-worker provider fallback. |
 | `AIDLC_FLEET_MAX_TURNS`, `AIDLC_FLEET_TURN_TIMEOUT_MS`, `AIDLC_FLEET_MAX_STALL_TURNS`, `AIDLC_FLEET_POLL_MS` | no | Override `loop.limits` and `loop.pollMs`. |
+| `AIDLC_MCP_TIMEOUT_MS`, `AIDLC_FLEET_REVISION_RETRIES` | no | Timeout of one coordination call (1000-600000 ms, default 20000) and retries after a revision conflict (0-10, default 2) of the fleet loop daemon ([Fleet environment](./command-reference.md#fleet-environment)). |
 
 The lead is `loop.lead`. Do not export `AIDLC_FLEET_REVIEWER_TOKEN` in the lead shell; the daemon strips it from every lead and worker process.
 
@@ -193,7 +195,7 @@ Same `AIDLC_FLEET_URL`, workspace, and `AIDLC_FLEET_PROJECT_ROOT` (a project che
 | `AIDLC_FLEET_WORKER_ID` | yes | This machine's worker id (a configured worker). |
 | `AIDLC_FLEET_WORKTREES_ROOT` | yes | Root for this worker's isolated worktrees. |
 | `AIDLC_FLEET_WORKER_AGENT` | recommended | Provider (`codex`, `claude`, or `opencode`); falls back to this worker's entry in `AIDLC_FLEET_WORKER_PROVIDERS`, then `AIDLC_FLEET_AGENT`. A worker rejects jobs for another provider. |
-| `AIDLC_WORKER_DOCKER_IMAGE` | no | Image override; otherwise `loop.workerImage[provider]` or `aidlc-worker-<provider>:local`, auto-built. Required when the provider is unknown. |
+| `AIDLC_WORKER_DOCKER_IMAGE` | no | Image override; otherwise `loop.workerImage[provider]` or the default `aidlc-worker-<provider>:<12 hex>`, auto-built. Required when the provider is unknown. |
 | `AIDLC_OPENCODE_MODEL` | if the provider is `opencode` | `provider/model[#variant]`. Fleet ignores the per-entry `model` on `loop.lead` / `loop.workers`; set this shared value on the service and worker machines instead. |
 | worker credential | yes | `OPENAI_API_KEY` (codex), `ANTHROPIC_API_KEY` (claude), or the key matching the opencode model prefix (`openai/`, `anthropic/`, otherwise `OPENCODE_API_KEY`). |
 

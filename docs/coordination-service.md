@@ -21,6 +21,7 @@ docker compose --env-file .agents/aidlc-coordination/.env -f .agents/aidlc-coord
 ```
 
 - SQLite only on the local Docker volume; PostgreSQL for multiple hosts.
+- The compose file runs schema migrations in a one-shot `migrate` service (SQLite) or `migrate-fleet` service (PostgreSQL) that the app services wait for; the app services run with `MCP_STATE_MIGRATE_ON_START: "0"` ([Configuration and operations](#configuration-and-operations)).
 - A network bind requires `MCP_STATE_AUTH_TOKEN` and TLS/reverse-proxy termination. Never commit `.env` or provider credentials.
 - Source checkout: [development guide](./development.md).
 
@@ -95,7 +96,7 @@ node .agents/aidlc/scripts/remote-state.mjs gate approve <task-id> --snapshot <s
 
 ### Run the fleet processes
 
-Run the packaged fleet process on the lead and each worker machine under a process supervisor, same `AIDLC_FLEET_URL` and workspace, own role token each. Environment variables: runbook [lead](./loop-runbook.md#step-2--set-lead-machine-environment) and [worker](./loop-runbook.md#step-4--run-a-worker-on-each-worker-machine) tables; `AIDLC_FLEET_AGENT` selects the lead provider for the direct runner (default `codex`; `aidlc-kit loop` sets it from `loop.lead.provider`) and is the per-worker fallback; `AIDLC_FLEET_WORKER_PROVIDERS` overrides it per worker. `job_schedule` accepts `codex`, `claude`, or `opencode`; worker containers run all three, only the isolated lead container does not support OpenCode ([credentials](./configuration.md#provider-credentials-and-opencode)). The worker image is resolved to its immutable `sha256:` id before any job runs.
+Run the packaged fleet process on the lead and each worker machine under a process supervisor, same `AIDLC_FLEET_URL` and workspace, own role token each. Environment variables: runbook [lead](./loop-runbook.md#step-2--set-lead-machine-environment) and [worker](./loop-runbook.md#step-4--run-a-worker-on-each-worker-machine) tables; `AIDLC_FLEET_AGENT` selects the lead provider for the direct runner (default `codex`; `aidlc-kit loop` sets it from `loop.lead.provider`) and is the per-worker fallback; `AIDLC_FLEET_WORKER_PROVIDERS` overrides it per worker. `job_schedule` accepts `codex`, `claude`, or `opencode`; worker containers run all three ([credentials](./configuration.md#provider-credentials-and-opencode)). The worker image (`AIDLC_WORKER_DOCKER_IMAGE`, else `loop.workerImage[provider]`, else the content-addressed default `aidlc-worker-<provider>:<12 hex>`) is resolved to its immutable `sha256:` id before any job runs.
 
 ```sh
 node dist/services/aidlc-coordination/src/fleet-run.mjs feature <feature-id>
@@ -123,7 +124,7 @@ A small workspace-scoped Kanban board, separate from lifecycle state. Board task
 - Status `backlog`, `ready`, `in_progress`, `blocked`, `done`, or `cancelled`, plus priority, labels, assignees, and renewable one-minute-to-one-hour claims.
 - Mutations require an expected board revision, idempotency key, actor ID, and role; a conflicting live claim is rejected.
 - Threads: short append-only comments with author type, optional mentions, and `question`, `status`, `handoff`, or `decision` intent; never credentials, hidden reasoning, chat, or gate approvals.
-- Clients poll compact cursor events, coalesce them, and read details only for assignment, mention, watched-task, explicit-user, or claim-expiry activity, always after a fresh revision check.
+- `board_get` applies its `watch` filter and returns the cursor of the newest event, and the event feed includes `claim_expired` events, identically on SQLite and PostgreSQL. Clients poll compact cursor events, coalesce them, and read details only for assignment, mention, watched-task, explicit-user, or claim-expiry activity, always after a fresh revision check.
 
 ### `state_apply` contract
 
@@ -144,12 +145,38 @@ In default shared-token mode these guards keep history tamper-evident but do not
 
 `work_item_request` is only a credential-free preflight for Jira, Trello, or GitHub Issues: it reports the required environment variable names and never returns a reusable token, Authorization header, or token-bearing URL. External updates are opt-in, outside the lifecycle transaction.
 
-## Service health, logging, and image
+## Configuration and operations
 
-- `GET /healthz`: unauthenticated, static `200 {"ok":true}`, reads no state, version, or workspace data; registered before the auth middleware; used by the container `HEALTHCHECK` and compose healthchecks.
+In the service directory (`services/aidlc-coordination/`, or `.agents/aidlc-coordination/` in an installed project), `src/config.mjs` (`loadConfig`) is the only module that reads the service environment. It validates every setting once at start-up and reports all problems together, one per line, never printing a value; an empty variable counts as unset.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MCP_STATE_DATABASE` | `sqlite` | `sqlite` or `postgres`; any other value stops the service. |
+| `MCP_STATE_SQLITE_PATH` | `./data/mcp-state.db` | SQLite database file (the image sets `/data/mcp-state.db`). |
+| `MCP_STATE_POSTGRES_URL` | none | Required when `MCP_STATE_DATABASE=postgres`. |
+| `MCP_STATE_HOST`, `MCP_STATE_PORT` | `127.0.0.1`, `8787` | Bind address; the port is an integer from 0 to 65535 (`0` picks a free port). The image sets `0.0.0.0` and `8787`. |
+| `MCP_STATE_AUTH_TOKEN` | none | Shared bearer token; required when binding beyond localhost without fleet mode. |
+| `MCP_STATE_MIGRATE_ON_START` | `1` | `1` applies pending migrations at start-up; `0` skips them and the service exits with `run npm run migrate` when the database is behind. Any other value stops the service. |
+| `MCP_STATE_VERSION` | none | Version reported by the service; the Dockerfile sets it from the `APP_VERSION` build argument. |
+| `MCP_FLEET_ENABLED`, `MCP_FLEET_LEAD_TOKEN`, `MCP_FLEET_REVIEWER_TOKEN`, `MCP_FLEET_WORKER_TOKENS` | disabled | Fleet mode (`MCP_FLEET_ENABLED=1`) needs distinct lead, reviewer, and worker credentials of at least 24 characters; `MCP_FLEET_WORKER_TOKENS` is a JSON object mapping worker ids to tokens. |
+
+**Migrations.** The schema is a list of versioned migrations (`src/store/migrations.mjs` in the service directory) recorded in the `schema_migrations` table. Migration 1 is the original schema, so an existing database is adopted without any data change. Run `npm run migrate` (`node src/migrate.mjs`, same environment as the service) to apply pending migrations; it prints `{"applied":[<versions>]}`. By default the service also applies them once at start-up.
+
+**Shutdown.** The first `SIGINT` or `SIGTERM` stops accepting connections, waits for in-flight requests, closes the repositories, and exits `0`. The process exits non-zero if that takes longer than 10 s, and a second signal exits immediately.
+
+**Health and logging.**
+
+- `GET /healthz`: unauthenticated liveness, static `200 {"ok":true}`; reads no state, version, or workspace data; registered before the auth middleware; used by the container `HEALTHCHECK` and compose healthchecks.
+- `GET /readyz`: unauthenticated readiness; `200 {"ready":true}` when every configured repository answers, otherwise `503 {"ready":false}`.
 - Each request logs one JSON line to stderr: `{"ts":...,"method":...,"path":...,"status":...,"principal":...,"ms":...}` (`principal` omitted when absent). Never headers, bodies, or tokens.
-- McpServer version: the `version` field of the `package.json` next to the service root (`new URL("../package.json", import.meta.url)`), fallback `"0.0.0-dev"` (source checkouts); the bundled image gets it by build-time injection.
-- Image: two stages, both `node:24-bookworm-slim` (matching `better-sqlite3` ABI), non-root `node` user, `HEALTHCHECK` against `/healthz`; the compose `aidlc-coordination` and `fleet-coordination` services define matching healthchecks.
+- A failed tool call logs one JSON line to stderr with `level`, `event`, `tool`, `code`, `message` (truncated), and `requestId` when the request supplied one; never arguments or state.
+- Lifecycle messages (`migrations_applied`, `shutdown_started`, `shutdown_complete`, `shutdown_timeout`, `shutdown_forced`, `shutdown_failed`) are JSON lines on stderr.
+
+**Image.**
+
+- Two stages on the same base, `ARG NODE_IMAGE` (default `node:24-bookworm-slim` pinned by digest; override with `--build-arg NODE_IMAGE=…`), matching the `better-sqlite3` ABI. Non-root `node` user; `ARG APP_VERSION` is stamped into the image label and `MCP_STATE_VERSION`.
+- Entry point `node src/main.mjs`. `HEALTHCHECK` against `/healthz` on `MCP_STATE_PORT`; the compose `aidlc-coordination` and `fleet-coordination` services define matching healthchecks. `.dockerignore` keeps `node_modules`, tests, `.env*`, and database files out of the build context.
+- `compose.yaml` services: `aidlc-coordination` (SQLite), `postgres` (profiles `postgres` and `fleet`), and under the `fleet` profile `migrate-fleet` and `fleet-coordination`. `migrate` and `migrate-fleet` run `node src/migrate.mjs` once and the app waits for them.
 
 ## Related
 

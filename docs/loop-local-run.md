@@ -17,7 +17,7 @@ Commands use the published package (`npx --package @felixdotgo/aidlc-kit@0.5.0 a
 
 ## How worker commits reach the integration branch
 
-Each build batch runs its jobs in isolated worktrees (`aidlc/local/<uuid>` branches under the worktrees root, outside the checkout). A worker's verified, scoped commit is **reported** (event `worker_reported`, assignment stays `reported`), then cherry-picked onto the integration branch (the task checkout) as one commit per item, in item order, authored by `AI-DLC integrator`.
+Each build batch runs its jobs in isolated worktrees (`aidlc/local/<uuid>` branches under the worktrees root, outside the checkout). When the batch settles, each job's worktree, branch, and snapshot directory is removed, except for a job that is reported but not integrated, whose container cleanup is uncertain, or whose claim was not released; a `diagnostic` event names what was kept. At daemon start a sweep removes leftovers of dead runs of this project (worktrees, `aidlc/local/*` branches, snapshot directories, stopped worker containers with its label); containers created before the label existed are not swept. A worker's verified, scoped commit is **reported** (event `worker_reported`, assignment stays `reported`), then cherry-picked onto the integration branch (the task checkout) as one commit per item, in item order, authored by `AI-DLC integrator`.
 
 Integration is per worker, never all-or-nothing:
 
@@ -213,15 +213,16 @@ Live log files: the log replays the last 200 events of `.agents/data/tasks/<task
 
 The build phase runs workers in Docker containers whose image contains the provider CLI (`opencode`, `codex`, or `claude`):
 
-- Dockerfiles ship with the package (`assets/aidlc/docker/Dockerfile.<provider>`); the supervisor **auto-builds** a missing image before preflight and records the name in `.agents/config.json` (`loop.workerImage`), so `AIDLC_WORKER_DOCKER_IMAGE` is not needed.
-- Build ahead of time (default provider `opencode`; default tag `aidlc-worker-<provider>:local`):
+- Dockerfiles ship with the package (`assets/aidlc/docker/Dockerfile.<provider>`); the supervisor **auto-builds** a missing image before preflight, so `AIDLC_WORKER_DOCKER_IMAGE` is not needed. The default tag is `aidlc-worker-<provider>:<12 hex>`, a digest of the Dockerfile and the build arguments, so a changed Dockerfile or pin is rebuilt under a new tag.
+- Which image is used, highest priority first: an explicit argument, `AIDLC_WORKER_DOCKER_IMAGE` (shell, then env file), `loop.workerImage.<provider>` in `.agents/config.json`, the default tag. `loop.sh check` prints an `image.<provider>` row with the winning source. Optional pins: `AIDLC_WORKER_NODE_IMAGE` (base image, default `node:24-bookworm-slim` in the Dockerfiles) and `AIDLC_WORKER_CLI_VERSION` (agent CLI version or dist-tag, default `latest`) ([details](./command-reference.md#loop-environment-local-mode)).
+- Build ahead of time (default provider `opencode`; the tag is recorded in `loop.workerImage`):
 
   ```sh
   npx @felixdotgo/aidlc-kit loop worker-image --provider opencode   # or codex | claude
   ```
 
 - Images named `aidlc-worker-*-test:local` contain only a fake CLI for tests. The real image is `node:24-bookworm-slim` (Debian/glibc, because `opencode` is a dynamically linked ELF) with the CLI from `npm install -g`.
-- Each worker container is started with labels `aidlc.task`, `aidlc.item`, `aidlc.worker`, and `aidlc.assignment` (`docker ps --filter label=aidlc.task=<task-id>` lists a task's workers), and its stdout/stderr are teed unredacted into the task's `runtime/workers/` log while the live log keeps only summaries.
+- Each worker container is started with labels `aidlc.task`, `aidlc.item`, `aidlc.worker`, and `aidlc.assignment` (`docker ps --filter label=aidlc.task=<task-id>` lists a task's workers), and its stdout/stderr are teed into the task's `runtime/workers/` log (mode `0600`, redacted of the worker's credential values and of secret-looking text) while the live log keeps only summaries. They also carry `aidlc.project=<digest of the project root>`, which the start-up sweep uses.
 - The container runs non-root and `--read-only`, so the CLI must be on the system `PATH` (npm global → `/usr/local/bin`). `opencode` uses `@opencode/cli` (OpenCode 2), **not** `opencode-ai` (OpenCode 1).
 - Worker credentials come from the environment, per worker and model: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENCODE_API_KEY` (an opencode worker's key follows its own resolved model prefix). Preflight runs `docker run … --entrypoint <cli> --version`; a missing or invalid binary fails before any worker starts.
 

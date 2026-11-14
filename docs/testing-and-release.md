@@ -12,10 +12,22 @@ npm test
 
 `npm test` rebuilds first. If a child-process test fails with `EPERM` in a sandbox, rerun locally before calling it a product failure.
 
+| Command | Covers |
+| --- | --- |
+| `npm test` | Build, then every compiled unit test in `test/unit/` (CLI, installer, upgrade, installed lifecycle scripts, loop and fleet modules, dashboard, docs checks, guard tests, package smoke test). Tests that need Docker images or PostgreSQL skip without their variables. |
+| `npm run test:fast` | The same compiled tests without rebuilding. |
+| `npm run test:coverage` | The same tests with Node's experimental coverage report. |
+| `npm run lint` | Type-check (`tsc --noEmit`) of `src/`, `dev/`, and `test/`. |
+| `npm --prefix services/aidlc-coordination test` | The coordination service tests: configuration, migrations, shutdown, domain rules, repository contract on SQLite (and PostgreSQL with `TEST_POSTGRES_URL`), HTTP app, fleet fencing, Git gateway, concurrency. |
+| `npm --prefix services/aidlc-coordination run lint` | `node --check` of every service source file. |
+| `npm run release:check` | Release-evidence policy check. |
+
+Test counts are not recorded here; they change with every change. The guard tests (`test/unit/guard-*.test.ts`) enforce the shared-constant, layering and schema rules described in [Development](./development.md#rules-for-contributors).
+
 ## Lifecycle core sync
 
-- After editing `assets/aidlc/scripts/lib/store.mjs`, run `npm run sync-core` and commit it with `services/aidlc-coordination/src/lifecycle-core.mjs`.
-- `test/unit/lifecycle-core-conformance.test.ts` enforces byte identity and parity with `src/state.ts`.
+- The files the coordination service ships verbatim are listed in `CORE_COPIES` in `scripts/core-manifest.mjs` (`store.mjs`, `fs-safe.mjs`, `util.mjs`, `store-sqlite.mjs`, `mcp-client.mjs`, and the `constants/` and `core/` directories). After editing any of them, run `npm run sync-core` and commit the copies under `services/aidlc-coordination/src/` with the change.
+- `test/unit/constants.test.ts` asserts that every `CORE_COPIES` target is byte-identical to its source; `test/unit/lifecycle-core-conformance.test.ts` enforces byte identity of the core barrel and parity with `src/state.ts`.
 
 ## Focused tests
 
@@ -55,20 +67,20 @@ npm test
 
 | Variable | Enables |
 | --- | --- |
-| `AIDLC_TEST_DOCKER=1` | Adversarial lead-boundary container: isolated lead must not write source or see lifecycle state, Docker socket, host HOME, or reviewer credentials. |
+| `AIDLC_TEST_DOCKER=1` | Builds a scratch worker image from a minimal Dockerfile with `buildWorkerImage` and checks that `ensureWorkerImage` reuses it (`test/unit/loop-worker-image.test.ts`). |
 | `AIDLC_TEST_WORKER_IMAGE`, `AIDLC_TEST_DOCKER_IMAGE` | Isolated Docker worker via the local batch dispatcher and fleet Git handoff. |
 | `AIDLC_TEST_MULTITURN_IMAGE` | Multi-turn session HOME fixture against the turn limit. |
 | `AIDLC_WORKER_DOCKER_IMAGE` | Real fleet e2e on Linux (coordinator dispatch, isolated worker, Git integration, canonical completion, G2 publication). The CLI e2e test skips without it; the loop-daemon e2e test fails closed. |
 
 Fixture images hold only a fake provider CLI speaking the Codex JSONL protocol (no real credentials); it refuses to run if it can see `.git`, lifecycle state, or the Docker socket.
 
-PostgreSQL fleet coverage is outside `npm test` and skips without `TEST_POSTGRES_URL` (SQLite still runs). Run it whenever `services/aidlc-coordination/` changes:
+PostgreSQL coverage belongs to the service tests, not to root `npm test`, and skips without `TEST_POSTGRES_URL` (SQLite still runs). Run it whenever `services/aidlc-coordination/` changes:
 
 ```sh
 docker run -d --rm --name aidlc-pg-test -e POSTGRES_PASSWORD=test -p 127.0.0.1:5433:5432 postgres:16-alpine
 docker exec aidlc-pg-test pg_isready -U postgres # repeat until ready
 TEST_POSTGRES_URL=postgres://postgres:test@127.0.0.1:5433/postgres \
-  node --test services/aidlc-coordination/test/*.test.mjs
+  npm --prefix services/aidlc-coordination test
 docker stop aidlc-pg-test
 ```
 

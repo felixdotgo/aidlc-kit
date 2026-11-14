@@ -24,6 +24,7 @@ Contents:
 npx --package @felixdotgo/aidlc-kit@0.5.0 aidlc-kit init [path] [--agent <name[,name]> | --all] [--loop-mode off|local|fleet] [--loop-lead codex|claude|opencode] [--loop-workers <id=provider,...>] [--yes] [--dry-run] [--force] [--verbose]
 ```
 
+- The positional `path` may be any directory name, including one that equals a command name: `aidlc-kit init status` installs into `./status`.
 - Prints a preview and writes only after confirmation (or `--yes`); `--dry-run` prints the plan without writing.
 - The preview summarizes the plan by group with per-action counts (create/update/migrate/delete/preserve/skip/conflict); `--verbose` prints the full per-file detail instead.
 - Confirmation is an interactive Yes/No selection UI (arrow keys + Enter, no typing); the default option is preselected and labelled `(default)`. `init` defaults to **Yes**.
@@ -58,6 +59,7 @@ npx --package @felixdotgo/aidlc-kit@0.5.0 aidlc-kit profile validate [path]
 ```
 
 - Resolves the `.agents/config.json` profile chain and prints the effective order. Run it after changing `extends` or local profiles.
+- A local profile whose `id` differs from its file name is rejected (`Invalid profile id: <id>`); an unreadable or malformed profile reports `<label> is corrupted or unreadable: …`. The CLI and the installed `context.mjs` resolve profiles with the same module.
 
 ## `uninstall`
 
@@ -114,16 +116,16 @@ npx --package @felixdotgo/aidlc-kit@0.5.0 aidlc-kit loop leases [--task-id ID] [
 
 | Action | Behaviour |
 | --- | --- |
-| `up` | Local mode only. Checks `loop.mode` is `local` (otherwise prints the config to add) and `--port` is valid, runs the `env` report and stops on any error, starts the daemon detached (stderr → `.agents/data/loop/daemon.log`; reports `already running` rather than starting a second; warns when the env file changed after the daemon started), then serves the dashboard in the foreground like `ui`, recording `{ pid, url }` (never the token) in `.agents/data/loop/ui.json`. `Ctrl-C` closes only the dashboard. `--no-ui` starts only the daemon; a recorded dashboard still answering at its URL is reported, not restarted (a stale record is ignored). |
+| `up` | Local mode only. Checks `loop.mode` is `local` (otherwise prints the config to add) and the port is valid (`--port`, else `AIDLC_UI_PORT`, else `4173`; `--host`, else `AIDLC_UI_HOST`, else `127.0.0.1`), runs the `env` report and stops on any error, starts the daemon detached (stderr → `.agents/data/loop/daemon.log`; reports `already running` rather than starting a second; warns when the env file changed after the daemon started), then serves the dashboard in the foreground like `ui`, recording `{ pid, url }` (never the token) in `.agents/data/loop/ui.json`. `Ctrl-C` closes only the dashboard. `--no-ui` starts only the daemon; a recorded dashboard still answering at its URL is reported, not restarted (a stale record is ignored). |
 | `down` | Stops the dashboard recorded by `up` — only when its URL answers `GET /api/instance` with the random id in `ui.json`, so another project's dashboard or a reused pid is never signalled — then the daemon (as `stop`). |
 | `stop` | One `SIGTERM`: finish the current agent turn and exit, waiting up to 15 s; `--now` sends the second, cancelling the in-flight turn. The requested stage is recorded in `.agents/data/loop/daemon.stop` for that daemon run (pid and start time), so repeating `stop` or `stop --now` never sends the third signal that kills the daemon outright; a terminal `Ctrl-C` on a foreground `loop start` is not counted. An expired lease or a daemon held by another host is never signalled. On Windows the signal ends the process immediately. |
-| `env` | Prints what the daemon will see: providers from `loop.lead` / `loop.workers`, the env file, each variable with its source (`shell`, `file`, `derived:<path>`, `config`) and whether it is set, and one `model.lead` / `model.<workerId>` entry per agent showing the model it will use. Only `AIDLC_OPENCODE_MODEL`, `AIDLC_LOOP_EVENT_LOG`, `AIDLC_WORKER_DOCKER_IMAGE`, `AIDLC_LOCAL_WORKTREES_ROOT`, `AIDLC_ENV_FILE`, and the `model.*` entries show their value; others show `set` or `missing`; unreadable config files are reported without quoting content. Exits `1` when the daemon could not start (for example a missing OpenCode model). `--json` prints the same report. |
+| `env` | Prints what the daemon will see: providers from `loop.lead` / `loop.workers`, the env file, each variable with its source (`shell`, `file`, `derived:<path>`, `config`) and whether it is set, and one `model.lead` / `model.<workerId>` entry per agent showing the model it will use. Only `AIDLC_OPENCODE_MODEL`, `AIDLC_LOOP_EVENT_LOG`, `AIDLC_WORKER_DOCKER_IMAGE`, `AIDLC_LOCAL_WORKTREES_ROOT`, `AIDLC_ENV_FILE`, and the `model.*` entries show their value; others show `set` or `missing`; unreadable config files are reported without quoting content. For local mode it also shows one `image.<provider>` row per worker provider with the image that will be used and the source that won (`explicit`, `shell`, `file`, `config`, or `derived`). Exits `1` when the daemon could not start (for example a missing OpenCode model, local workers configured on a non-Linux host, or local workers configured without `docker` on `PATH`). `--json` prints the same report. |
 | `start` | Starts the singleton daemon in the foreground (`daemon` lease in `.agents/data/loop/daemon.lock`, renewed every 15 s; a second `start` fails with `Loop daemon already running (pid N): …` naming the holder). Reads **no** requirement. Fleet `start` preflights the coordination service (`fleet_get`) and the remote integration branch and fails closed instead of falling back to local. |
 | `intake` | Creates one loop-owned task without running it. The requirement comes from stdin (interactive prompt on a TTY), at most 8192 bytes; id and title derive from its first line unless `--task-id`/`--title` are given. Titles are normalized to one line of at most 100 characters (leading markdown markers and bold/code markers stripped, cut at a word boundary, never rejected); a generated id is a lowercase kebab-case slug of at most 48 characters (`loop-task` when nothing usable remains), while an explicit `--task-id` is never rewritten. `--derive-model` (loop-entry.mjs and the dashboard **New task** flow) asks the configured lead model once per new task for the title and id (`loop.lead.model`, else `AIDLC_OPENCODE_MODEL`, for an opencode lead) and falls back to the derived ones on any failure, timeout, or unavailable model. Local intake refuses while an interactive (non-loop) task is actionable; fleet intake creates the remote task under a short lead claim. Both write `.agents/data/tasks/<id>/runtime/intake.json` (`authority: "local"` or `"fleet"`) and `runtime/requirement.md`. |
 | `status` | With `--task-id`: the canonical task and its derived next action, plus the loop run record (local) or the durable gate checkpoint (fleet). Without it: daemon (pid, start time, unresolved errors), dashboard, and the `env` report (`--json` combines them). |
 | `leases` | Read-only diagnostic for every loop lease, lock, and claim (daemon lease, `.agents/data/loop/<task>.lease` with `activity`, assignment locks and claims with `effectiveState` from `.agents/data/tasks/<task>/runtime/assignments.*` — and from `.agents/data/loop/assignments/` until migrated — the state lock, leftovers from older versions): state (`live`, `stale`, `expired`, `corrupt`), holder (pid, host, command, activity), heartbeat, expiry, what it blocks, and the fix. With `loop.mode: fleet` and the lead credential (`AIDLC_FLEET_URL`, `AIDLC_FLEET_TOKEN`, `AIDLC_FLEET_WORKSPACE`) it also lists the `fleet_get` supervisor lease, lead lease (`run_claim`, lead epoch; supervisor epoch only when different), and job claims. `--task-id` filters; `--json` is stable (`schemaVersion: 1`); `--clear-stale` removes only stale or TTL-expired corrupt files, never a live holder, a claim, or the state lock. Works with any `loop.mode`; see [Troubleshooting](./troubleshooting.md#loop-leases-locks-and-claims). |
 | `migrate-data` | Moves per-task files written by versions before the `runtime/` layout (`.agents/data/loop/assignments/<task>.json`, `loop/events/<task>.jsonl` and `.1`, `loop/<task>.json` run record, `tasks/<task>/loop-intake.json` and `requirement.md`) to `.agents/data/tasks/<task>/runtime/` (`assignments.json`, `events.jsonl`, `run.json`, `intake.json`, `requirement.md`). Idempotent: a file moves only when its destination is absent, an existing destination is reported `skipped` and the source kept; nothing is deleted or overwritten; locks, leases, guards, `<task>.supervisor.json`, and `<task>.gate-receipt.json` stay in `.agents/data/loop/`. `--dry-run` lists without moving; `--json` is stable (`schemaVersion: 1`, `entries[{ taskId, name, from, to, action: moved \| skipped \| would-move, reason? }]`, `moved`, `skipped`). The local daemon runs the same migration once at start (one `diagnostic` event when it moved or skipped anything), and each writer moves its own file before its first write, so running it by hand is optional. Works with any `loop.mode`. |
-| `worker-image` | Builds the shipped worker image without loop configuration: `--provider` defaults to `opencode`, `--tag` to `aidlc-worker-<provider>:local`. Runs `docker build` on the packaged `assets/aidlc/docker/Dockerfile.<provider>` and records the tag in `config.loop.workerImage`. |
+| `worker-image` | Builds the shipped worker image without loop configuration: `--provider` defaults to `opencode`, `--tag` to the content-addressed default tag `aidlc-worker-<provider>:<12 hex>` (a digest of the Dockerfile and the build arguments). Runs `docker build` on the packaged `assets/aidlc/docker/Dockerfile.<provider>` (with `AIDLC_WORKER_NODE_IMAGE` and `AIDLC_WORKER_CLI_VERSION` as build arguments when set) and records the tag in `config.loop.workerImage`. |
 
 ### Daemon behaviour
 
@@ -131,6 +133,7 @@ npx --package @felixdotgo/aidlc-kit@0.5.0 aidlc-kit loop leases [--task-id ID] [
 - **Ownership.** Only **loop-owned** tasks run: locally, tasks with an intake record or a loop run record; in fleet mode, only tasks whose local intake record says `authority: "fleet"`. Tasks created by an interactive lead are never picked up.
 - **Scheduling.** Every `loop.pollMs` (default `5000` ms) the daemon lists actionable loop-owned tasks and runs one bounded supervised run per task in round-robin order (bounded by `loop.limits.maxTurns`).
 - **Retries.** A run that throws, or ends `blocked` or `reconcile`, is retried with exponential backoff (poll interval doubled per failure, capped at 10 minutes). A gate wait or completion does not stop the daemon; an unreachable authority is reported as `daemon_poll_error` and retried next poll.
+- **Cleanup (local mode).** After each worker batch, every job's git worktree, `aidlc/local/*` branch, and snapshot directory is removed, except for a job that was reported but not integrated, whose container cleanup is uncertain, or whose claim was not released; a `diagnostic` event names what was kept and why. At daemon start a sweep removes leftovers of dead runs: worktrees and `aidlc/local/*` branches of this repository that no live assignment needs, their snapshot directories, and stopped worker containers labelled `aidlc.project=<digest of the project root>`. Containers created before that label existed carry none and are not swept. Nothing outside the worktrees root or outside `aidlc/local/*` is deleted.
 - **Fleet gates.** A fleet run returns at a gate (`gate`/`waiting`) and releases the supervisor lease; after reviewer approval the next poll re-claims the task.
 - **Shutdown.** First `SIGINT`/`SIGTERM` stops after the current turn, second cancels the in-flight turn (and any build worker batch), third exits immediately. A terminal `Ctrl-C` also reaches the agent child, so the turn usually ends on the first press. Stopped runs are recorded `stopped` (not paused) and continue on the next `start`.
 - **Events.** Events go to stderr with their `taskId` and are appended to the JSONL file named by `AIDLC_LOOP_EVENT_LOG` when set. Daemon events: `daemon_start`, `daemon_poll`, `daemon_poll_error`, `daemon_turn`, `daemon_turn_error`, `build_deferred` (a ready build item waiting for a later batch), `gate`, `loop_stopped`.
@@ -157,12 +160,21 @@ npx --package @felixdotgo/aidlc-kit@0.5.0 aidlc-kit loop leases [--task-id ID] [
 - **Warnings:** a missing worker key, a missing `docker`, or an env file that `git check-ignore` would not ignore.
 - The option is `--loop-env`, not `--env-file` (Node.js reserves `--env-file`). Fleet mode does not read the env file.
 - Optional overrides: `AIDLC_WORKER_DOCKER_IMAGE` (single worker image instead of the per-provider default) and `AIDLC_LOCAL_WORKTREES_ROOT` (worker worktrees root; default a system temp directory; must be outside the integration checkout).
-- Local mode requires Docker plus provider credentials. The worker image is auto-built on first dispatch and its tag recorded; `AIDLC_WORKER_DOCKER_IMAGE` only overrides the default.
+- Local mode requires Linux, Docker, and provider credentials. The worker image is auto-built when missing, and `loop worker-image` records its tag.
+
+**Worker image.** The image of each provider is chosen in this order (the first that is set wins): an explicit argument, `AIDLC_WORKER_DOCKER_IMAGE` (the invoking shell, then the env file), `loop.workerImage.<provider>` in `.agents/config.json`, then the default tag `aidlc-worker-<provider>:<12 hex>`. The 12 hex characters are a digest of the provider's Dockerfile and the effective build arguments, so changing the Dockerfile or a pin below selects, and builds, a new image. Optional build pins, read from the environment:
+
+| Variable | Meaning |
+| --- | --- |
+| `AIDLC_WORKER_NODE_IMAGE` | Base image, passed as `--build-arg NODE_IMAGE`; the Dockerfiles default to `node:24-bookworm-slim`. Must be an image reference without spaces or shell characters. |
+| `AIDLC_WORKER_CLI_VERSION` | Version or dist-tag of the agent CLI of the provider being built (default `latest`). Letters, digits, `.`, `_`, `+`, `-` only. |
+
+An invalid pin fails before `docker build` runs.
 - Local approval: the trusted host terminal command `node .agents/aidlc/scripts/loop-gate.mjs <task-id>` (refuses piped input) or the dashboard.
 
 ### Launchers (loop.sh / loop.cmd)
 
-`init` and `upgrade` install `.agents/aidlc/scripts/loop.sh` (executable) and `loop.cmd` for every loop mode, plus `.agents/loop.env` (commented template) and `.agents/.gitignore` (`loop.env`) when missing; all are project-owned and never overwritten.
+Both launchers require Node.js 24 or newer. `init` and `upgrade` install `.agents/aidlc/scripts/loop.sh` (executable) and `loop.cmd` for every loop mode, plus `.agents/loop.env` (commented template) and `.agents/.gitignore` (`loop.env`) when missing; all are project-owned and never overwritten.
 
 | Launcher command | Runs |
 | --- | --- |
@@ -190,9 +202,11 @@ Each forwarded command runs with `--root` set to the project. CLI lookup order (
 | `AIDLC_FLEET_GIT_REMOTE` | Optional. |
 | `AIDLC_FLEET_PROJECT_ROOT`, `AIDLC_FLEET_WORKER_IDS`, `AIDLC_FLEET_WORKER_PROVIDERS`, lead agent | Derived by the facade from the root, `loop.lead`, and `loop.workers`; explicitly set values must match. |
 | `AIDLC_FLEET_MAX_TURNS`, `AIDLC_FLEET_TURN_TIMEOUT_MS`, `AIDLC_FLEET_MAX_STALL_TURNS`, `AIDLC_FLEET_POLL_MS` | Optional overrides. `loop.limits` (`maxTurns`, `turnTimeoutMs`, `maxStallTurns`) and `loop.pollMs` are the fleet defaults; an explicit value overrides them. |
+| `AIDLC_MCP_TIMEOUT_MS` | Optional, fleet loop daemon: timeout of one coordination HTTP call, integer 1000-600000, default `20000`. The standalone `remote-state.mjs` client keeps a fixed 20 s timeout. |
+| `AIDLC_FLEET_REVISION_RETRIES` | Optional, fleet loop daemon: retries of a mutation that hit a revision conflict, integer 0-10, default `2` (three attempts in total), with a backoff of 50 ms times the attempt number. |
 | `AIDLC_FLEET_REVIEWER_TOKEN` | Never given to lead and worker processes. |
 
-Fleet workers run through the fleet runner on each worker machine; a reviewer approves gates with the reviewer credential ([Coordination service](./coordination-service.md)).
+A lead lifecycle command run by the fleet daemon is killed after 50 s so its lease can be released in time. Fleet workers run through the fleet runner on each worker machine; a reviewer approves gates with the reviewer credential ([Coordination service](./coordination-service.md)).
 
 ### Loop entry script (`loop-entry.mjs`)
 
@@ -212,10 +226,13 @@ npx --package @felixdotgo/aidlc-kit@0.5.0 aidlc-kit ui [path] [--port 4173] [--h
 - Authority comes from `loop.mode` (header: `authority · local` or `authority · fleet`). Local dashboards read canonical state in-process; fleet dashboards read tasks, details, and gate snapshots through the `loop-entry.mjs` JSON actions.
 - Dashboard usage (board, side panel, live log, containers, changes, settings, feedback): [Local loop walkthrough](./loop-local-run.md#use-the-web-dashboard).
 - No session token: the dashboard is meant for a trusted local or LAN network and relies on request-shape guards ([Dashboard access](#dashboard-access)).
+- Environment (`ui` and `loop up`): `AIDLC_UI_PORT`, `AIDLC_UI_HOST`, and `AIDLC_UI_ALLOWED_ORIGINS` ([Dashboard access](#dashboard-access)); an invalid value is a start-up error.
+- The dashboard writes JSON lines to stderr (`time`, `level`, `event`, plus non-secret fields): `ui.response.5xx` for every 5xx response (method, path without query, status, error name and message), `ui.shutdown`, `ui.shutdown.forced`, `ui.daemon.*` and `ui.sse.read_failed` for errors it otherwise ignores (each of those at most once a minute). Normal traffic is not logged, and no header, body, or token reaches a log line.
+- On `SIGINT` or `SIGTERM` it closes the listener and every open stream and exits `0`; if connections are still open after 5 s it exits anyway.
 
 | Flag | Effect |
 | --- | --- |
-| `--port`, `--host` | Bind address; defaults to `127.0.0.1:4173`. Pass `--host 0.0.0.0` only as an explicit opt-in; a non-loopback bind prints `Warning: the dashboard has no authentication; expose it only on a trusted network.` |
+| `--port`, `--host` | Bind address. The flag wins; otherwise `AIDLC_UI_PORT` / `AIDLC_UI_HOST` (an empty value counts as unset); otherwise `127.0.0.1:4173`. The port is an integer from 1 to 65535. `aidlc-kit loop up` resolves them the same way. Pass `--host 0.0.0.0` only as an explicit opt-in; a non-loopback bind prints `Warning: the dashboard has no authentication; expose it only on a trusted network.` |
 | `--open` | Launches the system browser with the dashboard URL (best effort; the URL is printed anyway). |
 | `--reviewer-token-file PATH` | Fleet only: reads the reviewer credential from `PATH` (same file rules, never created). `AIDLC_FLEET_REVIEWER_TOKEN` in the `ui` environment works the same way. |
 
@@ -233,7 +250,7 @@ npx --package @felixdotgo/aidlc-kit@0.5.0 aidlc-kit ui [path] [--port 4173] [--h
   - Limits: 300 files and 1 MiB of patch per item (`truncated: true` beyond), 4 MiB of patch per whole-task view; further items list files only and load their diff on selection.
   - A recorded integration commit missing locally falls back to the worker commit; a commit missing entirely is a note, not an error.
 - `GET /api/tasks/:id/containers` — worker containers recorded for the task: `{ ok, docker: "ok" | "unavailable", host, containers: [{ name, assignmentId, itemId, workerId, agent, mode, host, turn, startedAt, endedAt?, exitCode?, log, running, local }] }`, read from `.agents/data/tasks/<id>/runtime/workers/index.json` (same file in local and fleet mode; empty for tasks the loop never built). `running` combines the index with `docker ps --filter label=aidlc.task=<id>` (no shell, 4 s timeout, result shared for 1.5 s); without Docker the state falls back to the index and `docker` is `unavailable`. `local` is false for entries another fleet worker host recorded.
-- `GET /api/tasks/:id/containers/:assignment/log[?tail=<bytes>]` — the raw container output of one assignment as `text/plain` (default tail 64 KiB, max 1 MiB, cut at a line boundary and prefixed with `… (earlier output truncated)`; headers `x-aidlc-log-size`, `x-aidlc-log-truncated`). Serves `<assignment>.log.1` when the current generation is missing. The file holds every turn's stdout and stderr unredacted between `--- turn N container <name> <time> ---` / `--- end turn … ---` lines; it never leaves the host.
+- `GET /api/tasks/:id/containers/:assignment/log[?tail=<bytes>]` — the raw container output of one assignment as `text/plain` (default tail 64 KiB, max 1 MiB, cut at a line boundary and prefixed with `… (earlier output truncated)`; headers `x-aidlc-log-size`, `x-aidlc-log-truncated`). Serves `<assignment>.log.1` when the current generation is missing. The file holds every turn's stdout and stderr between `--- turn N container <name> <time> ---` / `--- end turn … ---` lines, redacted of the worker's credential values and of secret-looking text; it is created with mode `0600` and never leaves the host.
 - `GET /api/live?known=<region>:<hash>,…[&task=<id>][&drawer=<id>][&notify=<n>]` — in-place updates. Regions: `notify` (header bell; `notify` items, default 5, max 100), `daemon` (header pill), `board`, `detail` (needs `task`), `drawer` (needs `drawer`).
   - Re-renders the listed regions from one state read and returns `{ regions: { <name>: { hash, html } }, reviews: { count, items } }` with only changed regions; unknown names are ignored.
   - Pages poll about every 1.5 s and morph the HTML in place. In fleet mode reads share a result up to 1 s old instead of spawning `loop-entry.mjs` per request.
@@ -246,14 +263,15 @@ npx --package @felixdotgo/aidlc-kit@0.5.0 aidlc-kit ui [path] [--port 4173] [--h
 - All `POST` routes spawn the installed scripts asynchronously as thin facades; a malformed or non-object JSON body is `400`.
 - `GET /api/events[?task-id=]` — SSE loop events: on connect the last 200 matching lines within the most recent 256 KB, then new complete lines; follows rotation/truncation and resumes from `Last-Event-ID`.
   - With `task-id` (must match the task-id pattern, else `400`) it reads `.agents/data/tasks/<task-id>/runtime/events.jsonl` (`.1` generation first; the pre-runtime `.agents/data/loop/events/<task-id>.jsonl` until migrated); ids are `t:<inode>:<offset>` and a full replay is preceded by `event: reset`.
-  - Without a history file it filters the global `ui-events.jsonl` by `taskId`. A symlinked per-task file or `events` directory is never followed (falls back to the global file).
+  - Without a history file it filters the global `ui-events.jsonl` by `taskId`. A symlinked per-task file, `events` directory, `.agents` directory, or `data` directory is never followed.
 
 ### Dashboard access
 
 The dashboard has no session token and no login: it is built for a trusted local machine or internal network. At start the CLI prints `Open: http://127.0.0.1:4173`. What still guards it:
 
 - A `Host` header that does not name the bound address is rejected `403` (any loopback name — `127.0.0.1`, `localhost`, `[::1]` — is accepted when bound to loopback). A wildcard bind (`0.0.0.0`, `::`) cannot pin the Host and relies on the request-shape checks below.
-- Every request other than `GET`/`HEAD`/`OPTIONS` must have the shape of a same-origin `fetch` from the dashboard page: an `Origin` header equal to the dashboard's own origin, `Sec-Fetch-Site` (when the browser sends it) of `same-origin` or `none`, and the custom header `x-aidlc-request`. Any missing or foreign value is `403`; the dashboard scripts send all three.
+- Every request other than `GET`/`HEAD`/`OPTIONS` must have the shape of a same-origin `fetch` from the dashboard page: an `Origin` header equal to the dashboard's own origin (`http://<Host>`) or to an entry of `AIDLC_UI_ALLOWED_ORIGINS`, `Sec-Fetch-Site` (when the browser sends it) of `same-origin` or `none`, and the custom header `x-aidlc-request`. Any missing or foreign value is `403`; the dashboard scripts send all three.
+- `AIDLC_UI_ALLOWED_ORIGINS` is a comma-separated list of exact origins (`http(s)://host[:port]`, no path, query, wildcard, or credentials; default empty) accepted in addition to `http://<Host>`, for example the `https` origin of a TLS proxy in front of the dashboard. An invalid entry stops the dashboard at start-up. The Host check still compares the `Host` header with the bound address, so the proxy must forward a matching `Host`; the other guards are unchanged.
 - In fleet mode `POST /api/gate/approve` returns `403` unless the UI holds a reviewer credential (`AIDLC_FLEET_REVIEWER_TOKEN` or `--reviewer-token-file`); without one the detail page shows the `remote-state.mjs gate inbox` / `gate approve` reviewer commands instead. The credential goes only to that one approve child process. `POST /api/gate/feedback` never needs it.
 - The daemon and every other child process the UI spawns never inherit the reviewer credential.
 
@@ -300,7 +318,7 @@ node .agents/aidlc/scripts/loop.mjs resume <task-id> [--max-turns N] [--turn-tim
 node .agents/aidlc/scripts/loop.mjs status <task-id> [--root PATH]
 ```
 
-- `--agent opencode` requires a model in `provider/model[#variant]` form (its `model` on `loop.lead` / `loop.workers.<id>` or `AIDLC_OPENCODE_MODEL`); the turn fails closed without it. OpenCode works for host-executed lead turns and Docker workers, never the container-isolated lead ([Provider credentials and OpenCode](./configuration.md#provider-credentials-and-opencode)). `--agent codex`/`--agent claude` accept an optional `model` on their entry too, passed to the CLI as `--model`.
+- `--agent opencode` requires a model in `provider/model[#variant]` form (its `model` on `loop.lead` / `loop.workers.<id>` or `AIDLC_OPENCODE_MODEL`); the turn fails closed without it. OpenCode works for host-executed lead turns and Docker workers ([Provider credentials and OpenCode](./configuration.md#provider-credentials-and-opencode)). `--agent codex`/`--agent claude` accept an optional `model` on their entry too, passed to the CLI as `--model`.
 - **Limits.** Defaults: 12 turns, 10 minutes per turn; two completed turns without observable progress stop the run.
 - **Provider.** Each run records its provider; `resume` rejects a different agent. The runner never grants human approval.
 - **Lease.** A run holds `.agents/data/loop/<task-id>.lease` with activity `turn`, so `state.mjs gate approve <task-id>` refuses until it stops at the gate. `status` prints `liveLease` (the holder while a turn runs, else `null`) and `lease` (state, holder, activity, expiry, fix).
@@ -347,7 +365,7 @@ node .agents/aidlc/scripts/remote-state.mjs run release <task-id> --epoch <epoch
 Every `state.mjs` and `task-next.mjs` command prints one JSON envelope: `{ok: true, result, nextAction?}`.
 
 - **`result`** carries the payload (a mutation nests it as `{task, ...extra}`; a read returns the read object).
-- **`nextAction`** is present for every task-scoped command. Task-less commands (`memory list|promote|retire`, `lesson rebuild|search`, `state migrate`, `task list|find`) return none.
+- **`nextAction`** is present for every task-scoped command. Each follow-up carries `command` (a ready-to-run string, formatted for the local or the fleet CLI) and, next to it, `action` (`{ op, taskId, args }`, the same follow-up as data); phase context packets omit `action`. Task-less commands (`memory list|promote|retire`, `lesson rebuild|search`, `state migrate`, `task list|find`) return none.
 - **`warnings`** `[{code, message, hint?}]` may accompany a success when the mutation persisted but a derived step failed: `LESSON_INDEX_STALE` (lesson-index rebuild) or `RENDER_FAILED` (workplan render). The exit code stays `0`; follow the hint, do not retry. The repair commands (`lesson rebuild`, `render.mjs`) and `state migrate` still fail loudly.
 - **Failures** print one line `{ok: false, error: {message, hint?}}` on stderr — never a stack trace.
 - **Exit codes:** `0` success, `1` expected validation or gate error, `2` continuation guard, `3` unexpected crash.
@@ -388,7 +406,7 @@ node .agents/aidlc/scripts/state.mjs task transition <task-id> --to <phase> --mo
 
 ### Task creation, features, and item scopes
 
-- **Creation.** `task create` rejects an id that collides case-insensitively with an existing task or archive record. Multiple actionable tasks may coexist; the optional `--switch-from <ids>` acknowledgement (names must be actionable) stamps a resume-marker diagnostic without mutating anything. `--feature <feature-id>` permits sibling tasks in an existing feature.
+- **Creation.** `task create` rejects an id that collides case-insensitively with an existing task or archive record. Multiple actionable tasks may coexist; the optional `--switch-from <ids>` acknowledgement (names must be actionable) stamps a resume-marker diagnostic without mutating anything. `--feature <feature-id>` permits sibling tasks in an existing feature. `remote-state.mjs` applies the same rules as `state.mjs`: `task create` normalizes the title and honours `--switch-from` (each acknowledgement is a separate apply, not atomic with the create), `task status` rejects `blocked_on_user` at the gateless wrap phase, and error texts are the same.
 - **Dependencies.** `feature link` checks membership and task dependencies; `task item ... --depends-on <item-id,...> --owns <path,...>` adds item edges and an optional Git path scope. Missing and cyclic dependencies fail; an item or feature task cannot finish before its prerequisites.
 - **Path scopes.** Loop dispatch (local and fleet) requires a nonempty path scope. With `loop.mode` `local` or `fleet`, the Approve plan check fails with `PARTITION_SCOPE` for an open item without `--owns` and `PARTITION_OVERLAP` when two items that can run concurrently (no direct or transitive `--depends-on`) own overlapping paths; with the loop off both are warnings.
 - **Overlap rules.** Per path segment: `src` overlaps `src/a.ts` but not `srcx`. Scopes are normalized (trailing slashes stripped), may name a file or a directory, and directory scopes cover every file beneath. The rendered workplan shows `owns: … · after: …` per item.
@@ -396,7 +414,13 @@ node .agents/aidlc/scripts/state.mjs task transition <task-id> --to <phase> --mo
 
 ### Atomic writes and archives
 
-- State writes and generated workplans use symlink-checked atomic replacement. State-lock release is owner-token checked and never removes a replacement owner's lock.
+- State writes and generated workplans use symlink-checked atomic replacement. Files regenerated from the state database (the JSON checkpoint, archive records, rendered workplans, the lesson index, the memory registry, feature manifests) are written atomically without fsync (`writeProjection` in `lib/fs-safe.mjs`); operational records (assignments, loop run records, gate receipts, lease and lock holders, the worker log index) are written with fsync (`writeAtomic`). State-lock release is owner-token checked and never removes a replacement owner's lock.
+
+### State database and checkpoint
+
+- Canonical state is the git-ignored SQLite database `.agents/data/state/aidlc.db`; `.agents/data/state/aidlc-state.json` is the committed checkpoint regenerated on every save. The database records the digest of the checkpoint it is in sync with.
+- When the committed checkpoint differs from that digest (for example after `git pull` or a branch switch), every lifecycle command stops with an error that names both recoveries: delete `.agents/data/state/aidlc.db`, `aidlc.db-wal`, and `aidlc.db-shm` to adopt the checkpoint (it is re-imported on the next command), or rerun with `AIDLC_STATE_CHECKPOINT=local` to keep the local state (the next save re-syncs the checkpoint). Any other value is ignored.
+- A database without a recorded digest is adopted without an error; protection starts after its first save. An absent or pristine empty checkpoint never raises.
 - A process that stops after writing a terminal archive record but before committing the catalog leaves an orphan; a retry replaces it only when the persisted catalog still holds the same active task identity and references no archive record. Malformed, referenced, or identity-conflicting records fail closed.
 
 ### Memory promotion

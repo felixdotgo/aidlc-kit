@@ -55,7 +55,7 @@ Setup: [Loop setup runbook](./docs/loop-runbook.md). Daily use: [Local loop walk
 
 ## Safety note
 
-Only a human may upgrade: `upgrade` rejects `--yes` and `--force`, needs an interactive terminal, and asks you to type the target version ([details](./docs/command-reference.md#upgrade)).
+Only a human may upgrade: `upgrade` rejects `--yes` and `--force`, needs an interactive terminal, and asks you to confirm the installed → target upgrade ([details](./docs/command-reference.md#upgrade)).
 
 ## License
 

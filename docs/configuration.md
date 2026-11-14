@@ -135,15 +135,14 @@ In `fleet` mode these become `AIDLC_FLEET_MAX_TURNS`, `AIDLC_FLEET_TURN_TIMEOUT_
 
 ### Worker image
 
-`loop.workerImage` maps a provider to a worker Docker image tag (for example `{ "opencode": "aidlc-worker-opencode:local" }`), recorded by `aidlc-kit loop worker-image`. Local dispatch and fleet workers fall back to `aidlc-worker-<provider>:local`, auto-built from the packaged Dockerfile when missing; `AIDLC_WORKER_DOCKER_IMAGE` overrides it.
+`loop.workerImage` maps a provider to a worker Docker image tag (for example `{ "opencode": "aidlc-worker-opencode:1a2b3c4d5e6f" }`), recorded by `aidlc-kit loop worker-image`. The image of a provider is chosen in this order: an explicit argument, `AIDLC_WORKER_DOCKER_IMAGE` (shell, then env file), `loop.workerImage.<provider>`, then the default tag `aidlc-worker-<provider>:<12 hex>`, a digest of the packaged Dockerfile and the build arguments that is auto-built when missing (a changed Dockerfile or build pin selects a new tag). `AIDLC_WORKER_NODE_IMAGE` and `AIDLC_WORKER_CLI_VERSION` pin the base image and the agent CLI version ([Command reference](./command-reference.md#loop-environment-local-mode)). `aidlc-kit loop env` shows which source won for each provider.
 
 ### Provider credentials and OpenCode
 
 Provider credentials go in the git-ignored `.agents/loop.env` (or the shell), never in this file; env-file and auto-detection rules are in [Command reference](./command-reference.md#loop).
 
 - Any `opencode` provider needs a model as `provider/model[#variant]` (for example `opencode-go/gpt-6-luna`): its `model` on `loop.lead` / `loop.workers.<id>` ([Models](#models)), else `AIDLC_OPENCODE_MODEL` in `.agents/loop.env` or the shell, else `"model"` in `opencode.json` (detected locally). Without a valid value the provider turn fails closed and `loop start`/`loop up` stop before the daemon starts.
-- **Isolated lead.** Rejects OpenCode with `OpenCode workers require file-based credentials and are not available in isolated containers yet`; no host fallback.
-- **Docker workers.** Local worker batches and fleet worker containers accept OpenCode, authenticating from the key matching the model prefix (`openai/` → `OPENAI_API_KEY`, `anthropic/` → `ANTHROPIC_API_KEY`, otherwise `OPENCODE_API_KEY`) and redirecting OpenCode's XDG data/config roots into the worker's ephemeral HOME.
+- **Lead and Docker workers.** The lead runs on the host. Local worker batches and fleet worker containers accept OpenCode, authenticating from the key matching the model prefix (`openai/` → `OPENAI_API_KEY`, `anthropic/` → `ANTHROPIC_API_KEY`, otherwise `OPENCODE_API_KEY`) and redirecting OpenCode's XDG data/config roots into the worker's ephemeral HOME.
 
 ### Parallel work partition
 

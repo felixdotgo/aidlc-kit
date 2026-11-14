@@ -72,7 +72,7 @@ Each task owns `.agents/data/tasks/<task-id>/`: review artifacts (`intent.md`, `
 
 - Multiple tasks may be actionable at once; each lead or conversation follows one task through `task next <task-id>`, and review gates are per-task. Tasks that touch overlapping project paths are coordinated by humans, exactly as in fleet mode.
 - `task create` accepts an optional `--switch-from <task-id,...>` acknowledgement that stamps a resume-marker diagnostic on each named task (which must be actionable) without mutating it; it is provenance, not a precondition.
-- The coordination service has never required this acknowledgement (remote `upsertTask`/`replaceState` can add tasks alongside actionable work).
+- The fleet CLI `remote-state.mjs` applies the same task rules as `state.mjs` (normalized title, `--switch-from`, no `blocked_on_user` at the gateless wrap phase, identical error texts). The coordination service itself does not require the acknowledgement: remote `upsertTask`/`replaceState` can add tasks alongside actionable work.
 
 ## Review steps and approvals
 
@@ -130,7 +130,7 @@ To continue in a fresh task, create it at Confirm requirements and link it as a 
 - Add tasks with `aidlc-kit loop intake` (requirement on stdin) or the dashboard **New task**; the same ID and requirement reuse the task. There is no `loop resume`: re-activate with the dashboard **resume** or `state.mjs task status <id> --status active`.
 - After a restart the daemon reconciles from canonical state; a consumed, stale, or mismatched checkpoint stops for manual reconciliation. A paused or handed-off task, outdated snapshot, or uncertain Git result is never auto-resumed.
 - The loop never approves a gate: local mode uses the trusted terminal `loop-gate.mjs` or the signed-in dashboard, fleet mode only the reviewer credential.
-- Leads and workers may be `codex`, `claude`, or `opencode`; only the container-isolated lead rejects OpenCode. Any `opencode` provider needs a model — its `model` on `loop.lead` / `loop.workers.<id>` or `AIDLC_OPENCODE_MODEL` ([Provider credentials and OpenCode](./configuration.md#provider-credentials-and-opencode)).
+- Leads and workers may be `codex`, `claude`, or `opencode`; the lead runs on the host and workers in Docker. Any `opencode` provider needs a model — its `model` on `loop.lead` / `loop.workers.<id>` or `AIDLC_OPENCODE_MODEL` ([Provider credentials and OpenCode](./configuration.md#provider-credentials-and-opencode)).
 
 ## Related
 

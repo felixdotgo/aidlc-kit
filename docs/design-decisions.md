@@ -5,14 +5,14 @@ Numbered decisions that constrain future changes across modules or releases (run
 ## D1. One lifecycle core with a typed facade and conformance
 
 - **Context:** Installed projects need dependency-free lifecycle scripts; the package CLI is TypeScript.
-- **Decision:** One canonical core: `assets/aidlc/scripts/lib/store.mjs` (dependency-free ESM). A byte-identical copy is synced into `services/aidlc-coordination/src/lifecycle-core.mjs`, and `src/state/shared.ts` is a thin typed facade that delegates every lifecycle function to it. Persistence primitives live in `assets/aidlc/scripts/lib/store-sqlite.mjs`.
-- **Consequences:** Parity is checked by `lifecycle-core-conformance` (byte identity + property/fuzz); a core change requires `npm run sync-core` and those tests.
+- **Decision:** One canonical core, dependency-free ESM: the modules under `assets/aidlc/scripts/lib/core/` behind the barrel `assets/aidlc/scripts/lib/store.mjs`, with shared constants in `lib/constants/`. Byte-identical copies listed in `scripts/core-manifest.mjs` are synced into `services/aidlc-coordination/src/` (`store.mjs` becomes `lifecycle-core.mjs`), and `src/state/shared.ts` and `src/context-runtime.ts` are thin typed facades that delegate every lifecycle and context function to it. Persistence primitives live in `assets/aidlc/scripts/lib/store-sqlite.mjs`.
+- **Consequences:** Parity is checked by `lifecycle-core-conformance` (byte identity of the core barrel, property/fuzz) and by `constants.test.ts` (every manifest copy is byte-identical to its source); a core change requires `npm run sync-core` and those tests.
 
 ## D2. Single SQLite state database with JSON checkpoint for git
 
 - **Context:** Local-first; no registry in consumer projects. Node.js ≥ 24 ships the built-in `node:sqlite` driver.
-- **Decision:** One SQLite database (`.agents/data/state/aidlc.db`, WAL + busy timeout) stores the canonical `WorkflowState` (JSON blob per workspace), archive records, and feature manifests, serialized by the file lock (`.aidlc-state.lock` + guard). On every save, `.agents/data/state/aidlc-state.json` and the archive records are regenerated as commit-friendly checkpoint projections for git recovery and diffs; the database is authoritative at runtime and git-ignored.
-- **Consequences:** One logic and one store shared by the interactive workflow, the local loop, and the coordination service; multiple task leads can progress concurrently (writers serialize briefly under the lock, readers proceed via WAL). Recovery stays simple: deleting the database re-imports from the checkpoint; digest verification still guards archive records.
+- **Decision:** One SQLite database (`.agents/data/state/aidlc.db`, WAL + busy timeout) stores the canonical `WorkflowState` (JSON blob per workspace), archive records, and feature manifests, serialized by the file lock (`.aidlc-state.lock` + guard). On every save, `.agents/data/state/aidlc-state.json` and the archive records are regenerated as commit-friendly checkpoint projections for git recovery and diffs; the database is authoritative at runtime and git-ignored. The database records the digest of the checkpoint it is in sync with (and a pending digest while a save is in flight); the checkpoint projections are written atomically without fsync because they are regenerated from the database on every save.
+- **Consequences:** One logic and one store shared by the interactive workflow, the local loop, and the coordination service; multiple task leads can progress concurrently (writers serialize briefly under the lock, readers proceed via WAL). A committed checkpoint that differs from the recorded digest (typically after `git pull` or a branch switch) stops every lifecycle command with an error that names both recoveries: delete `aidlc.db`, `aidlc.db-wal` and `aidlc.db-shm` under `.agents/data/state/` to adopt the checkpoint (it is re-imported on the next command), or rerun with `AIDLC_STATE_CHECKPOINT=local` to keep the local state (the next save overwrites the checkpoint). A database without a recorded digest is adopted without an error, so protection starts after its first save; an absent or pristine empty checkpoint never raises. Digest verification still guards archive records.
 
 ## D3. Append-only evidence with append-order boundaries
 
@@ -23,7 +23,7 @@ Numbered decisions that constrain future changes across modules or releases (run
 ## D4. Human-only upgrades
 
 - **Context:** Upgrades touch managed assets and state; automated upgrades risk data loss.
-- **Decision:** `upgrade` rejects `--yes`/`--force`, requires an interactive TTY, and asks the human to type the target version; no background checks or postinstall.
+- **Decision:** `upgrade` rejects `--yes`/`--force`, requires an interactive TTY, and asks the human for an explicit Yes/No confirmation (default No) that shows the installed and target versions; no background checks or postinstall.
 - **Consequences:** Upgrades are auditable and intentional; CI cannot auto-upgrade; rollback uses the upgrade journal.
 
 ## D5. Local-first / no-registry policy
