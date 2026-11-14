@@ -153,7 +153,14 @@ export function createLocalAuthority({ root, agent, workers = {}, workerImages =
 const FLEET_REQUIRED = [ENV.AIDLC_FLEET_URL, ENV.AIDLC_FLEET_WORKSPACE, ENV.AIDLC_FLEET_TOKEN, ENV.AIDLC_FLEET_INTEGRATION_BRANCH];
 /** Credentials that must never reach a lead or worker process. */
 const REVIEWER_SECRETS = [ENV.AIDLC_FLEET_REVIEWER_TOKEN, ENV.AIDLC_UI_REVIEWER_TOKEN_FILE];
-const LIMIT_ENV = { maxTurns: ENV.AIDLC_FLEET_MAX_TURNS, turnTimeoutMs: ENV.AIDLC_FLEET_TURN_TIMEOUT_MS, maxStallTurns: ENV.AIDLC_FLEET_MAX_STALL_TURNS };
+const LIMIT_ENV = {
+  maxTurns: ENV.AIDLC_FLEET_MAX_TURNS,
+  turnTimeoutMs: ENV.AIDLC_FLEET_TURN_TIMEOUT_MS,
+  maxStallTurns: ENV.AIDLC_FLEET_MAX_STALL_TURNS,
+  maxWorkers: ENV.AIDLC_FLEET_MAX_WORKERS,
+  leaseMs: ENV.AIDLC_FLEET_LEASE_MS,
+  heartbeatMs: ENV.AIDLC_FLEET_HEARTBEAT_MS
+};
 
 /** Build the lead environment for fleet runs: validated service settings, the
  * configured roster, `loop.limits`/`loop.pollMs` as defaults (explicit
@@ -176,7 +183,7 @@ export function fleetLeadEnv({ root, agent, workers, limits, pollMs, env = proce
   return lead;
 }
 
-export async function createFleetAuthority({ root, agent, workers = {}, limits, pollMs, env = process.env, callTool: callToolOverride, runCli } = {}) {
+export async function createFleetAuthority({ root, agent, workers = {}, limits, pollMs, models, env = process.env, callTool: callToolOverride, runCli } = {}) {
   if (!isLoopProvider(agent)) throw new Error("Loop requires a configured lead and worker providers");
   const leadEnv = fleetLeadEnv({ root, agent, workers, limits, pollMs, env });
   const url = leadEnv[ENV.AIDLC_FLEET_URL], token = leadEnv[ENV.AIDLC_FLEET_TOKEN], workspace = leadEnv[ENV.AIDLC_FLEET_WORKSPACE];
@@ -217,7 +224,7 @@ export async function createFleetAuthority({ root, agent, workers = {}, limits, 
     },
     async intake({ requirement, taskId: requested, title: requestedTitle, deriveModel = false }) {
       validRequirement(requirement);
-      const identity = await intakeIdentity(requirement, { agent, env, deriveModel });
+      const identity = await intakeIdentity(requirement, { agent, env, deriveModel, models });
       const taskId = requested || uniqueTaskId(root, identity.slug, (await repository.listTasks()).map((task) => task.id));
       if (!ID_PATTERN.test(taskId)) throw new Error("Valid task ID required");
       const title = typeof requestedTitle === "string" && requestedTitle.trim() ? normalizeTitle(requestedTitle) : identity.title;

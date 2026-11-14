@@ -13,7 +13,7 @@ import { ASSIGNMENT_STATE_LABELS, effectiveAssignmentState, reconcileLocalAssign
 import { ensureWorkerImage, defaultWorkerImageTag } from "./loop-worker-image.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
 import { agentModel } from "./loop-env.mjs";
-import { COMMAND_TIMEOUT_MS, COMPLETION_MARKER, CLAIM_STATUS, ENV, ID_PATTERN, ITEM_STATUS, LOOP_EVENT, LOOP_MODE, LOOP_ROLE, LOOP_RUN_MODE, LOOP_RUN_STATE, NEXT_ACTION, PHASE, PROVIDER, TASK_STATUS } from "./constants/index.mjs";
+import { COMMAND_TIMEOUT_MS, CLAIM_STATUS, ENV, ID_PATTERN, ITEM_STATUS, LOOP_EVENT, LOOP_MODE, LOOP_ROLE, LOOP_RUN_MODE, LOOP_RUN_STATE, NEXT_ACTION, PHASE, PROVIDER, TASK_STATUS } from "./constants/index.mjs";
 
 const COMMAND_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 
@@ -22,7 +22,7 @@ const digest = (value) => createHash("sha256").update(JSON.stringify(value)).dig
 const itemPrompt = (root, taskId, itemId) => {
   const packet = JSON.parse(execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/context.mjs"), taskId, "--phase", PHASE.BUILD, "--item", itemId, "--format", "json", "--root", root], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: COMMAND_MAX_BUFFER_BYTES }));
   if (typeof packet?.content !== "string" || !packet.content.trim()) throw new Error(`Context packet for ${itemId} was empty or invalid`);
-  return `${packet.content}\n\nOnly modify the assigned owned paths. Do not modify AI-DLC lifecycle state or approve gates. End with a Conventional Commits message on its own line as AI-DLC-COMMIT: type(scope): subject (for example AI-DLC-COMMIT: docs(ui): add web UI improvement proposal), followed by ${COMPLETION_MARKER} on its own line.`;
+  return packet.content;
 };
 
 const ACTIVE_ASSIGNMENT_STATES = new Set([CLAIM_STATUS.LEASED, CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN]);

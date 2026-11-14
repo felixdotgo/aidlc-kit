@@ -61,7 +61,7 @@ printf '%s\\n' "$*" >> '${log}'
 case "$1" in
   image) printf 'sha256:%064d\\n' 0; exit 0 ;;
   run)
-    cat >/dev/null
+    cat >> '${log}.stdin'
     for last; do :; done
     [ "$last" = "--version" ] && exit 0
     ws=""
@@ -83,7 +83,7 @@ esac
 exit 0
 `);
   chmodSync(join(bin, "docker"), 0o755);
-  return { bin, lines: () => readFileSync(log, "utf8").trim().split("\n") };
+  return { bin, lines: () => readFileSync(log, "utf8").trim().split("\n"), stdin: () => readFileSync(`${log}.stdin`, "utf8") };
 }
 
 test("local worker batch labels its container and records the container index and raw log", { skip: process.platform !== "linux" || !process.getuid?.() }, async (t) => {
@@ -116,6 +116,23 @@ test("local worker batch labels its container and records the container index an
   assert.ok(!events.some((event) => event.type === "diagnostic"), JSON.stringify(events.filter((event) => event.type === "diagnostic")));
   for (const event of events.filter((candidate) => candidate.type === "agent_text")) assert.ok(!/\n/.test(event.text) && !event.text.includes("AI-DLC-ITEM-COMPLETE"));
   assert.ok(events.some((event) => event.type === "job_integrated" && event.actor === "worker"));
+});
+
+test("local worker prompt carries the instruction footer exactly once and lists the owned paths", { skip: process.platform !== "linux" || !process.getuid?.() }, async (t) => {
+  const { root, worktreesRoot } = fixture(t), { runLocalWorkerBatch } = await load();
+  const docker = fakeDocker(join(root, "..", "fake"));
+  const prior = { PATH: process.env.PATH, OPENAI_API_KEY: process.env.OPENAI_API_KEY };
+  process.env.PATH = `${docker.bin}:${process.env.PATH ?? "/usr/bin:/bin"}`; process.env.OPENAI_API_KEY = "test-only";
+  t.after(() => { for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  const recordIntegration = async () => {};
+  await runLocalWorkerBatch({ root, worktreesRoot, taskId: "task", jobs, ...hooks, recordIntegration, docker: { image: "worker:test", credentials: { codex: ["OPENAI_API_KEY"] } } });
+  const prompt = docker.stdin();
+  const occurrences = (needle: string) => prompt.split(needle).length - 1;
+  assert.ok(prompt.startsWith("Implement A"), prompt);
+  assert.equal(occurrences("AI-DLC-ITEM-COMPLETE"), 1, prompt);
+  assert.equal(occurrences("Do not modify AI-DLC lifecycle state"), 1, prompt);
+  assert.equal(occurrences("Conventional Commits"), 1, prompt);
+  assert.ok(prompt.includes("Only modify assigned paths: a.txt."), prompt);
 });
 
 test("Docker worker isolates and integrates its scoped snapshot", { skip: !process.env.AIDLC_TEST_WORKER_IMAGE }, async (t) => {

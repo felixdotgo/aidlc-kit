@@ -127,6 +127,20 @@ test("local dispatch runs only the non-overlapping first item and emits build_de
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("local dispatch hands the worker batch the bare context packet without an instruction footer", async () => {
+  const { root, taskId, readTask } = await buildFixture([{ id: "a", ownedPaths: ["src"] }]);
+  try {
+    const { dispatchLocalBuild } = await load();
+    const batches: any[][] = [];
+    const { prompt: _injected, ...hooks } = dispatchHooks(batches);
+    await dispatchLocalBuild({ root, taskId, task: readTask(), workers: { w1: "codex" }, onEvent: () => {}, ...hooks });
+    const prompt = batches[0]![0]!.prompt;
+    assert.ok(typeof prompt === "string" && prompt.length > 0);
+    assert.ok(!prompt.includes("AI-DLC-ITEM-COMPLETE"), "the local worker batch appends the single instruction footer");
+    assert.ok(!prompt.includes("Do not modify AI-DLC lifecycle state"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("local dispatch forwards its live-log event sink to the worker batch", async () => {
   const { root, taskId, readTask } = await buildFixture([{ id: "a", ownedPaths: ["src"] }]);
   try {
