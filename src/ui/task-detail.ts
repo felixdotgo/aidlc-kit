@@ -2,11 +2,12 @@
  * Loads everything the task detail body shows (gate diagnostics, artifact contents, worker containers)
  * into one plain data object; no HTML is produced here (see ./views/task.ts and ./views/task-panels.ts).
  */
-import { ARTIFACTS, LOOP_MODE, type TaskState, type WorkflowState } from "../model.js";
+import { ARTIFACTS, type TaskState, type WorkflowState } from "../model.js";
 import { taskContainers, type ContainerEntry } from "./containers.js";
+import { authorityOf } from "./authority-factory.js";
 import { artifactPayload, pendingFeedback, readUiTask, taskGatePayload, type FleetGate } from "./data.js";
 import { HTTP_STATUS } from "./http.js";
-import { uiMode, type UiOptions } from "./options.js";
+import type { UiOptions } from "./options.js";
 import { isWaitingAtGate } from "./task-state.js";
 
 /** What the gate panel shows: the structured view, the fleet review snapshot, a notice, or the failing checks. */
@@ -99,12 +100,13 @@ export const loadTaskDetail = async (
   maxAgeMs = 0,
 ): Promise<TaskDetailModel | undefined> => {
   const task = readUiTask(options, id, state);
-  const fleet = uiMode(options) === LOOP_MODE.FLEET;
+  const authority = authorityOf(options);
+  const fleet = authority.remote;
   if (!task) return undefined;
   const waiting = isWaitingAtGate(task);
   const gate: GateDetail = waiting ? await loadGateDetail(options, state, task, fleet, maxAgeMs) : { kind: "none" };
   const pending = pendingFeedback(task);
   const artifacts = loadArtifacts(options, task);
   const containers = fragment ? undefined : await loadContainers(options, id);
-  return { task, fragment, fleet, approvalUnavailable: fleet && !options.reviewerToken, waiting, pending, gate, artifacts, containers };
+  return { task, fragment, fleet, approvalUnavailable: !authority.canApprove, waiting, pending, gate, artifacts, containers };
 };

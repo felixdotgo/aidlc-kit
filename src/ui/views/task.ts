@@ -2,10 +2,11 @@
  * Task detail views: composes the pure panels (./task-panels.ts) over a loaded model
  * (../task-detail.ts) into the page, the side-panel fragment and the live region.
  */
-import { LOOP_MODE, type WorkflowState } from "../../model.js";
+import type { WorkflowState } from "../../model.js";
 import { readUiState } from "../data.js";
 import { escapeHtml } from "../http.js";
-import { uiMode, type UiOptions } from "../options.js";
+import { authorityOf } from "../authority-factory.js";
+import type { UiOptions } from "../options.js";
 import { loadTaskDetail, type TaskDetailModel } from "../task-detail.js";
 import { CLIENT_SCRIPT, LIVE_REGION } from "../ui-constants.js";
 import { closedAtText, feedbackPill, gatePill, phaseStepper, riskPill, statusPill } from "./components.js";
@@ -75,7 +76,7 @@ export const renderTaskDetailBody = async (
 };
 
 export const taskNotFound = (options: UiOptions, id: string): string =>
-  `<div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>Task not found</h2><p><code>${escapeHtml(id)}</code> is not in the ${uiMode(options) === LOOP_MODE.FLEET ? "fleet" : "local"} canonical state.</p><a class="button" href="/">← Back to dashboard</a></div>`;
+  `<div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>Task not found</h2><p><code>${escapeHtml(id)}</code> is not in the ${authorityOf(options).mode} canonical state.</p><a class="button" href="/">← Back to dashboard</a></div>`;
 export const drawerNotFound = (id: string): string => `<p class="has-text-danger">Task not found: ${escapeHtml(id)}</p>`;
 
 export const renderTaskDetail = async (options: UiOptions, id: string, fragment = false): Promise<string> => {
@@ -83,9 +84,9 @@ export const renderTaskDetail = async (options: UiOptions, id: string, fragment 
   const rendered = await renderTaskDetailBody(options, state, id, fragment);
   if (fragment) return rendered ? rendered.html : drawerNotFound(id);
   const reviews = reviewQueue(state);
-  if (!rendered) return `${pageHead("Task not found · Loop")}${renderHeader(options.root, uiMode(options), reviews)}<main class="section ad-main"><div class="container is-fluid">${taskNotFound(options, id)}</div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
+  if (!rendered) return `${pageHead("Task not found · Loop")}${renderHeader(options.root, authorityOf(options).mode, reviews)}<main class="section ad-main"><div class="container is-fluid">${taskNotFound(options, id)}</div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
   return `${pageHead(`${rendered.task.title} · Loop`, rendered.task.id)}
-${renderHeader(options.root, uiMode(options), reviews, rendered.task.id)}
+${renderHeader(options.root, authorityOf(options).mode, reviews, rendered.task.id)}
 <main class="section ad-main">
   <div class="container is-fluid">
     <a class="ad-breadcrumb" href="/">← Dashboard</a>

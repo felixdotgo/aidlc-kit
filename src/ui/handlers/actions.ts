@@ -3,11 +3,12 @@
  * share one pipeline (`withTask`): parse fields, require a task id, look the task up, refuse a task in
  * the wrong state, run the step, and answer a failing step with 502. Each action holds only its own step.
  */
-import { COMMAND_TIMEOUT_MS, ENV, LOOP_MODE, TASK_STATUS, UI_BODY_LIMIT_BYTES, type TaskState } from "../../model.js";
-import { activateTask, approveGate, childError, daemonStatus, ensureDaemon, feedbackGate, intakeTask, runNode } from "../daemon.js";
+import { TASK_STATUS, UI_BODY_LIMIT_BYTES, type TaskState } from "../../model.js";
+import { authorityOf } from "../authority-factory.js";
+import { childError, daemonStatus, ensureDaemon, intakeTask } from "../daemon.js";
 import { readUiState, readUiTask } from "../data.js";
 import { HTTP_STATUS, sendJson } from "../http.js";
-import { loopArgs, uiMode, type UiOptions } from "../options.js";
+import type { UiOptions } from "../options.js";
 import { fieldsOf, TEXT_BODY_LIMIT } from "../request.js";
 import type { RouteContext } from "../routing.js";
 import { isWaitingAtGate } from "../task-state.js";
@@ -53,9 +54,7 @@ export const withTask = (action: TaskAction) => async ({ options, req, res }: Ro
   }
 };
 
-const isFleet = (options: UiOptions): boolean => uiMode(options) === LOOP_MODE.FLEET;
-
-/** Resumes a paused task (local: activate it; fleet: ask the loop entry). */
+/** Resumes a paused task through the dashboard's authority. */
 export const resumeAction: TaskAction = {
   refuse: (task) => {
     if (task.handoff) {
@@ -70,9 +69,7 @@ export const resumeAction: TaskAction = {
     return undefined;
   },
   run: async ({ options, taskId }) => {
-    const result = isFleet(options)
-      ? JSON.parse(await runNode(options.root, loopArgs(options.root, "resume-task", taskId), { timeout: COMMAND_TIMEOUT_MS })) as unknown
-      : await activateTask(options.root, taskId);
+    const result = await authorityOf(options).resume(taskId);
     return { ok: true, result, daemon: daemonStatus(options.root) };
   },
 };
@@ -87,12 +84,7 @@ export const feedbackAction: TaskAction = {
   run: async ({ options, taskId, fields }) => {
     const feedback = feedbackOf(fields);
     const source = (fields["source"] ?? "").trim() || DEFAULT_FEEDBACK_SOURCE;
-    const result = isFleet(options)
-      ? JSON.parse(await runNode(options.root, loopArgs(options.root, "feedback", taskId), {
-        input: JSON.stringify({ reason: feedback, source }),
-        timeout: COMMAND_TIMEOUT_MS,
-      })) as unknown
-      : await feedbackGate(options.root, taskId, feedback, source);
+    const result = await authorityOf(options).feedback(taskId, feedback, source);
     return { ok: true, result };
   },
 };
@@ -110,19 +102,13 @@ export const approveAction: TaskAction = {
       const moved = `The task moved on: it now waits at ${gateLabel(task.gate)} (${task.gate}), not ${shownGate}. Review it again before approving.`;
       return { status: HTTP_STATUS.CONFLICT, error: moved };
     }
-    if (isFleet(options) && !options.reviewerToken) return { status: HTTP_STATUS.FORBIDDEN, error: FLEET_APPROVAL_NEEDS_CREDENTIAL };
+    if (!authorityOf(options).canApprove) return { status: HTTP_STATUS.FORBIDDEN, error: FLEET_APPROVAL_NEEDS_CREDENTIAL };
     return undefined;
   },
   run: async ({ options, task, taskId, fields }) => {
     const source = fields["source"] ?? "";
-    // Fleet: the reviewer credential reaches only this single approve child process.
-    const result = isFleet(options)
-      ? JSON.parse(await runNode(options.root, loopArgs(options.root, "approve", taskId), {
-        input: source,
-        timeout: COMMAND_TIMEOUT_MS,
-        env: { [ENV.AIDLC_FLEET_REVIEWER_TOKEN]: options.reviewerToken ?? "" },
-      })) as unknown
-      : await approveGate(options.root, taskId, task.gate, source);
+    // Fleet: the reviewer credential reaches only the single approve child process (see ../authority-fleet.ts).
+    const result = await authorityOf(options).approve(taskId, task.gate, source);
     return { ok: true, result };
   },
 };

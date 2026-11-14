@@ -1,6 +1,6 @@
-import { LOOP_MODE } from "../model.js";
-import { LIVE_FLEET_MAX_AGE_MS, readUiState } from "./data.js";
-import { uiMode, type UiOptions } from "./options.js";
+import { authorityOf } from "./authority-factory.js";
+import { readUiState } from "./data.js";
+import type { UiOptions } from "./options.js";
 import { LIVE_REGION } from "./ui-constants.js";
 import { renderBoard } from "./views/board.js";
 import { gateLabel } from "./views/components.js";
@@ -18,7 +18,7 @@ export const livePayload = async (options: UiOptions, url: URL): Promise<unknown
     const name = at < 0 ? entry : entry.slice(0, at);
     if ((LIVE_REGIONS as readonly string[]).includes(name)) known.set(name, at < 0 ? "" : entry.slice(at + 1));
   }
-  const maxAgeMs = uiMode(options) === LOOP_MODE.FLEET ? LIVE_FLEET_MAX_AGE_MS : 0;
+  const maxAgeMs = authorityOf(options).liveMaxAgeMs;
   const state = await readUiState(options, maxAgeMs);
   const task = url.searchParams.get("task") ?? "";
   const drawer = url.searchParams.get("drawer") ?? "";

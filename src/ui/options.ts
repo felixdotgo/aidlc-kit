@@ -4,8 +4,9 @@ import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { ENV, ID_PATTERN, LOOP_MODE, UI_CREDENTIAL_LENGTH } from "../model.js";
+import type { UiAuthority, UiAuthorityMode } from "./authority.js";
 
-export type UiAuthorityMode = typeof LOOP_MODE.LOCAL | typeof LOOP_MODE.FLEET;
+export type { UiAuthorityMode } from "./authority.js";
 
 export interface UiOptions {
   root: string;
@@ -18,6 +19,8 @@ export interface UiOptions {
   /** Random id of this dashboard process, served at `/api/instance` so `loop down` signals
    * only the dashboard it recorded (not whatever now answers on the same port). */
   instance?: string;
+  /** The chosen authority implementation (set once by `startUiServer`; direct callers get one chosen on first use). */
+  authority?: UiAuthority;
 }
 
 /** Credentials that never reach the daemon or read-only child processes. */
@@ -64,7 +67,6 @@ export const resolveUiMode = (root: string): UiAuthorityMode => {
   try { return (JSON.parse(readFileSync(join(root, ".agents", "config.json"), "utf8")) as { loop?: { mode?: unknown } })?.loop?.mode === LOOP_MODE.FLEET ? LOOP_MODE.FLEET : LOOP_MODE.LOCAL; }
   catch { return LOOP_MODE.LOCAL; }
 };
-export const uiMode = (options: UiOptions): UiAuthorityMode => options.mode ?? LOOP_MODE.LOCAL;
 
 export const loopEntryPath = (root: string): string => join(root, ".agents", "aidlc", "scripts", "loop-entry.mjs");
 export const stateScriptPath = (root: string): string => join(root, ".agents", "aidlc", "scripts", "state.mjs");

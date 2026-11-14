@@ -6,7 +6,8 @@ import { DOC_PAGES, readDoc } from "../docs.js";
 import { readUiState } from "../data.js";
 import { escapeHtml } from "../http.js";
 import { markdownToHtml } from "../markdown.js";
-import { uiMode, type UiOptions } from "../options.js";
+import { authorityOf } from "../authority-factory.js";
+import type { UiOptions } from "../options.js";
 import { CLIENT_SCRIPT } from "../ui-constants.js";
 import { pageHead, pageScripts, renderHeader, renderModals, reviewQueue } from "./layout.js";
 
@@ -52,7 +53,7 @@ export const renderDocsPage = async (options: UiOptions, slug: string): Promise<
     ? `<p class="ad-docs-nav-title">On this page</p><ul class="ad-docs-toc">${toc.map((entry) => `<li class="is-level-${entry.level}"><a href="#${entry.id}">${entry.text}</a></li>`).join("")}</ul>`
     : "";
   return `${pageHead(`${doc.page.label} · Docs · Loop`)}
-${renderHeader(options.root, uiMode(options), reviewQueue(state))}
+${renderHeader(options.root, authorityOf(options).mode, reviewQueue(state))}
 <main class="section ad-main">
   <div class="container is-fluid">
     <nav class="breadcrumb is-small mb-3" aria-label="breadcrumbs"><ul><li><a href="/">Loop</a></li><li><a href="/docs">Docs</a></li><li class="is-active"><a href="/docs/${doc.page.slug}" aria-current="page">${escapeHtml(doc.page.label)}</a></li></ul></nav>

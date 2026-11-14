@@ -25,12 +25,13 @@
  */
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { CLAIM_STATUS, ID_PATTERN, LOOP_MODE } from "../model.js";
+import { CLAIM_STATUS, ID_PATTERN } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
-import { fleetGate, readUiState, readUiTask } from "./data.js";
+import { authorityOf } from "./authority-factory.js";
+import { readUiState, readUiTask } from "./data.js";
 import { SAFE_PATH_STATUS, safeTaskPath, walkNoSymlinks, type SafePathResult } from "./files.js";
 import { HTTP_STATUS } from "./http.js";
-import { scrubbedEnv, uiMode, type UiOptions } from "./options.js";
+import { scrubbedEnv, type UiOptions } from "./options.js";
 import { CHANGE_FILE_STATUS, CHANGE_SOURCE, DIFF_WHITESPACE } from "./ui-constants.js";
 
 export { ID_PATTERN };
@@ -454,10 +455,11 @@ export const taskChanges = async (options: UiOptions, taskId: string, itemId: st
     return done({ source: CHANGE_SOURCE.WORKING_TREE, items: [await workingTreeItem(root, flags)], ...(note ? { note } : {}) });
   };
 
-  if (uiMode(options) === LOOP_MODE.FLEET) {
+  const reviewSnapshotCommit = authorityOf(options).integrationCommit;
+  if (reviewSnapshotCommit) {
     let recorded: unknown;
     let note = "No integration commit in the current review snapshot yet (it is recorded at the code review gate)";
-    try { recorded = (await fleetGate(options, taskId)).snapshot?.integrationCommit; }
+    try { recorded = await reviewSnapshotCommit(taskId); }
     catch { note = "The fleet review snapshot is unavailable"; }
     const sha = recordedSha(recorded);
     if (sha.invalid) return done({ source: CHANGE_SOURCE.FLEET, items: [], note: "The snapshot's integration commit is not a valid SHA; ignored" });

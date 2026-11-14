@@ -9,7 +9,8 @@ import { ID_PATTERN, INTEGRATION_ITEM, MAX_FILES, MAX_PATCH_BYTES, MAX_TASK_PATC
 import { CHANGE_FILE_STATUS, CHANGE_SOURCE, DIFF_WHITESPACE, CLIENT_SCRIPT } from "../ui-constants.js";
 import { readUiState } from "../data.js";
 import { escapeHtml, HTTP_STATUS } from "../http.js";
-import { uiMode, type UiOptions } from "../options.js";
+import { authorityOf } from "../authority-factory.js";
+import type { UiOptions } from "../options.js";
 import { gatePill, statusPill } from "./components.js";
 import { pageHead, pageScripts, renderHeader, renderModals, reviewQueue } from "./layout.js";
 
@@ -114,7 +115,7 @@ const renderItem = (item: ChangeItem, index: number, hidden: boolean): string =>
 };
 
 const errorPage = (options: UiOptions, title: string, message: string, reviews: ReturnType<typeof reviewQueue>): string =>
-  `${pageHead(`${title} · Loop`)}${renderHeader(options.root, uiMode(options), reviews)}<main class="section ad-main"><div class="container is-fluid"><div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><a class="button" href="/">← Back to dashboard</a></div></div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
+  `${pageHead(`${title} · Loop`)}${renderHeader(options.root, authorityOf(options).mode, reviews)}<main class="section ad-main"><div class="container is-fluid"><div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><a class="button" href="/">← Back to dashboard</a></div></div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
 
 /** Diff display styles the page needs beyond dashboard.css: `is-wrapped` is toggled by changes.js from the `diffWrap` setting. */
 /** The full changes page and its HTTP status (400 malformed id or `ws` value, 404 unknown task/item). */
@@ -150,7 +151,7 @@ export const renderChangesPage = async (options: UiOptions, taskId: string, item
     ? payload.items.map((item, index) => renderItem(item, index, itemId !== null && item.itemId !== itemId)).join("\n")
     : '<div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">∅</div><h2>No changes to show</h2><p>No commits are recorded for this task yet.</p></div>';
   const html = `${pageHead(`Changes · ${task.title} · Loop`, task.id)}
-${renderHeader(options.root, uiMode(options), reviews, task.id)}
+${renderHeader(options.root, authorityOf(options).mode, reviews, task.id)}
 <main class="section ad-main">
   <div class="container is-fluid">
     <a class="ad-breadcrumb" href="${taskHref}">← Task</a>

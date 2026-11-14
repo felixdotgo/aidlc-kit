@@ -11,6 +11,7 @@ import {
   artifactJson, changesJson, containerLogTail, containersJson, gateJson, instanceInfo, liveUpdate, loopStatus, markdownPreview, taskJson, taskList,
 } from "./handlers/api.js";
 import { assetPage, changesPage, dashboardPage, docsPage, matchAsset, matchDocs, taskFragment, taskPage } from "./handlers/pages.js";
+import { createUiAuthority } from "./authority-factory.js";
 import { BadRequest, HTTP_STATUS, sendJson } from "./http.js";
 import { resolveUiMode, type UiOptions } from "./options.js";
 import { artifactSubpath, containerLogSubpath, exact, gateSubpath, prefixed, taskSubpath, type Route } from "./routing.js";
@@ -82,7 +83,8 @@ export const startUiServer = (options: UiOptions): Promise<{ server: Server; por
   new Promise((resolveServer, reject) => {
     const mode = options.mode ?? resolveUiMode(options.root);
     const reviewerToken = options.reviewerToken ?? (mode === LOOP_MODE.FLEET ? process.env[ENV.AIDLC_FLEET_REVIEWER_TOKEN] || undefined : undefined);
-    const server = createServer(createUiHandler({ ...options, mode, ...(reviewerToken ? { reviewerToken } : {}) }));
+    const resolved: UiOptions = { ...options, mode, ...(reviewerToken ? { reviewerToken } : {}) };
+    const server = createServer(createUiHandler({ ...resolved, authority: createUiAuthority(resolved) }));
     server.once("error", reject);
     server.listen(options.port, options.host, () => {
       const address = server.address();
