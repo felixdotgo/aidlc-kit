@@ -37,7 +37,6 @@ import { isLoopProvider } from "./lib/loop-drivers.mjs";
 import { createLoopAuthority } from "./lib/loop-authority.mjs";
 import { runLoopDaemon } from "./lib/loop-daemon.mjs";
 import { streamLog } from "./lib/loop-stream.mjs";
-import * as localSupervisor from "./lib/loop-supervisor-run-local.mjs";
 import { buildWorkerImage, defaultWorkerImageTag, recordWorkerImage } from "./lib/loop-worker-image.mjs";
 import { formatLeases, runLeases } from "./lib/loop-leases.mjs";
 import { migrateAllTaskRuntime } from "./lib/task-runtime-migrate.mjs";
@@ -51,7 +50,6 @@ import {
   LOOP_MODE,
   LOOP_RESUME_REMOVED_MESSAGE,
   MCP_TOOL,
-  PROBLEM_LEVEL,
   PROVIDER,
   REQUIREMENT_MAX_BYTES,
   RUNTIME_MIGRATION_ACTION,
@@ -229,17 +227,7 @@ const STANDALONE_ACTIONS = Object.freeze({
   [LOOP_ACTION.WORKER_IMAGE]: () => runWorkerImageAction(),
 });
 
-// --- Configured actions: each receives `ctx = { config, mode, agent, workers, authority() }` ------------------------
-
-/** Zero-config start: shell > AIDLC env file > values derived from the providers' own config. */
-function applyStartEnv(ctx) {
-  const loaded = loadLoopEnv({ root, config: ctx.config });
-  for (const problem of loaded.problems) {
-    process.stderr.write(`loop: ${problem.level === PROBLEM_LEVEL.ERROR ? PROBLEM_LEVEL.ERROR : PROBLEM_LEVEL.WARNING}: ${problem.message}\n`);
-  }
-  if (!loaded.ok) throw new Error("environment is incomplete; fix the errors above (check with: aidlc-kit loop env)");
-  Object.assign(process.env, loaded.applied);
-}
+// --- Configured actions: each receives `ctx = { config, authority() }` --------------------------------------------
 
 /**
  * Two-stage shutdown: 1st signal stops after the current turn, 2nd cancels the in-flight agent turn,
@@ -264,17 +252,13 @@ function installShutdownHandlers() {
 }
 
 async function startAction(ctx) {
-  if (ctx.mode === LOOP_MODE.LOCAL) applyStartEnv(ctx);
   const authority = await ctx.authority();
+  await authority.prepare();
   const signals = installShutdownHandlers();
-  if (typeof authority.preflight === "function") await authority.preflight();
   print(await runLoopDaemon({ root, authority, pollMs: ctx.config.loop?.pollMs, signal: signals.stop, cancelSignal: signals.cancel, onEvent: streamLog }));
 }
 
 async function intakeAction(ctx) {
-  // The optional model-derived title needs the configured lead model; load the env file like `start` does.
-  // Problems never block intake — the slugify fallback applies.
-  if (ctx.mode === LOOP_MODE.LOCAL && intakeOptions?.deriveModel) Object.assign(process.env, loadLoopEnv({ root, config: ctx.config }).applied);
   const authority = await ctx.authority();
   const requirement = await readStdin("Requirement: ");
   const title = intakeOptions.title || titleArg || undefined;
@@ -286,29 +270,20 @@ async function resumeTaskAction(ctx) {
   print(await authority.resumeTask(requireTaskId()));
 }
 
-/** Wrap a fleet dashboard action: the authority is created first, then local dashboards are refused. */
-const fleetAction = (action, handler) => async (ctx) => {
+/** Wrap a dashboard action: the authority is created first, then authorities without a ReviewPort are refused. */
+const reviewAction = (action, handler) => async (ctx) => {
   const authority = await ctx.authority();
-  if (ctx.mode !== LOOP_MODE.FLEET) throw new Error(`loop ${action} is a fleet dashboard action; local dashboards read canonical local state directly`);
-  await handler(authority, ctx);
+  if (!authority.review) throw new Error(`loop ${action} is a fleet dashboard action; local dashboards read canonical local state directly`);
+  await handler(authority.review, authority);
 };
 
-async function localStatusAction(ctx) {
-  const supervisor = await localSupervisor.createIsolatedLocalSupervisor({
-    root, taskId: requireTaskId(), agent: ctx.agent, workers: ctx.workers, workerImages: ctx.config.loop?.workerImage, onEvent: streamLog,
-  });
-  print(await supervisor.status());
-}
-
-async function fleetStatus(authority) {
-  const taskId = requireTaskId();
-  const snapshot = await authority.getTask(taskId);
-  const checkpoint = await authority.repository.readGateCheckpoint({ taskId });
-  print({ taskId, authority: LOOP_MODE.FLEET, task: snapshot.task, nextAction: snapshot.nextAction, checkpoint });
+async function statusAction(ctx) {
+  const authority = await ctx.authority({ deferValidation: true });
+  print(await authority.status(requireTaskId(), { onEvent: streamLog }));
 }
 
 /** Human guidance that keeps the task at its current gate; no reviewer credential is involved. */
-async function fleetFeedback(authority) {
+async function reviewFeedback(review) {
   const taskId = requireTaskId();
   let input;
   try {
@@ -319,13 +294,13 @@ async function fleetFeedback(authority) {
   const reason = typeof input?.reason === "string" ? input.reason.trim() : "";
   const source = typeof input?.source === "string" ? input.source.trim() : "";
   if (!input || typeof input !== "object" || Array.isArray(input) || !reason || !source) throw new Error(`${FEEDBACK_SHAPE_MESSAGE} with non-empty strings`);
-  print(await authority.feedback({ taskId, reason, source }));
+  print(await review.feedback({ taskId, reason, source }));
 }
 
-async function fleetApprove(authority) {
+async function reviewApprove(review) {
   const taskId = requireTaskId();
   const source = (await readStdin("Approval source: ")).trim();
-  print(await authority.approve({ taskId, source, reviewerToken: process.env[ENV.AIDLC_FLEET_REVIEWER_TOKEN] }));
+  print(await review.approve({ taskId, source, reviewerToken: process.env[ENV.AIDLC_FLEET_REVIEWER_TOKEN] }));
 }
 
 const rejectResume = () => {
@@ -336,20 +311,20 @@ const rejectResume = () => {
 const CONFIGURED_ACTIONS = Object.freeze({
   [LOOP_ACTION.START]: startAction,
   [LOOP_ACTION.RESUME]: rejectResume,
-  [LOOP_ACTION.STATUS]: (ctx) => (ctx.mode === LOOP_MODE.LOCAL ? localStatusAction(ctx) : fleetAction(LOOP_ACTION.STATUS, fleetStatus)(ctx)),
+  [LOOP_ACTION.STATUS]: statusAction,
   [LOOP_ACTION.INTAKE]: intakeAction,
   [LOOP_ACTION.RESUME_TASK]: resumeTaskAction,
-  [LOOP_ACTION.TASKS]: fleetAction(LOOP_ACTION.TASKS, async (authority) => {
-    print({ ok: true, authority: LOOP_MODE.FLEET, tasks: await authority.listTasks() });
+  [LOOP_ACTION.TASKS]: reviewAction(LOOP_ACTION.TASKS, async (review, authority) => {
+    print({ ok: true, authority: authority.mode, tasks: await review.listTasks() });
   }),
-  [LOOP_ACTION.TASK]: fleetAction(LOOP_ACTION.TASK, async (authority) => {
-    print({ ok: true, authority: LOOP_MODE.FLEET, ...(await authority.getTask(requireTaskId())) });
+  [LOOP_ACTION.TASK]: reviewAction(LOOP_ACTION.TASK, async (review, authority) => {
+    print({ ok: true, authority: authority.mode, ...(await review.getTask(requireTaskId())) });
   }),
-  [LOOP_ACTION.GATE]: fleetAction(LOOP_ACTION.GATE, async (authority) => {
-    print({ ok: true, authority: LOOP_MODE.FLEET, ...(await authority.gate(requireTaskId())) });
+  [LOOP_ACTION.GATE]: reviewAction(LOOP_ACTION.GATE, async (review, authority) => {
+    print({ ok: true, authority: authority.mode, ...(await review.gate(requireTaskId())) });
   }),
-  [LOOP_ACTION.APPROVE]: fleetAction(LOOP_ACTION.APPROVE, fleetApprove),
-  [LOOP_ACTION.FEEDBACK]: fleetAction(LOOP_ACTION.FEEDBACK, fleetFeedback),
+  [LOOP_ACTION.APPROVE]: reviewAction(LOOP_ACTION.APPROVE, reviewApprove),
+  [LOOP_ACTION.FEEDBACK]: reviewAction(LOOP_ACTION.FEEDBACK, reviewFeedback),
 });
 
 /** Read the configuration and require an enabled, matching mode and a configured roster; returns the action context. */
@@ -364,7 +339,7 @@ function prepareConfigured() {
   if (action === LOOP_ACTION.RESUME) rejectResume();
   if (mode === LOOP_MODE.LOCAL) requireLocalAuthority();
   let authority;
-  return { config, mode, agent, workers, authority: async () => (authority ??= await createLoopAuthority({ root, config })) };
+  return { config, authority: async (options) => (authority ??= await createLoopAuthority({ root, config, ...options })) };
 }
 
 try {

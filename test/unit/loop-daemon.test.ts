@@ -312,7 +312,7 @@ test("fleet authority lists only actionable fleet-owned tasks and runs bounded s
     assert.equal(cli[0].options.signal, stop.signal);
     assert.equal(cli[0].options.cancelSignal, cancel.signal);
     assert.equal(cli[0].options.env.AIDLC_FLEET_REVIEWER_TOKEN, undefined, "the lead never receives the reviewer credential");
-    await assert.rejects(() => authority.approve({ taskId: "fleet-a", source: "ok", reviewerToken: undefined }), /reviewer credential/);
+    await assert.rejects(() => authority.review.approve({ taskId: "fleet-a", source: "ok", reviewerToken: undefined }), /reviewer credential/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -341,7 +341,7 @@ test("fleet authority feedback re-activates a gated task under a lead claim with
     };
     const env = { AIDLC_FLEET_URL: "https://fleet.example/mcp", AIDLC_FLEET_WORKSPACE: "ws", AIDLC_FLEET_TOKEN: "lead", AIDLC_FLEET_INTEGRATION_BRANCH: "main", AIDLC_FLEET_REVIEWER_TOKEN: "r".repeat(32) };
     const authority = await createFleetAuthority({ root, agent: "codex", workers: { w1: "codex" }, env, callTool, runCli: async () => ({}) });
-    const result = await authority.feedback({ taskId: "fleet-a", reason: "Tighten the scope to the API only", source: "dashboard: felix" });
+    const result = await authority.review.feedback({ taskId: "fleet-a", reason: "Tighten the scope to the API only", source: "dashboard: felix" });
     assert.deepEqual(result, { ok: true, result: { id: "fleet-a", status: "active" } });
     const recorded = JSON.parse(readFileSync(record, "utf8"));
     assert.deepEqual(recorded.argv, ["task", "status", "fleet-a", "--status", "active", "--mode", "audited", "--reason", "Tighten the scope to the API only", "--source", "dashboard: felix"]);
@@ -350,11 +350,11 @@ test("fleet authority feedback re-activates a gated task under a lead claim with
     assert.equal(recorded.env.AIDLC_FLEET_REVIEWER_TOKEN, undefined, "feedback never receives the reviewer credential");
     assert.deepEqual(calls.filter((call) => ["run_claim", "run_release"].includes(call.name)).map((call) => call.name), ["run_claim", "run_release"], "claims and releases the lead around the command");
     assert.equal(calls.find((call) => call.name === "run_release")?.args.epoch, 3);
-    await assert.rejects(() => authority.feedback({ taskId: "fleet-active", reason: "why", source: "who" }), /not waiting at a human gate/);
-    await assert.rejects(() => authority.feedback({ taskId: "fleet-wrap", reason: "why", source: "who" }), /not waiting at a human gate/);
-    await assert.rejects(() => authority.feedback({ taskId: "missing", reason: "why", source: "who" }), /Unknown task/);
-    await assert.rejects(() => authority.feedback({ taskId: "fleet-a", reason: "  ", source: "who" }), /reason is required/);
-    await assert.rejects(() => authority.feedback({ taskId: "fleet-a", reason: "why", source: "" }), /source is required/);
+    await assert.rejects(() => authority.review.feedback({ taskId: "fleet-active", reason: "why", source: "who" }), /not waiting at a human gate/);
+    await assert.rejects(() => authority.review.feedback({ taskId: "fleet-wrap", reason: "why", source: "who" }), /not waiting at a human gate/);
+    await assert.rejects(() => authority.review.feedback({ taskId: "missing", reason: "why", source: "who" }), /Unknown task/);
+    await assert.rejects(() => authority.review.feedback({ taskId: "fleet-a", reason: "  ", source: "who" }), /reason is required/);
+    await assert.rejects(() => authority.review.feedback({ taskId: "fleet-a", reason: "why", source: "" }), /source is required/);
     assert.equal(calls.filter((call) => call.name === "run_claim").length, 1, "rejected feedback never claims the lead");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
