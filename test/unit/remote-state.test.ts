@@ -224,3 +224,81 @@ test("fleet lead records baseCommit on create and finalCommit on transition to d
     assert.equal(overridden.result.task.finalCommit, "0123456789abcdef");
   } finally { await rm(repo, { recursive: true, force: true }); }
 });
+
+const parityClient = (state: any, applied: Array<[number, string, any]> = []) => {
+  let revision = 0;
+  return {
+    get: async () => ({ revision, state: structuredClone(state) }),
+    apply: async (expected: number, id: string, task: any) => {
+      assert.equal(expected, revision);
+      applied.push([expected, id, structuredClone(task)]);
+      state.tasks[id] = structuredClone(task);
+      revision += 1;
+      return { revision, state: structuredClone(state), nextActions: { [id]: { classification: "run_phase" } } };
+    }
+  } as any;
+};
+const parityTask = (id: string, extra: Record<string, unknown> = {}) => ({
+  id, title: id, type: "infra", phase: "clarify", gate: "G0_confirm", status: "active", language: "en", risk: "normal", areas: ["root"], branch: "—",
+  artifacts: {}, decisions: [], tasks: [], evidence: [], createdAt: "2026-10-22T00:00:00.000Z", updatedAt: "2026-10-22T00:00:00.000Z", ...extra
+});
+
+test("remote task create normalises the title like the local CLI", async () => {
+  const state: any = { schemaVersion: 4, tasks: {}, archive: {} };
+  const created = await runRemoteState(["task", "create", "norm-task", "--title", "## **Bold** heading\nsecond line", "--base-commit", "abcdef1"], parityClient(state), "/tmp/aidlc-missing-project");
+  assert.equal(created.result.task.title, "Bold heading");
+  const long = await runRemoteState(["task", "create", "long-task", "--title", `${"word ".repeat(40)}`.trim(), "--base-commit", "abcdef1"], parityClient(state), "/tmp/aidlc-missing-project");
+  assert.ok(long.result.task.title.length <= 100);
+});
+
+test("remote task create rejects duplicate and case-colliding ids with the local messages", async () => {
+  const state: any = { schemaVersion: 4, tasks: { Existing: parityTask("Existing") }, archive: {} };
+  await assert.rejects(() => runRemoteState(["task", "create", "Existing", "--title", "T"], parityClient(state), "/tmp/aidlc-missing-project"), /Task already exists: Existing; use task next Existing to resume it/);
+  await assert.rejects(() => runRemoteState(["task", "create", "existing", "--title", "T"], parityClient(state), "/tmp/aidlc-missing-project"), /Task id collides case-insensitively with existing task: Existing/);
+});
+
+test("remote task create honours --switch-from and records the diagnostic on the acknowledged task", async () => {
+  const state: any = { schemaVersion: 4, tasks: { Busy: parityTask("Busy") }, archive: {} };
+  const applied: Array<[number, string, any]> = [];
+  const client = parityClient(state, applied);
+  await assert.rejects(() => runRemoteState(["task", "create", "next-task", "--title", "T", "--switch-from", "ghost"], client, "/tmp/aidlc-missing-project"), /--switch-from must name only actionable task\(s\); not actionable: ghost/);
+  assert.equal(applied.length, 0);
+  const created = await runRemoteState(["task", "create", "next-task", "--title", "T", "--switch-from", "busy", "--base-commit", "abcdef1"], client, "/tmp/aidlc-missing-project");
+  assert.deepEqual(applied.map(([revision, id]) => [revision, id]), [[0, "next-task"], [1, "Busy"]]);
+  assert.equal(created.result.revision, 2);
+  const prior = state.tasks.Busy;
+  assert.equal(prior.evidence.at(-1).source, "task create next-task");
+  assert.match(prior.evidence.at(-1).detail, /Switch acknowledged: created next-task while Busy was actionable; Busy keeps its state — resume with task next Busy/);
+});
+
+test("remote task status rejects blocked_on_user at a gateless wrap like the local CLI", async () => {
+  const state: any = { schemaVersion: 4, tasks: { wrapped: parityTask("wrapped", { phase: "wrap", gate: "none" }) }, archive: {} };
+  await assert.rejects(
+    () => runRemoteState(["task", "status", "wrapped", "--status", "blocked_on_user"], parityClient(state), "/tmp/aidlc-missing-project"),
+    /Phase wrap has no human gate; continue wrap and finish with task transition --to done or task archive/
+  );
+});
+
+test("remote task status shares the local audit rules and recovers a gateless wrap wait", async () => {
+  const state: any = { schemaVersion: 4, tasks: { work: parityTask("work"), waiting: parityTask("waiting", { phase: "wrap", gate: "none", status: "blocked_on_user" }) }, archive: {} };
+  await assert.rejects(() => runRemoteState(["task", "status", "work", "--status", "paused"], parityClient(state), "/tmp/aidlc-missing-project"), /Pausing an active task requires --mode audited, --reason, and --source/);
+  await assert.rejects(() => runRemoteState(["task", "status", "work", "--status", "bogus"], parityClient(state), "/tmp/aidlc-missing-project"), /task status requires an active task id and --status active\|blocked_on_user\|paused/);
+  const paused = await runRemoteState(["task", "status", "work", "--status", "paused", "--mode", "audited", "--reason", "r", "--source", "s"], parityClient(state), "/tmp/aidlc-missing-project");
+  assert.equal(paused.result.task.status, "paused");
+  const recovered = await runRemoteState(["task", "status", "waiting", "--status", "active"], parityClient(state), "/tmp/aidlc-missing-project");
+  assert.equal(recovered.result.task.status, "active");
+});
+
+test("remote item, decision and evidence mutations use the shared local rules", async () => {
+  const state: any = { schemaVersion: 4, tasks: { multi: parityTask("multi", { areas: ["a", "b"] }) }, archive: {} };
+  const run = (...argv: string[]) => runRemoteState(argv, parityClient(state), "/tmp/aidlc-missing-project");
+  await assert.rejects(() => run("task", "item", "multi", "i1", "--status", "bogus"), /task item requires active task id, item id, and valid --status/);
+  await assert.rejects(() => run("decision", "set", "multi", "d1", "--status", "bogus"), /decision set requires active task id, decision id, and valid --status/);
+  await assert.rejects(() => run("evidence", "add", "multi", "--kind", "approval", "--result", "pass"), /evidence add requires active task id, non-approval --kind/);
+  await assert.rejects(() => run("evidence", "add", "multi", "--kind", "test", "--result", "pass"), /Test and lint evidence for multi-area tasks requires --area/);
+  await assert.rejects(() => run("evidence", "add", "multi", "--kind", "test", "--result", "pass", "--area", "zzz"), /Evidence area must belong to task\.areas: zzz/);
+  const item = await run("task", "item", "multi", "i1", "--status", "todo", "--owns", "src");
+  assert.deepEqual(item.result.task.tasks, [{ id: "i1", label: "i1", status: "todo", ownedPaths: ["src"] }]);
+  const evidence = await run("evidence", "add", "multi", "--kind", "test", "--result", "pass", "--area", "a");
+  assert.equal(evidence.result.task.evidence.at(-1).source, "fleet lead");
+});

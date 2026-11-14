@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { explainFleetConflict } from "./loop-holder.mjs";
-import { EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_ERROR_CODE, GATE_CHECKPOINT_STATUS, ITEM_STATUS, JOB_STATUS, MCP_TOOL, STATE_COMMAND } from "./constants/index.mjs";
+import { completeItem } from "./store.mjs";
+import { FLEET_ERROR_CODE, GATE_CHECKPOINT_STATUS, JOB_STATUS, MCP_TOOL, STATE_COMMAND } from "./constants/index.mjs";
 
 /** Attempts of a revision-conflicted mutation when retrying is enabled. */
 const REVISION_RETRY_ATTEMPTS = 3;
@@ -109,13 +110,8 @@ export function createFleetRemoteRepository({ callTool, url, token, workspace, r
     },
     completeItem: async ({ taskId, itemId, job, integrated, snapshot, leadEpoch }) => {
       const task = structuredClone(snapshot.task);
-      const item = task.tasks?.find((entry) => entry.id === itemId);
-      if (!item) throw new Error(`Unknown canonical item ${itemId}`);
-      if (item.status === ITEM_STATUS.DONE) return { alreadyDone: true };
-      if (!integrated?.integrationCommit || !integrated?.commitSha) throw new Error("Missing verified integration commit");
-      item.status = ITEM_STATUS.DONE;
-      task.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source: `Git integration ${integrated.integrationCommit} for ${job.assignmentId}; worker commit ${integrated.commitSha}`, recordedAt: new Date().toISOString() });
-      task.updatedAt = new Date().toISOString();
+      const completion = completeItem(task, itemId, { integrationCommit: integrated?.integrationCommit, commitSha: integrated?.commitSha, assignmentId: job.assignmentId });
+      if (completion.alreadyDone) return { alreadyDone: true };
       return call(MCP_TOOL.STATE_APPLY, { expectedRevision: snapshot.revision, idempotencyKey: `item-${job.assignmentId}`, clientProjectRoot: root, leadEpoch, leadOwnerToken: owner(), command: { type: STATE_COMMAND.UPSERT_TASK, taskId, task } });
     }
   };

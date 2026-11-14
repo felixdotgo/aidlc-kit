@@ -7,10 +7,12 @@ import { createRemoteReviewerClient, createRemoteStateClient, featureConfig, rem
 import { compileContext } from "./lib/context-runtime.mjs";
 import { ARG_POLICY, EXIT_CODE, FAIL_FORMAT, fail, parseArguments } from "./lib/cli.mjs";
 import { explainFleetConflict } from "./lib/loop-holder.mjs";
-import { checkGate, closeTask, handoffTask, nextAction, readyTaskItems, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, transitionTask, validateState } from "./lib/store.mjs";
+import { addEvidence, assertFeaturePrerequisites, checkGate, closeTask, createTask, handoffTask, nextAction, readyTaskItems, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, setDecision, setItem, setTaskStatus, splitCsv, transitionTask, upsertFeatureMember, validateState } from "./lib/store.mjs";
 import { headCommit } from "./lib/repo-head.mjs";
-import { CLI_ACTION, CLI_GROUP, CONTEXT_MODE, DECISION_STATUSES, DEFAULT_LESSON_PROMOTION, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, EVIDENCE_RESULTS, FLEET_ERROR_CODE, GATE, ITEM_STATUSES, LANGUAGE, PHASE, REMOTE_LEASE_MS, RISK_LEVEL, TASK_COMMIT_FIELD, TASK_STATUS, TASK_TYPE, TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS } from "./lib/constants/index.mjs";
+import { CLI_ACTION, CLI_GROUP, CONTEXT_MODE, DEFAULT_LESSON_PROMOTION, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_ERROR_CODE, GATE, PHASE, REMOTE_LEASE_MS, TASK_COMMIT_FIELD, TASK_STATUS, TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS } from "./lib/constants/index.mjs";
 
+/** Evidence source recorded by the fleet CLI when `evidence add` gets no --source. */
+const REMOTE_EVIDENCE_SOURCE = "fleet lead";
 const GIT_REMOTE_TIMEOUT_MS = 20000;
 const GIT_MAX_BUFFER_BYTES = 65536;
 const MAX_REVIEW_CHARS = 20000;
@@ -24,10 +26,6 @@ const parse = (argv) => {
 };
 
 const required = (value, name) => { if (typeof value !== "string" || !value.trim()) throw new Error(`${name} is required`); return value; };
-const statuses = new Set([TASK_STATUS.ACTIVE, TASK_STATUS.BLOCKED_ON_USER, TASK_STATUS.PAUSED]);
-const itemStatuses = new Set(ITEM_STATUSES);
-const evidenceKinds = new Set([EVIDENCE_KIND.SPEC, EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT, EVIDENCE_KIND.REVIEW, EVIDENCE_KIND.DIAGNOSTIC]);
-const results = new Set(EVIDENCE_RESULTS);
 const gateNames = new Set([GATE.G0_CONFIRM, GATE.G1_REVIEW, GATE.G2_CODEREVIEW]);
 const now = () => new Date().toISOString();
 const execFileAsync = promisify(execFile);
@@ -58,7 +56,7 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
   required(id, "task id");
   const allowed = {
     "task show": [], "task next": [], "task ready": [], "gate check": ["--gate"], "phase context": ["--phase", "--mode", "--item"],
-    "task create": ["--title", "--type", "--language", "--risk", "--area", "--feature", "--base-commit"],
+    "task create": ["--title", "--type", "--language", "--risk", "--area", "--feature", "--base-commit", "--switch-from"],
     "task status": ["--status", "--mode", "--reason", "--source"], "task item": ["--status", "--label", "--depends-on", "--owns"],
     "task transition": ["--to", "--mode", "--reason", "--source", "--final-commit"],
     "task handoff": ["--kind", "--reason", "--source"], "task close": ["--reason", "--source"], "task reopen": ["--to", "--reason", "--source"],
@@ -107,45 +105,32 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
 
   // --- Mutating routes -------------------------------------------------------
   let task;
+  let acknowledged = [];
   if (route === "task create") {
-    if (previous || state.archive?.[id]) throw new Error(`Task already exists: ${id}`);
-    if (Object.keys({ ...state.tasks, ...state.archive }).some((key) => key.toLowerCase() === id.toLowerCase())) throw new Error("Task id collides case-insensitively");
     const title = required(option("--title"), "--title");
     const featureId = option("--feature");
+    ({ task, acknowledged } = createTask(state, {
+      id,
+      title,
+      type: option("--type"),
+      language: option("--language"),
+      risk: option("--risk"),
+      areas: splitCsv(option("--area")),
+      featureId,
+      baseCommit: option("--base-commit") ?? headCommit(root),
+      switchFrom: splitCsv(option("--switch-from"))
+    }, now()));
     if (featureId) {
       const manifest = await client.featureGet(featureId);
       if (manifest?.feature && !manifest.feature.tasks.some((member) => member.id === id)) throw new Error(`Task ${id} is not declared in feature ${featureId}; run feature link first`);
     }
-    const recordedAt = now();
-    task = { id, title, ...(featureId ? { featureId } : {}), type: option("--type") ?? TASK_TYPE.INFRA, phase: PHASE.CLARIFY, gate: GATE.G0_CONFIRM, status: TASK_STATUS.ACTIVE,
-      language: option("--language") === LANGUAGE.EN ? LANGUAGE.EN : LANGUAGE.VI, risk: option("--risk") ?? RISK_LEVEL.NORMAL,
-      areas: (option("--area") ?? "root").split(",").map((item) => item.trim()).filter(Boolean), branch: "—",
-      artifacts: { intent: `.agents/data/tasks/${id}/intent.md`, design: `.agents/data/tasks/${id}/design.md`, workplan: `.agents/data/tasks/${id}/workplan.md` },
-      decisions: [], tasks: [], evidence: [], createdAt: recordedAt, updatedAt: recordedAt };
-    const baseCommit = option("--base-commit") ?? headCommit(root);
-    if (baseCommit !== undefined) recordTaskCommit(task, TASK_COMMIT_FIELD.BASECOMMIT, baseCommit);
   } else {
     if (!previous) throw new Error(`Unknown task: ${id}`);
     task = structuredClone(previous);
     if (task.status === TASK_STATUS.BLOCKED_ON_USER && !["evidence add", "task status", "task handoff", "task close"].includes(route)) throw new Error("Task is frozen at a human gate");
     if (route === "task status") {
-      const status = required(option("--status"), "--status");
-      if (!statuses.has(status)) throw new Error("Invalid task status");
-      if (task.status === TASK_STATUS.BLOCKED_ON_USER && status !== TASK_STATUS.BLOCKED_ON_USER) {
-        if (option("--mode") !== TRANSITION_MODE.AUDITED) throw new Error("Cancelling a human-gate wait requires --mode audited");
-        const reason = required(option("--reason"), "--reason"); const source = required(option("--source"), "--source");
-        task.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, detail: `Cancelled gate wait at ${task.gate}: ${reason}`, recordedAt: now() });
-      }
-      if (task.status === TASK_STATUS.ACTIVE && status === TASK_STATUS.PAUSED) {
-        if (option("--mode") !== TRANSITION_MODE.AUDITED) throw new Error("Pausing active work requires --mode audited");
-        const reason = required(option("--reason"), "--reason"); const source = required(option("--source"), "--source");
-        task.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, detail: `Paused while active: ${reason}`, recordedAt: now() });
-      }
-      if (status === TASK_STATUS.BLOCKED_ON_USER) {
-        const diagnostics = checkGate(root, state, id, task.gate).filter((item) => item.level === DIAGNOSTIC_LEVEL.ERROR);
-        if (diagnostics.length) throw new Error(`Gate is not ready: ${diagnostics.map((item) => item.code).join(", ")}`);
-      }
-      task.status = status;
+      const clone = structuredClone(state); clone.tasks[id] = task;
+      task = setTaskStatus(clone, id, { status: option("--status"), mode: option("--mode"), reason: option("--reason"), source: option("--source"), root }, now());
     } else if (route === "task handoff") {
       const clone = structuredClone(state); clone.tasks[id] = task;
       task = handoffTask(clone, id, required(option("--kind"), "--kind"), required(option("--reason"), "--reason"), required(option("--source"), "--source"));
@@ -156,43 +141,30 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
       const clone = structuredClone(state); clone.tasks[id] = task;
       task = reopenTask(clone, id, required(option("--to"), "--to"), required(option("--reason"), "--reason"), required(option("--source"), "--source"));
     } else if (route === "task item") {
-      const status = required(option("--status"), "--status");
-      if (!itemStatuses.has(status)) throw new Error("Invalid item status");
-      const item = task.tasks.find((entry) => entry.id === extra);
-      const split = (name) => option(name)?.split(",").map((entry) => entry.trim()).filter(Boolean);
-      if (item) { item.status = status; if (options.has("--label")) item.label = option("--label"); if (options.has("--depends-on")) item.dependsOn = split("--depends-on"); if (options.has("--owns")) item.ownedPaths = split("--owns"); }
-      else task.tasks.push({ id: extra, label: option("--label") ?? extra, status, ...(split("--depends-on") ? { dependsOn: split("--depends-on") } : {}), ...(split("--owns") ? { ownedPaths: split("--owns") } : {}) });
-      readyTaskItems(task);
+      const input = { status: option("--status"), label: option("--label"), dependsOn: splitCsv(option("--depends-on")), ownedPaths: splitCsv(option("--owns")) };
+      task = setItem(task, extra, input, now());
     } else if (route === "task transition") {
       if (option("--mode") !== TRANSITION_MODE.AUDITED) throw new Error("Transition requires --mode audited");
       const reason = required(option("--reason"), "--reason"); const source = required(option("--source"), "--source");
       const target = required(option("--to"), "--to");
       if (target !== PHASE.DONE && option("--final-commit") !== undefined) throw new Error("--final-commit is only accepted with --to done");
-      if (target === PHASE.DONE && task.featureId) {
-        const manifest = await client.featureGet(task.featureId);
-        const member = manifest?.feature?.tasks?.find((entry) => entry.id === id);
-        if (!member) throw new Error(`Task ${id} is missing from feature ${task.featureId}`);
-        const waitingOn = member.dependsOn.filter((dependency) => (state.tasks[dependency] ?? state.archive?.[dependency])?.status !== TASK_STATUS.DONE);
-        if (waitingOn.length) throw new Error(`Feature prerequisites incomplete for ${id}: ${waitingOn.join(", ")}`);
-      }
+      if (target === PHASE.DONE && task.featureId) assertFeaturePrerequisites(state, task, (await client.featureGet(task.featureId))?.feature);
       const clone = structuredClone(state); clone.tasks[id] = task;
       transitionTask(clone, id, target);
       task = clone.tasks[id];
       if (target === PHASE.DONE) { const finalCommit = option("--final-commit") ?? headCommit(root); if (finalCommit !== undefined) recordTaskCommit(task, TASK_COMMIT_FIELD.FINALCOMMIT, finalCommit); }
       task.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, detail: `Audited transition ${previous.phase} → ${target}: ${reason}`, recordedAt: now() });
     } else if (route === "decision set") {
-      const status = required(option("--status"), "--status");
-      if (!DECISION_STATUSES.includes(status)) throw new Error("Invalid decision status");
-      const decision = task.decisions.find((entry) => entry.id === extra);
-      if (decision) { decision.status = status; if (options.has("--label")) decision.label = option("--label"); if (options.has("--resolution")) decision.resolution = option("--resolution"); }
-      else task.decisions.push({ id: extra, label: option("--label") ?? extra, status, resolution: option("--resolution") });
+      task = setDecision(task, extra, { status: option("--status"), label: option("--label"), resolution: option("--resolution") }, now());
     } else if (route === "evidence add") {
-      const kind = required(option("--kind"), "--kind"); const result = required(option("--result"), "--result");
-      if (!evidenceKinds.has(kind) || !results.has(result)) throw new Error("Invalid evidence kind or result");
-      const area = option("--area");
-      if (area && !task.areas.includes(area)) throw new Error("Evidence area must belong to task");
-      if (VERIFICATION_EVIDENCE_KINDS.includes(kind) && task.areas.length > 1 && !area) throw new Error("Multi-area verification requires --area");
-      task.evidence.push({ kind, gate: option("--gate"), area, result, source: option("--source") ?? "fleet lead", detail: option("--detail"), recordedAt: now() });
+      task = addEvidence(task, {
+        kind: option("--kind"),
+        result: option("--result"),
+        gate: option("--gate"),
+        area: option("--area"),
+        source: option("--source") ?? REMOTE_EVIDENCE_SOURCE,
+        detail: option("--detail")
+      }, now());
     } else if (route === "lesson record") {
       recordLesson(task, { id: extra, areas: (option("--area") ?? task.areas.join(",")).split(",").map((entry) => entry.trim()).filter(Boolean), summary: option("--summary"), prevention: option("--prevention"), example: option("--example"), promotion: option("--promotion") ?? DEFAULT_LESSON_PROMOTION, source: required(option("--source"), "--source") });
     } else if (route === "lesson none") {
@@ -201,9 +173,14 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
     task.updatedAt = now();
   }
   const candidate = structuredClone(state); candidate.tasks[id] = task; validateState(candidate);
-  const saved = await client.apply(current.revision, id, task);
+  let saved = await client.apply(current.revision, id, task);
   const canonical = saved?.state?.tasks?.[id];
   if (!Number.isSafeInteger(saved?.revision) || !canonical) throw new Error("Remote coordination did not confirm the mutation");
+  // Tasks that received a switch-acknowledgement diagnostic are sent after the created task, each against the newest revision.
+  for (const prior of acknowledged) {
+    saved = await client.apply(saved.revision, prior.id, prior);
+    if (!Number.isSafeInteger(saved?.revision)) throw new Error("Remote coordination did not confirm the switch acknowledgement");
+  }
   return { ok: true, result: { task: canonical, revision: saved.revision }, nextAction: remoteAction(saved.nextActions?.[id] ?? nextAction(canonical, root)) };
 };
 
@@ -271,10 +248,8 @@ export const runRemoteFeature = async (argv, client) => {
     if (!canonical?.state?.tasks) throw new Error("Remote lifecycle state unavailable");
     if (canonical.state.tasks[taskId] && canonical.state.tasks[taskId].featureId !== featureId) throw new Error(`Declare feature membership before task creation: ${taskId}`);
     next = structuredClone(feature);
-    const dependsOn = (option("--depends-on") ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
-    const member = next.tasks.find((entry) => entry.id === taskId);
-    if (member) member.dependsOn = dependsOn;
-    else next.tasks.push({ id: taskId, dependsOn });
+    const dependsOn = splitCsv(option("--depends-on")) ?? [];
+    upsertFeatureMember(next, taskId, dependsOn);
   }
   const saved = await client.featureApply(current.revision, next);
   const canonical = saved?.fleet?.features?.[featureId];

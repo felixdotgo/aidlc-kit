@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { TaskState, WorkflowState } from "../../src/model.js";
+import {
+  acknowledgeSwitch, addEvidence, assertFeaturePrerequisites, completeItem, createTask, linkFeatureTask, setDecision, setItem, setTaskStatus, splitCsv,
+  upsertFeatureMember, validateState
+} from "../../src/state.js";
+
+const AT = "2026-01-01T00:00:00.000Z";
+const LATER = "2026-01-02T00:00:00.000Z";
+const emptyState = (): WorkflowState => ({ schemaVersion: 4, tasks: {}, archive: {} });
+const created = (state: WorkflowState, id: string, extra: Record<string, unknown> = {}): TaskState =>
+  createTask(state, { id, title: `Task ${id}`, baseCommit: undefined, ...extra }, AT).task;
+const evidence = (kind: string, result = "pass", extra: Record<string, unknown> = {}) => ({ kind, result, source: "test", ...extra }) as any;
+
+test("splitCsv trims, drops empties and keeps undefined", () => {
+  assert.equal(splitCsv(undefined), undefined);
+  assert.deepEqual(splitCsv(" a, b ,,c"), ["a", "b", "c"]);
+  assert.deepEqual(splitCsv(""), []);
+});
+
+test("createTask builds the default task, normalises the title and adds it to the state", () => {
+  const state = emptyState();
+  const { task, acknowledged } = createTask(state, { id: "alpha", title: "## **Add** the thing\nsecond line" }, AT);
+  assert.equal(task.title, "Add the thing");
+  assert.equal(state.tasks.alpha, task);
+  assert.deepEqual(acknowledged, []);
+  assert.deepEqual(
+    { phase: task.phase, gate: task.gate, status: task.status, type: task.type, language: task.language, risk: task.risk, areas: task.areas, branch: task.branch },
+    { phase: "clarify", gate: "G0_confirm", status: "active", type: "infra", language: "vi", risk: "normal", areas: ["root"], branch: "—" }
+  );
+  assert.deepEqual(task.artifacts, {
+    intent: ".agents/data/tasks/alpha/intent.md", design: ".agents/data/tasks/alpha/design.md", workplan: ".agents/data/tasks/alpha/workplan.md"
+  });
+  assert.equal(task.createdAt, AT);
+  assert.equal(task.updatedAt, AT);
+  assert.equal("featureId" in task, false);
+  assert.doesNotThrow(() => validateState(state));
+});
+
+test("createTask applies explicit fields, the feature id and the base commit", () => {
+  const state = emptyState();
+  const { task } = createTask(state, { id: "beta", title: "T", type: "feature", language: "en", risk: "high", areas: ["a", "b"], featureId: "feat", baseCommit: "abcdef1" }, AT);
+  assert.deepEqual([task.type, task.language, task.risk, task.areas, task.featureId, task.baseCommit], ["feature", "en", "high", ["a", "b"], "feat", "abcdef1"]);
+});
+
+test("createTask rejects missing fields, duplicates, case collisions, unknown features and bad commits", () => {
+  const state = emptyState();
+  assert.throws(() => createTask(state, { id: "", title: "T" }), /task create requires <task-id> and --title/);
+  assert.throws(() => createTask(state, { id: "x", title: "" }), /task create requires <task-id> and --title/);
+  created(state, "Alpha");
+  assert.throws(() => createTask(state, { id: "Alpha", title: "T" }), /Task already exists: Alpha; use task next Alpha to resume it/);
+  assert.throws(() => createTask(state, { id: "alpha", title: "T" }), /Task id collides case-insensitively with existing task: Alpha/);
+  state.archive!.Done = { id: "Done" } as any;
+  assert.throws(() => createTask(state, { id: "Done", title: "T" }), /Task already exists: Done/);
+  assert.throws(() => createTask(state, { id: "done", title: "T" }), /collides case-insensitively with existing task: Done/);
+  assert.throws(() => createTask(state, { id: "gamma", title: "T", featureId: "f", featureExists: false }), /Unknown feature: f/);
+  assert.throws(() => createTask(state, { id: "gamma", title: "T", baseCommit: "nope" }), /Invalid baseCommit/);
+  assert.equal(state.tasks.gamma, undefined);
+});
+
+test("acknowledgeSwitch accepts only actionable tasks, case-insensitively, without duplicates", () => {
+  const state = emptyState();
+  created(state, "Alpha");
+  created(state, "beta");
+  setTaskStatus(state, "beta", { status: "paused", mode: "audited", reason: "r", source: "s" }, AT);
+  assert.deepEqual(acknowledgeSwitch(state, ["alpha", "ALPHA", " Alpha "]), ["Alpha"]);
+  assert.deepEqual(acknowledgeSwitch(state, []), []);
+  assert.deepEqual(acknowledgeSwitch(state), []);
+  assert.throws(() => acknowledgeSwitch(state, ["beta", "ghost"]), /--switch-from must name only actionable task\(s\); not actionable: beta, ghost/);
+});
+
+test("createTask records the switch diagnostic on every acknowledged task", () => {
+  const state = emptyState();
+  created(state, "Alpha");
+  const { task, acknowledged } = createTask(state, { id: "next", title: "T", switchFrom: ["alpha"] }, LATER);
+  assert.deepEqual(acknowledged.map((entry) => entry.id), ["Alpha"]);
+  const prior = state.tasks.Alpha!;
+  assert.equal(prior.updatedAt, LATER);
+  assert.deepEqual(prior.evidence.at(-1), {
+    kind: "diagnostic", result: "pass", source: "task create next", recordedAt: LATER,
+    detail: "Switch acknowledged: created next while Alpha was actionable; Alpha keeps its state — resume with task next Alpha"
+  });
+  assert.equal(task.evidence.length, 0);
+  assert.throws(() => createTask(state, { id: "other", title: "T", switchFrom: ["ghost"] }, LATER), /not actionable: ghost/);
+  assert.equal(state.tasks.other, undefined);
+});
+
+test("setTaskStatus pauses with audit, resumes, and rejects invalid input", () => {
+  const state = emptyState();
+  created(state, "t");
+  assert.throws(() => setTaskStatus(state, "missing", { status: "paused" }), /task status requires an active task id and --status active\|blocked_on_user\|paused/);
+  assert.throws(() => setTaskStatus(state, "t", { status: "done" }), /task status requires an active task id/);
+  assert.throws(() => setTaskStatus(state, "t", { status: "paused" }), /Pausing an active task requires --mode audited, --reason, and --source/);
+  assert.throws(() => setTaskStatus(state, "t", { status: "paused", mode: "audited", reason: " ", source: "s" }), /Pausing an active task requires/);
+  const task = setTaskStatus(state, "t", { status: "paused", mode: "audited", reason: "lunch", source: "user" }, LATER);
+  assert.equal(task.status, "paused");
+  assert.equal(task.updatedAt, LATER);
+  assert.deepEqual(task.evidence.at(-1), { kind: "diagnostic", result: "pass", source: "user", detail: "Paused while active: lunch", recordedAt: LATER });
+  setTaskStatus(state, "t", { status: "active" }, LATER);
+  assert.equal(state.tasks.t!.status, "active");
+});
+
+test("setTaskStatus rejects blocked_on_user at a gateless phase and when the gate is not ready", () => {
+  const state = emptyState();
+  const wrap = created(state, "wrap");
+  Object.assign(wrap, { phase: "wrap", gate: "none" });
+  assert.throws(
+    () => setTaskStatus(state, "wrap", { status: "blocked_on_user" }),
+    /Phase wrap has no human gate; continue wrap and finish with task transition --to done or task archive/
+  );
+  created(state, "gated");
+  assert.throws(
+    () => setTaskStatus(state, "gated", { status: "blocked_on_user", root: "/nonexistent-aidlc-root" }),
+    /Gate is not ready: ARTIFACT_MISSING: .*intent\.md does not exist/
+  );
+});
+
+test("setTaskStatus requires an audited cancel to leave a gate wait but recovers a gateless wrap freely", () => {
+  const state = emptyState();
+  const gated = created(state, "gated");
+  Object.assign(gated, { status: "blocked_on_user", legacyG2Wait: { migratedAt: AT, source: "x" } });
+  assert.throws(() => setTaskStatus(state, "gated", { status: "active" }), /Cancelling a human-gate wait requires --mode audited, --reason, and --source/);
+  setTaskStatus(state, "gated", { status: "active", mode: "audited", reason: "rejected", source: "user" }, LATER);
+  assert.equal(gated.status, "active");
+  assert.equal("legacyG2Wait" in gated, false);
+  assert.equal(gated.evidence.at(-1)!.detail, "Cancelled gate wait at G0_confirm: rejected");
+  const wrap = created(state, "wrap");
+  Object.assign(wrap, { phase: "wrap", gate: "none", status: "blocked_on_user" });
+  setTaskStatus(state, "wrap", { status: "active" }, LATER);
+  assert.equal(wrap.status, "active");
+  assert.equal(wrap.evidence.length, 0);
+});
+
+test("setItem creates and updates items with dependencies and owned paths", () => {
+  const state = emptyState();
+  const task = created(state, "t");
+  setItem(task, "a", { status: "todo" }, LATER);
+  setItem(task, "b", { status: "todo", label: "Second", dependsOn: ["a"], ownedPaths: ["src"] }, LATER);
+  assert.deepEqual(task.tasks, [
+    { id: "a", label: "a", status: "todo" },
+    { id: "b", label: "Second", status: "todo", dependsOn: ["a"], ownedPaths: ["src"] }
+  ]);
+  assert.equal(task.updatedAt, LATER);
+  setItem(task, "b", { status: "in_progress" }, LATER);
+  assert.deepEqual(task.tasks[1], { id: "b", label: "Second", status: "in_progress", dependsOn: ["a"], ownedPaths: ["src"] });
+  setItem(task, "b", { status: "in_progress", label: "Renamed", dependsOn: [], ownedPaths: ["lib"] }, LATER);
+  assert.deepEqual(task.tasks[1], { id: "b", label: "Renamed", status: "in_progress", dependsOn: [], ownedPaths: ["lib"] });
+});
+
+test("setItem rejects bad input and dependency errors", () => {
+  const state = emptyState();
+  const task = created(state, "t");
+  assert.throws(() => setItem(undefined, "a", { status: "todo" }), /task item requires active task id, item id, and valid --status/);
+  assert.throws(() => setItem(task, "", { status: "todo" }), /task item requires/);
+  assert.throws(() => setItem(task, "a", { status: "bogus" }), /task item requires/);
+  assert.throws(() => setItem(task, "a", { status: "todo", dependsOn: ["ghost"] }), /Unknown execution dependency: t\/a\/ghost/);
+});
+
+test("completeItem marks the item done with integration evidence and is idempotent", () => {
+  const state = emptyState();
+  const task = created(state, "t");
+  setItem(task, "a", { status: "in_progress" }, AT);
+  assert.throws(() => completeItem(task, "ghost", { integrationCommit: "i", commitSha: "c" }), /Unknown canonical item ghost/);
+  assert.throws(() => completeItem(task, "a", { commitSha: "c" }), /Missing verified integration commit/);
+  assert.throws(() => completeItem(task, "a", { integrationCommit: "i" }), /Missing verified integration commit/);
+  const result = completeItem(task, "a", { integrationCommit: "int1", commitSha: "work1", assignmentId: "job-9" }, LATER);
+  assert.equal(result.alreadyDone, false);
+  assert.equal(task.tasks[0]!.status, "done");
+  assert.equal(task.updatedAt, LATER);
+  assert.deepEqual(task.evidence.at(-1), {
+    kind: "diagnostic", result: "pass", source: "Git integration int1 for job-9; worker commit work1", recordedAt: LATER
+  });
+  const again = completeItem(task, "a", {}, "2026-02-01T00:00:00.000Z");
+  assert.equal(again.alreadyDone, true);
+  assert.equal(task.evidence.length, 1);
+  assert.equal(task.updatedAt, LATER);
+});
+
+test("setDecision creates and updates decisions, leaving absent fields untouched", () => {
+  const state = emptyState();
+  const task = created(state, "t");
+  assert.throws(() => setDecision(undefined, "d", { status: "approved" }), /decision set requires active task id, decision id, and valid --status/);
+  assert.throws(() => setDecision(task, "", { status: "approved" }), /decision set requires/);
+  assert.throws(() => setDecision(task, "d", { status: "bogus" }), /decision set requires/);
+  setDecision(task, "d1", { status: "unresolved" }, LATER);
+  assert.deepEqual(task.decisions, [{ id: "d1", label: "d1", status: "unresolved", resolution: undefined }]);
+  setDecision(task, "d1", { status: "changed", label: "Use X", resolution: "because" }, LATER);
+  setDecision(task, "d1", { status: "approved" }, LATER);
+  assert.deepEqual(task.decisions, [{ id: "d1", label: "Use X", status: "approved", resolution: "because" }]);
+  assert.equal(task.updatedAt, LATER);
+});
+
+test("addEvidence appends non-approval evidence and enforces the area rules", () => {
+  const state = emptyState();
+  const task = created(state, "t", { areas: ["a", "b"] });
+  assert.throws(() => addEvidence(undefined, evidence("test")), /evidence add requires active task id, non-approval --kind, and valid --result; approvals use gate approve/);
+  assert.throws(() => addEvidence(task, evidence("approval")), /non-approval --kind/);
+  assert.throws(() => addEvidence(task, evidence("bogus")), /non-approval --kind/);
+  assert.throws(() => addEvidence(task, evidence("test", "maybe")), /valid --result/);
+  assert.throws(() => addEvidence(task, evidence("test", "pass", { area: "zzz" })), /Evidence area must belong to task\.areas: zzz/);
+  assert.throws(() => addEvidence(task, evidence("lint")), /Test and lint evidence for multi-area tasks requires --area/);
+  addEvidence(task, evidence("review"), LATER);
+  addEvidence(task, evidence("test", "fail", { area: "a", gate: "G2_codereview", detail: "d", source: "ci" }), LATER);
+  assert.deepEqual(task.evidence.at(-1), { kind: "test", gate: "G2_codereview", area: "a", result: "fail", source: "ci", detail: "d", recordedAt: LATER });
+  assert.equal(task.updatedAt, LATER);
+  const single = created(state, "single");
+  assert.doesNotThrow(() => addEvidence(single, evidence("test"), LATER));
+});
+
+test("upsertFeatureMember adds then updates a manifest entry", () => {
+  const feature = { id: "f", tasks: [] as Array<{ id: string; dependsOn: string[] }> };
+  upsertFeatureMember(feature, "a", []);
+  upsertFeatureMember(feature, "b", ["a"]);
+  upsertFeatureMember(feature, "b", []);
+  assert.deepEqual(feature.tasks, [{ id: "a", dependsOn: [] }, { id: "b", dependsOn: [] }]);
+});
+
+test("linkFeatureTask links a task and enforces the one-feature rule lazily", () => {
+  const state = emptyState();
+  const task = created(state, "t");
+  const feature = { id: "f", tasks: [] as Array<{ id: string; dependsOn: string[] }> };
+  const input = { featureId: "f", taskId: "t", dependsOn: ["x"] };
+  assert.throws(() => linkFeatureTask(undefined, task, () => [], input), /Unknown feature or active task: f\/t/);
+  assert.throws(() => linkFeatureTask(feature, undefined, () => assert.fail("must not list features"), input), /Unknown feature or active task: f\/t/);
+  task.featureId = "other";
+  assert.throws(() => linkFeatureTask(feature, task, () => assert.fail("must not list features"), input), /Task belongs to another feature: t/);
+  delete task.featureId;
+  assert.throws(() => linkFeatureTask(feature, task, () => [{ id: "g", tasks: [{ id: "t", dependsOn: [] }] }], input), /Task belongs to another feature: t/);
+  assert.equal(linkFeatureTask(feature, task, () => [feature], input, LATER), task);
+  assert.deepEqual(feature.tasks, [{ id: "t", dependsOn: ["x"] }]);
+  assert.equal(task.featureId, "f");
+  assert.equal(task.updatedAt, LATER);
+});
+
+test("assertFeaturePrerequisites needs a manifest entry and finished prerequisites", () => {
+  const state = emptyState();
+  const task = created(state, "t", { featureId: "f" });
+  created(state, "pre");
+  assert.throws(() => assertFeaturePrerequisites(state, undefined, undefined), /Unknown active task/);
+  assert.doesNotThrow(() => assertFeaturePrerequisites(state, created(state, "plain"), undefined));
+  assert.throws(() => assertFeaturePrerequisites(state, task, undefined), /Task is missing from feature manifest: t/);
+  const feature = { id: "f", tasks: [{ id: "t", dependsOn: ["pre", "gone"] }] };
+  assert.throws(() => assertFeaturePrerequisites(state, task, feature), /Feature prerequisites incomplete for t: pre, gone/);
+  state.tasks.pre!.status = "done";
+  state.archive!.gone = { id: "gone", status: "done" } as any;
+  assert.doesNotThrow(() => assertFeaturePrerequisites(state, task, feature));
+});

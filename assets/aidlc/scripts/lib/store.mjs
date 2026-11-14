@@ -6,9 +6,9 @@ import { sha256 } from "./util.mjs";
 import { dbHasState, loadArchiveFromDb, loadStateFromDb, openStateDb, saveArchiveToDb, saveStateToDb, setDbMeta, sqliteDbPath } from "./store-sqlite.mjs";
 import {
   ARTIFACT, ARTIFACTS, CLOSED_TASK_STATUSES, DECISION_STATUS, DECISION_STATUSES, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, EVIDENCE_KIND, EVIDENCE_KINDS, EVIDENCE_RESULT, EVIDENCE_RESULTS,
-  GATE, GATES, HANDOFF_KIND, HANDOFF_KINDS, ID_PATTERN, ITEM_STATUS, ITEM_STATUSES, LANGUAGES, LESSON_DISPOSITION, LESSON_DISPOSITIONS, LOOP_MODE, NEXT_ACTION,
-  OPEN_ITEM_STATUSES, OUTPUT_FORMAT, PHASE, PHASES, PHASE_GATE, RISK_LEVELS, SETTLED_ITEM_STATUSES, STATE_SCHEMA_VERSION, SUMMARY_SOURCE, SUPPORTED_STATE_SCHEMA_VERSIONS,
-  TASK_COMMIT_FIELDS, TASK_STATUS, TASK_STATUSES, TASK_TYPES, TERMINAL_TASK_STATUSES, VERIFICATION_EVIDENCE_KINDS,
+  GATE, GATES, HANDOFF_KIND, HANDOFF_KINDS, ID_PATTERN, ITEM_STATUS, ITEM_STATUSES, LANGUAGE, LANGUAGES, LESSON_DISPOSITION, LESSON_DISPOSITIONS, LOOP_MODE, NEXT_ACTION,
+  OPEN_ITEM_STATUSES, OUTPUT_FORMAT, PHASE, PHASES, PHASE_GATE, RISK_LEVEL, RISK_LEVELS, SETTLED_ITEM_STATUSES, STATE_SCHEMA_VERSION, SUMMARY_SOURCE, SUPPORTED_STATE_SCHEMA_VERSIONS,
+  TASK_COMMIT_FIELD, TASK_COMMIT_FIELDS, TASK_STATUS, TASK_STATUSES, TASK_TYPE, TASK_TYPES, TERMINAL_TASK_STATUSES, TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS,
 } from "./constants/index.mjs";
 
 /** Area bucket for verification failures that name no area. */
@@ -471,6 +471,198 @@ export const handoffTask = (state, id, kind, reason, source, recordedAt = new Da
 export const closeTask = (state, id, reason, source, recordedAt = new Date().toISOString()) => { const task = state.tasks[id]; if (!task || task.status === TASK_STATUS.DONE || task.status === TASK_STATUS.SUPERSEDED) throw new Error(`Task cannot be closed: ${id}`); audited(reason, source); if (task.status === TASK_STATUS.CLOSED) { if (task.closure?.reason === reason && task.closure.source === source) return task; throw new Error(`Task is already closed with different metadata: ${id}`); } task.status = TASK_STATUS.CLOSED; task.closure = { reason, source, recordedAt }; delete task.handoff; delete task.successorTaskId; delete task.legacyG2Wait; task.updatedAt = recordedAt; return task; };
 export const supersedeTask = (state, id, successorId, reason, source, recordedAt = new Date().toISOString()) => { const task = state.tasks[id]; const successor = state.tasks[successorId]; audited(reason, source); if (!task || task.status === TASK_STATUS.DONE || task.status === TASK_STATUS.CLOSED || !successor || id === successorId) throw new Error(`Task cannot be superseded: ${id}`); if (task.status === TASK_STATUS.SUPERSEDED) { if (task.successorTaskId === successorId && task.closure?.reason === reason && task.closure.source === source) return task; throw new Error(`Task is already superseded with different metadata: ${id}`); } if (successor.phase !== PHASE.CLARIFY || successor.gate !== GATE.G0_CONFIRM || terminal(successor) || hasApproval(successor, GATE.G0_CONFIRM) || (successor.predecessorTaskId && successor.predecessorTaskId !== id)) throw new Error(`Successor must be a fresh pre-G0 task: ${successorId}`); task.status = TASK_STATUS.SUPERSEDED; task.closure = { reason, source, recordedAt }; task.successorTaskId = successorId; delete task.handoff; delete task.legacyG2Wait; task.updatedAt = recordedAt; successor.predecessorTaskId = id; successor.updatedAt = recordedAt; validateState(state); return task; };
 export const reopenTask = (state, id, target, reason, source, recordedAt = new Date().toISOString()) => { const task = state.tasks[id]; audited(reason, source); if (!task || target !== PHASE.PLAN || task.phase !== PHASE.BUILD || task.status !== TASK_STATUS.PAUSED || !task.handoff) throw new Error(`Task cannot reopen G1: ${id}`); task.evidence.push({ kind: EVIDENCE_KIND.APPROVAL, gate: GATE.G1_REVIEW, result: EVIDENCE_RESULT.FAIL, source, detail: `Reopened G1: ${reason}`, recordedAt }); for (const item of task.tasks) if (item.status !== ITEM_STATUS.DEFERRED) item.status = ITEM_STATUS.TODO; task.phase = PHASE.PLAN; task.gate = GATE.G1_REVIEW; task.status = TASK_STATUS.ACTIVE; delete task.handoff; task.updatedAt = recordedAt; return task; };
+
+/* Task mutations: pure business rules shared by the local CLI, the fleet CLI and the fleet runner.
+ * They take in-memory state/tasks and plain input objects, mutate in place, and throw Error with the CLI message texts.
+ * Persistence, argument parsing and git lookups stay in the wrappers; the clock is the `recordedAt` parameter. */
+const DEFAULT_TASK_AREA = "root";
+const DEFAULT_TASK_BRANCH = "—";
+const SETTABLE_TASK_STATUSES = Object.freeze([TASK_STATUS.ACTIVE, TASK_STATUS.BLOCKED_ON_USER, TASK_STATUS.PAUSED]);
+const ADDABLE_EVIDENCE_KINDS = Object.freeze(EVIDENCE_KINDS.filter((kind) => kind !== EVIDENCE_KIND.APPROVAL));
+const taskArtifactPath = (id, name) => `.agents/data/tasks/${id}/${name}.md`;
+const auditedInput = (input) => input.mode === TRANSITION_MODE.AUDITED && text(input.reason?.trim()) && text(input.source?.trim());
+const diagnosticEvidence = (source, detail, recordedAt) => ({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, detail, recordedAt });
+
+/** Split a comma-separated option into trimmed non-empty entries; `undefined` stays `undefined`. */
+export const splitCsv = (value) => value === undefined ? undefined : value.split(",").map((entry) => entry.trim()).filter(Boolean);
+
+/** Validate `--switch-from` tokens (case-insensitive) against the actionable tasks; returns the canonical ids, de-duplicated. */
+export const acknowledgeSwitch = (state, tokens = []) => {
+  const actionable = Object.values(state.tasks)
+    .filter((existing) => nextAction(existing).classification === NEXT_ACTION.RUN_PHASE)
+    .map((existing) => existing.id)
+    .sort();
+  const actionableByLowercase = new Map(actionable.map((existing) => [existing.toLowerCase(), existing]));
+  const acknowledgedTokens = [...new Set(tokens.map((item) => item.trim()).filter(Boolean))];
+  const unknown = acknowledgedTokens.filter((token) => !actionableByLowercase.has(token.toLowerCase()));
+  if (unknown.length) throw new Error(`--switch-from must name only actionable task(s); not actionable: ${unknown.join(", ")}`);
+  return [...new Set(acknowledgedTokens.map((token) => actionableByLowercase.get(token.toLowerCase())))];
+};
+
+/** Create a task in `state`: normalises the title, rejects duplicate and case-colliding ids, validates the switch acknowledgement.
+ * input: id, title, type, language, risk, areas[], featureId, featureExists (false rejects), baseCommit, switchFrom[].
+ * Returns { task, acknowledged } where `acknowledged` are the prior tasks that received the resume diagnostic. */
+export const createTask = (state, input, recordedAt = new Date().toISOString()) => {
+  const { id, featureId } = input;
+  if (!id || !input.title) throw new Error("task create requires <task-id> and --title");
+  const title = normalizeTitle(input.title);
+  if (state.tasks[id] || state.archive?.[id]) throw new Error(`Task already exists: ${id}; use task next ${id} to resume it`);
+  const collision = [...Object.keys(state.tasks), ...Object.keys(state.archive ?? {})].find((existing) => existing.toLowerCase() === id.toLowerCase());
+  if (collision) throw new Error(`Task id collides case-insensitively with existing task: ${collision}`);
+  const acknowledgedIds = acknowledgeSwitch(state, input.switchFrom);
+  if (featureId && input.featureExists === false) throw new Error(`Unknown feature: ${featureId}`);
+  const task = {
+    id,
+    title,
+    ...(featureId ? { featureId } : {}),
+    type: input.type ?? TASK_TYPE.INFRA,
+    phase: PHASE.CLARIFY,
+    gate: GATE.G0_CONFIRM,
+    status: TASK_STATUS.ACTIVE,
+    language: input.language === LANGUAGE.EN ? LANGUAGE.EN : LANGUAGE.VI,
+    risk: input.risk ?? RISK_LEVEL.NORMAL,
+    areas: input.areas ?? [DEFAULT_TASK_AREA],
+    branch: DEFAULT_TASK_BRANCH,
+    artifacts: Object.fromEntries(ARTIFACTS.map((name) => [name, taskArtifactPath(id, name)])),
+    decisions: [],
+    tasks: [],
+    evidence: [],
+    createdAt: recordedAt,
+    updatedAt: recordedAt
+  };
+  if (input.baseCommit !== undefined) recordTaskCommit(task, TASK_COMMIT_FIELD.BASECOMMIT, input.baseCommit);
+  const acknowledged = acknowledgedIds.map((ack) => state.tasks[ack]);
+  for (const prior of acknowledged) {
+    const detail = `Switch acknowledged: created ${id} while ${prior.id} was actionable; ${prior.id} keeps its state — resume with task next ${prior.id}`;
+    prior.evidence.push(diagnosticEvidence(`task create ${id}`, detail, recordedAt));
+    prior.updatedAt = recordedAt;
+  }
+  state.tasks[id] = task;
+  return { task, acknowledged };
+};
+
+/** Set an active task's status (active | blocked_on_user | paused) with the audit, gate and pause rules.
+ * input: status, mode, reason, source, root (project root for the gate check). Returns the task. */
+export const setTaskStatus = (state, id, input, recordedAt = new Date().toISOString()) => {
+  const task = state.tasks[id];
+  const { status } = input;
+  if (!task || !SETTABLE_TASK_STATUSES.includes(status)) {
+    throw new Error(
+      "task status requires an active task id and --status active|blocked_on_user|paused; "
+      + "finishing a task uses task transition --to done or task archive"
+    );
+  }
+  const leavingGateWait = task.status === TASK_STATUS.BLOCKED_ON_USER && status !== TASK_STATUS.BLOCKED_ON_USER;
+  const recoveringGatelessWrap = leavingGateWait && task.phase === PHASE.WRAP && task.gate === GATE.NONE && status === TASK_STATUS.ACTIVE;
+  if (leavingGateWait && !recoveringGatelessWrap) {
+    if (!auditedInput(input)) {
+      throw new Error("Cancelling a human-gate wait requires --mode audited, --reason, and --source (e.g. the user's rejection message)");
+    }
+    task.evidence.push(diagnosticEvidence(input.source, `Cancelled gate wait at ${task.gate}: ${input.reason}`, recordedAt));
+  }
+  if (status === TASK_STATUS.PAUSED && task.status === TASK_STATUS.ACTIVE) {
+    if (!auditedInput(input)) throw new Error("Pausing an active task requires --mode audited, --reason, and --source");
+    task.evidence.push(diagnosticEvidence(input.source, `Paused while active: ${input.reason}`, recordedAt));
+  }
+  if (status === TASK_STATUS.BLOCKED_ON_USER) {
+    if (task.gate === GATE.NONE) throw new Error("Phase wrap has no human gate; continue wrap and finish with task transition --to done or task archive");
+    const errors = checkGate(input.root, state, id, task.gate).filter((item) => item.level === DIAGNOSTIC_LEVEL.ERROR);
+    if (errors.length) throw new Error(`Gate is not ready: ${errors.map((item) => `${item.code}: ${item.message}`).join("; ")}`);
+  }
+  if (leavingGateWait) delete task.legacyG2Wait;
+  task.status = status;
+  task.updatedAt = recordedAt;
+  return task;
+};
+
+/** Create or update an execution item. input: status, label, dependsOn[], ownedPaths[] (undefined leaves an existing field unchanged). */
+export const setItem = (task, itemId, input, recordedAt = new Date().toISOString()) => {
+  const { status, label, dependsOn, ownedPaths } = input;
+  if (!task || !itemId || !ITEM_STATUSES.includes(status)) throw new Error("task item requires active task id, item id, and valid --status");
+  const item = task.tasks.find((entry) => entry.id === itemId);
+  if (item) {
+    item.status = status;
+    if (label !== undefined) item.label = label;
+    if (dependsOn) item.dependsOn = dependsOn;
+    if (ownedPaths) item.ownedPaths = ownedPaths;
+  } else task.tasks.push({ id: itemId, label: label ?? itemId, status, ...(dependsOn ? { dependsOn } : {}), ...(ownedPaths ? { ownedPaths } : {}) });
+  readyTaskItems(task);
+  task.updatedAt = recordedAt;
+  return task;
+};
+
+/** Mark an execution item done with its integration evidence. input: integrationCommit, commitSha, assignmentId.
+ * Returns { task, alreadyDone } and leaves the task untouched when the item was already done. */
+export const completeItem = (task, itemId, input, recordedAt = new Date().toISOString()) => {
+  const item = task.tasks?.find((entry) => entry.id === itemId);
+  if (!item) throw new Error(`Unknown canonical item ${itemId}`);
+  if (item.status === ITEM_STATUS.DONE) return { task, alreadyDone: true };
+  if (!input?.integrationCommit || !input?.commitSha) throw new Error("Missing verified integration commit");
+  item.status = ITEM_STATUS.DONE;
+  const source = `Git integration ${input.integrationCommit} for ${input.assignmentId}; worker commit ${input.commitSha}`;
+  task.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, recordedAt });
+  task.updatedAt = recordedAt;
+  return { task, alreadyDone: false };
+};
+
+/** Create or update a decision. input: status, label, resolution (undefined leaves an existing field unchanged). */
+export const setDecision = (task, decisionId, input, recordedAt = new Date().toISOString()) => {
+  const { status, label, resolution } = input;
+  if (!task || !decisionId || !DECISION_STATUSES.includes(status)) throw new Error("decision set requires active task id, decision id, and valid --status");
+  const current = task.decisions.find((entry) => entry.id === decisionId);
+  if (current) {
+    current.status = status;
+    if (label !== undefined) current.label = label;
+    if (resolution !== undefined) current.resolution = resolution;
+  } else task.decisions.push({ id: decisionId, label: label ?? decisionId, status, resolution });
+  task.updatedAt = recordedAt;
+  return task;
+};
+
+/** Append non-approval evidence. input: kind, result, gate, area, source, detail (the wrapper supplies the default source). */
+export const addEvidence = (task, input, recordedAt = new Date().toISOString()) => {
+  const { kind, result, gate, area, source, detail } = input;
+  if (!task || !ADDABLE_EVIDENCE_KINDS.includes(kind) || !EVIDENCE_RESULTS.includes(result)) {
+    throw new Error("evidence add requires active task id, non-approval --kind, and valid --result; approvals use gate approve");
+  }
+  if (area && !task.areas.includes(area)) throw new Error(`Evidence area must belong to task.areas: ${area}`);
+  if (VERIFICATION_EVIDENCE_KINDS.includes(kind) && task.areas.length > 1 && !area) {
+    throw new Error("Test and lint evidence for multi-area tasks requires --area");
+  }
+  task.evidence.push({ kind, gate, area, result, source, detail, recordedAt });
+  task.updatedAt = recordedAt;
+  return task;
+};
+
+/** Add or update a task's entry (and its prerequisites) in a feature manifest. */
+export const upsertFeatureMember = (feature, taskId, dependsOn) => {
+  const entry = feature.tasks.find((item) => item.id === taskId);
+  if (entry) entry.dependsOn = dependsOn; else feature.tasks.push({ id: taskId, dependsOn });
+  return feature;
+};
+
+/** Link an active task to a feature. `listFeatures` lazily returns every feature manifest (for the one-feature-per-task rule).
+ * input: featureId, taskId (for the error text), dependsOn[]. Mutates the manifest and the task; returns the task. */
+export const linkFeatureTask = (feature, task, listFeatures, input, recordedAt = new Date().toISOString()) => {
+  if (!feature || !task) throw new Error(`Unknown feature or active task: ${input.featureId}/${input.taskId}`);
+  if (task.featureId && task.featureId !== feature.id) throw new Error(`Task belongs to another feature: ${task.id}`);
+  const claimedElsewhere = listFeatures().some((other) => other.id !== feature.id && other.tasks.some((entry) => entry.id === task.id));
+  if (claimedElsewhere) throw new Error(`Task belongs to another feature: ${task.id}`);
+  upsertFeatureMember(feature, task.id, input.dependsOn ?? []);
+  task.featureId = feature.id;
+  task.updatedAt = recordedAt;
+  return task;
+};
+
+/** Reject finishing a task whose feature manifest entry is missing or whose prerequisite tasks are not done. */
+export const assertFeaturePrerequisites = (state, task, feature) => {
+  if (!task) throw new Error("Unknown active task");
+  if (!task.featureId) return;
+  const member = feature?.tasks.find((entry) => entry.id === task.id);
+  if (!member) throw new Error(`Task is missing from feature manifest: ${task.id}`);
+  const waitingOn = member.dependsOn.filter((dependency) => (state.tasks[dependency] ?? state.archive?.[dependency])?.status !== TASK_STATUS.DONE);
+  if (waitingOn.length) throw new Error(`Feature prerequisites incomplete for ${task.id}: ${waitingOn.join(", ")}`);
+};
 
 export const recordLesson = (task, lesson, recordedAt = new Date().toISOString()) => { if (task.phase !== PHASE.WRAP || task.status !== TASK_STATUS.ACTIVE) throw new Error(`Lessons can only be recorded during active wrap: ${task.id}`); const current = task.lessons?.find((item) => item.id === lesson.id); const next = { ...lesson, taskId: task.id, recordedAt }; validateLesson(task.id, next); if (current) { const strip = (item) => { const { recordedAt, ...rest } = item; return rest; }; if (JSON.stringify(strip(current)) === JSON.stringify(strip(next))) return current; throw new Error(`Lesson already exists with different content: ${task.id}/${lesson.id}`); } task.lessons ??= []; task.lessons.push(next); task.lessonDisposition = { status: LESSON_DISPOSITION.CAPTURED, source: lesson.source, recordedAt }; task.updatedAt = recordedAt; return next; };
 export const recordNoLessons = (task, reason, source, recordedAt = new Date().toISOString()) => { if (task.phase !== PHASE.WRAP || task.status !== TASK_STATUS.ACTIVE) throw new Error(`Lesson disposition can only be recorded during active wrap: ${task.id}`); audited(reason, source); if (task.lessons?.length) throw new Error(`Task already has captured lessons: ${task.id}`); task.lessonDisposition = { status: LESSON_DISPOSITION.NONE, reason, source, recordedAt }; task.updatedAt = recordedAt; };

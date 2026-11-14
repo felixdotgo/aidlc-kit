@@ -3,13 +3,13 @@
  * AI-DLC lifecycle CLI. Parses argv, dispatches to the canonical state module,
  * and emits the JSON result with the nextAction for the lead.
  */
-import { acquireStateLock, approveAndAdvance, checkGate, closeTask, failEntry, handoffTask, listTaskSummaries, loadMemoryRegistry, loadState, loadTask, migrateState, nextAction, option, parseArguments, promoteAgenticMemory, rebuildLessonIndex, recordLesson, recordNoLessons, renderViews, reopenTask, retireAgenticMemory, rootOption, saveState, searchLessons, supersedeTask, transitionTask, validateArguments } from "./lib/runtime.mjs";
+import { acquireStateLock, approveAndAdvance, closeTask, failEntry, handoffTask, listTaskSummaries, loadMemoryRegistry, loadState, loadTask, migrateState, nextAction, option, parseArguments, promoteAgenticMemory, rebuildLessonIndex, recordLesson, recordNoLessons, renderViews, reopenTask, retireAgenticMemory, rootOption, saveState, searchLessons, supersedeTask, transitionTask, validateArguments } from "./lib/runtime.mjs";
 import { readLiveLease } from "./lib/loop-lease.mjs";
 import { listFeatures, loadFeature, readyFeatureTasks, saveFeature } from "./lib/feature-store.mjs";
-import { readyTaskItems, recordTaskCommit, normalizeTitle } from "./lib/store.mjs";
+import { addEvidence, assertFeaturePrerequisites, createTask, linkFeatureTask, readyTaskItems, recordTaskCommit, setDecision, setItem, setTaskStatus, splitCsv } from "./lib/store.mjs";
 import { headCommit } from "./lib/repo-head.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
-import { CLI_ACTION, CLI_GROUP, DECISION_STATUSES, DEFAULT_LESSON_PROMOTION, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, EVIDENCE_RESULTS, GATE, ITEM_STATUSES, LANGUAGE, NEXT_ACTION, PHASE, RISK_LEVEL, TASK_COMMIT_FIELD, TASK_STATUS, TASK_TYPE, TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS } from "./lib/constants/index.mjs";
+import { CLI_ACTION, CLI_GROUP, DEFAULT_LESSON_PROMOTION, DIAGNOSTIC_CODE, EVIDENCE_KIND, EVIDENCE_RESULT, PHASE, TASK_COMMIT_FIELD, TRANSITION_MODE } from "./lib/constants/index.mjs";
 
 try {
 requireLocalAuthority();
@@ -50,6 +50,8 @@ const schemas = {
   "memory retire": { minPositionals: 3, valueOptions: ["--reason", "--approved-by"], requiredOptions: ["--reason", "--approved-by"] },
   "gate approve": { minPositionals: 3, valueOptions: ["--gate", "--source"], requiredOptions: ["--gate", "--source"] }
 };
+/** Evidence source recorded by the local CLI when `evidence add` gets no --source. */
+const LOCAL_EVIDENCE_SOURCE = "local Node.js script";
 const usage = "Usage: state.mjs state migrate | task create|show|list|find|next|ready|status|item|transition|archive|handoff|close|supersede|reopen | feature create|show|ready|link | decision set | evidence add | lesson record|none|search|rebuild | memory list|promote|retire | gate approve";
 const schema = schemas[`${group ?? ""} ${action ?? ""}`];
 if (!schema) throw new Error(usage);
@@ -87,13 +89,8 @@ const persist = (tasks, rebuildLessons = false) => {
 const emit = (result, task) => console.log(JSON.stringify({ ok: true, ...(result === undefined ? {} : { result }), ...(warnings.length ? { warnings } : {}), ...(task ? { nextAction: nextAction(task, root) } : {}) }, null, 2));
 const respond = (task, result = {}) => emit({ task, ...result }, task);
 const requireFeaturePrerequisites = (task) => {
-  if (!task) throw new Error("Unknown active task");
-  if (!task.featureId) return;
-  const feature = loadFeature(root, task.featureId, state);
-  const member = feature?.tasks.find((entry) => entry.id === task.id);
-  if (!member) throw new Error(`Task is missing from feature manifest: ${task.id}`);
-  const waitingOn = member.dependsOn.filter((dependency) => (state.tasks[dependency] ?? state.archive?.[dependency])?.status !== TASK_STATUS.DONE);
-  if (waitingOn.length) throw new Error(`Feature prerequisites incomplete for ${task.id}: ${waitingOn.join(", ")}`);
+  const feature = task?.featureId ? loadFeature(root, task.featureId, state) : undefined;
+  assertFeaturePrerequisites(state, task, feature);
 };
 
 if (group === CLI_GROUP.STATE && action === CLI_ACTION.MIGRATE) {
@@ -127,53 +124,34 @@ if (group === CLI_GROUP.STATE && action === CLI_ACTION.MIGRATE) {
   if (!feature) throw new Error(`Unknown feature: ${id}`);
   emit(readyFeatureTasks(feature, state));
 } else if (group === CLI_GROUP.FEATURE && action === CLI_ACTION.LINK) {
-  const taskId = args[3]; const feature = loadFeature(root, id, state); const task = state.tasks[taskId];
-  if (!feature || !task) throw new Error(`Unknown feature or active task: ${id}/${taskId}`);
-  if (task.featureId && task.featureId !== id) throw new Error(`Task belongs to another feature: ${taskId}`);
-  if (listFeatures(root, state).some((other) => other.id !== id && other.tasks.some((entry) => entry.id === taskId))) throw new Error(`Task belongs to another feature: ${taskId}`);
-  const dependsOn = (option(parsed, "--depends-on") ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
-  const entry = feature.tasks.find((item) => item.id === taskId);
-  if (entry) entry.dependsOn = dependsOn; else feature.tasks.push({ id: taskId, dependsOn });
+  const taskId = args[3];
+  const feature = loadFeature(root, id, state);
+  const task = state.tasks[taskId];
+  const link = { featureId: id, taskId, dependsOn: splitCsv(option(parsed, "--depends-on")) ?? [] };
+  linkFeatureTask(feature, task, () => listFeatures(root, state), link, now());
   saveFeature(root, feature, state);
-  task.featureId = id; task.updatedAt = now(); persist([task]); respond(task, { feature });
+  persist([task]); respond(task, { feature });
 } else if (group === CLI_GROUP.TASK && action === CLI_ACTION.CREATE) {
-  const rawTitle = option(parsed, "--title");
-  if (!id || !rawTitle) throw new Error("task create requires <task-id> and --title");
-  // One line, markdown markers stripped, cut at a word boundary (≤ 100 chars), never rejected.
-  const title = normalizeTitle(rawTitle);
-  if (loadTask(root, id, state)) throw new Error(`Task already exists: ${id}; use task next ${id} to resume it`);
-  const collision = [...Object.keys(state.tasks), ...Object.keys(state.archive ?? {})].find((existing) => existing.toLowerCase() === id.toLowerCase());
-  if (collision) throw new Error(`Task id collides case-insensitively with existing task: ${collision}`);
-  const actionable = Object.values(state.tasks).filter((existing) => nextAction(existing, root).classification === NEXT_ACTION.RUN_PHASE).map((existing) => existing.id).sort();
-  const actionableByLowercase = new Map(actionable.map((existing) => [existing.toLowerCase(), existing]));
-  const acknowledgedTokens = [...new Set((option(parsed, "--switch-from") ?? "").split(",").map((item) => item.trim()).filter(Boolean))];
-  const unknownAcknowledgement = acknowledgedTokens.filter((ack) => !actionableByLowercase.has(ack.toLowerCase()));
-  if (unknownAcknowledgement.length) throw new Error(`--switch-from must name only actionable task(s); not actionable: ${unknownAcknowledgement.join(", ")}`);
-  const acknowledged = [...new Set(acknowledgedTokens.map((ack) => actionableByLowercase.get(ack.toLowerCase())))];
   const featureId = option(parsed, "--feature");
   const feature = featureId ? loadFeature(root, featureId, state) : undefined;
-  if (featureId && !feature) throw new Error(`Unknown feature: ${featureId}`);
-  const recordedAt = now();
-  const task = state.tasks[id] = {
-    id, title, featureId, type: option(parsed, "--type") ?? TASK_TYPE.INFRA, phase: PHASE.CLARIFY, gate: GATE.G0_CONFIRM, status: TASK_STATUS.ACTIVE,
-    language: option(parsed, "--language") === LANGUAGE.EN ? LANGUAGE.EN : LANGUAGE.VI, risk: option(parsed, "--risk") ?? RISK_LEVEL.NORMAL,
-    areas: (option(parsed, "--area") ?? "root").split(",").map((area) => area.trim()).filter(Boolean), branch: "—",
-    artifacts: { intent: `.agents/data/tasks/${id}/intent.md`, design: `.agents/data/tasks/${id}/design.md`, workplan: `.agents/data/tasks/${id}/workplan.md` },
-    decisions: [], tasks: [], evidence: [], createdAt: recordedAt, updatedAt: recordedAt
-  };
-  const baseCommit = option(parsed, "--base-commit") ?? headCommit(root);
-  if (baseCommit !== undefined) recordTaskCommit(task, TASK_COMMIT_FIELD.BASECOMMIT, baseCommit);
-  const acknowledgedTasks = acknowledged.map((ack) => state.tasks[ack]);
-  for (const prior of acknowledgedTasks) {
-    prior.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source: `task create ${id}`, detail: `Switch acknowledged: created ${id} while ${prior.id} was actionable; ${prior.id} keeps its state — resume with task next ${prior.id}`, recordedAt });
-    prior.updatedAt = recordedAt;
-  }
+  loadTask(root, id, state); // an unreadable archived record is reported before the duplicate-id check, as before
+  const { task, acknowledged } = createTask(state, {
+    id,
+    title: option(parsed, "--title"),
+    type: option(parsed, "--type"),
+    language: option(parsed, "--language"),
+    risk: option(parsed, "--risk"),
+    areas: splitCsv(option(parsed, "--area")),
+    featureId,
+    featureExists: featureId ? Boolean(feature) : undefined,
+    baseCommit: option(parsed, "--base-commit") ?? headCommit(root),
+    switchFrom: splitCsv(option(parsed, "--switch-from"))
+  }, now());
   if (feature) {
-    const dependsOn = (option(parsed, "--depends-on") ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
-    feature.tasks.push({ id, dependsOn });
+    feature.tasks.push({ id, dependsOn: splitCsv(option(parsed, "--depends-on")) ?? [] });
     saveFeature(root, feature, state);
   }
-  persist([task, ...acknowledgedTasks]); respond(task);
+  persist([task, ...acknowledged]); respond(task);
 } else if (group === CLI_GROUP.TASK && action === CLI_ACTION.TRANSITION) {
   const mode = option(parsed, "--mode"); const reason = option(parsed, "--reason"); const source = option(parsed, "--source");
   if (mode !== TRANSITION_MODE.AUDITED || !reason?.trim() || !source?.trim()) throw new Error("task transition requires --mode audited, --reason, and --source");
@@ -202,53 +180,37 @@ if (group === CLI_GROUP.STATE && action === CLI_ACTION.MIGRATE) {
   const task = reopenTask(state, id, option(parsed, "--to"), option(parsed, "--reason"), option(parsed, "--source"));
   persist([task]); respond(task);
 } else if (group === CLI_GROUP.TASK && action === CLI_ACTION.STATUS) {
-  const task = state.tasks[id]; const status = option(parsed, "--status");
-  if (!task || ![TASK_STATUS.ACTIVE, TASK_STATUS.BLOCKED_ON_USER, TASK_STATUS.PAUSED].includes(status)) throw new Error("task status requires an active task id and --status active|blocked_on_user|paused; finishing a task uses task transition --to done or task archive");
-  const leavingGateWait = task.status === TASK_STATUS.BLOCKED_ON_USER && status !== TASK_STATUS.BLOCKED_ON_USER;
-  const recoveringGatelessWrap = leavingGateWait && task.phase === PHASE.WRAP && task.gate === GATE.NONE && status === TASK_STATUS.ACTIVE;
-  if (leavingGateWait && !recoveringGatelessWrap) {
-    const mode = option(parsed, "--mode"); const reason = option(parsed, "--reason"); const cancelSource = option(parsed, "--source");
-    if (mode !== TRANSITION_MODE.AUDITED || !reason?.trim() || !cancelSource?.trim()) throw new Error("Cancelling a human-gate wait requires --mode audited, --reason, and --source (e.g. the user's rejection message)");
-    task.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source: cancelSource, detail: `Cancelled gate wait at ${task.gate}: ${reason}`, recordedAt: now() });
-  }
-  const enteringPause = status === TASK_STATUS.PAUSED && task.status === TASK_STATUS.ACTIVE;
-  if (enteringPause) {
-    const mode = option(parsed, "--mode"); const reason = option(parsed, "--reason"); const pauseSource = option(parsed, "--source");
-    if (mode !== TRANSITION_MODE.AUDITED || !reason?.trim() || !pauseSource?.trim()) throw new Error("Pausing an active task requires --mode audited, --reason, and --source");
-    task.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source: pauseSource, detail: `Paused while active: ${reason}`, recordedAt: now() });
-  }
-  if (status === TASK_STATUS.BLOCKED_ON_USER) {
-    if (task.gate === GATE.NONE) throw new Error("Phase wrap has no human gate; continue wrap and finish with task transition --to done or task archive");
-    const errors = checkGate(root, state, id, task.gate).filter((item) => item.level === DIAGNOSTIC_LEVEL.ERROR);
-    if (errors.length) throw new Error(`Gate is not ready: ${errors.map((item) => `${item.code}: ${item.message}`).join("; ")}`);
-  }
-  if (leavingGateWait) delete task.legacyG2Wait;
-  task.status = status; task.updatedAt = now(); persist([task]); respond(task);
+  const task = setTaskStatus(state, id, {
+    status: option(parsed, "--status"),
+    mode: option(parsed, "--mode"),
+    reason: option(parsed, "--reason"),
+    source: option(parsed, "--source"),
+    root
+  }, now());
+  persist([task]); respond(task);
 } else if (group === CLI_GROUP.TASK && action === CLI_ACTION.ITEM) {
-  const itemId = args[3]; const task = state.tasks[id]; const status = option(parsed, "--status");
-  if (!task || !itemId || !ITEM_STATUSES.includes(status)) throw new Error("task item requires active task id, item id, and valid --status");
-  const item = task.tasks.find((entry) => entry.id === itemId);
-  const dependsOn = parsed.present.has("--depends-on") ? (option(parsed, "--depends-on") ?? "").split(",").map((entry) => entry.trim()).filter(Boolean) : undefined;
-  const ownedPaths = parsed.present.has("--owns") ? (option(parsed, "--owns") ?? "").split(",").map((entry) => entry.trim()).filter(Boolean) : undefined;
-  if (item) { item.status = status; if (parsed.present.has("--label")) item.label = option(parsed, "--label"); if (dependsOn) item.dependsOn = dependsOn; if (ownedPaths) item.ownedPaths = ownedPaths; }
-  else task.tasks.push({ id: itemId, label: option(parsed, "--label") ?? itemId, status, ...(dependsOn ? { dependsOn } : {}), ...(ownedPaths ? { ownedPaths } : {}) });
-  readyTaskItems(task);
-  task.updatedAt = now(); persist([task]); respond(task);
+  const input = {
+    status: option(parsed, "--status"),
+    label: option(parsed, "--label"),
+    dependsOn: splitCsv(option(parsed, "--depends-on")),
+    ownedPaths: splitCsv(option(parsed, "--owns"))
+  };
+  const task = setItem(state.tasks[id], args[3], input, now());
+  persist([task]); respond(task);
 } else if (group === CLI_GROUP.DECISION && action === CLI_ACTION.SET) {
-  const decisionId = args[3]; const task = state.tasks[id]; const status = option(parsed, "--status");
-  if (!task || !decisionId || !DECISION_STATUSES.includes(status)) throw new Error("decision set requires active task id, decision id, and valid --status");
-  const current = task.decisions.find((entry) => entry.id === decisionId);
-  if (current) { current.status = status; if (parsed.present.has("--label")) current.label = option(parsed, "--label"); if (parsed.present.has("--resolution")) current.resolution = option(parsed, "--resolution"); }
-  else task.decisions.push({ id: decisionId, label: option(parsed, "--label") ?? decisionId, status, resolution: option(parsed, "--resolution") });
-  task.updatedAt = now(); persist([task]); respond(task);
+  const input = { status: option(parsed, "--status"), label: option(parsed, "--label"), resolution: option(parsed, "--resolution") };
+  const task = setDecision(state.tasks[id], args[3], input, now());
+  persist([task]); respond(task);
 } else if (group === CLI_GROUP.EVIDENCE && action === CLI_ACTION.ADD) {
-  const task = state.tasks[id]; const kind = option(parsed, "--kind"); const result = option(parsed, "--result");
-  if (!task || ![EVIDENCE_KIND.SPEC, EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT, EVIDENCE_KIND.REVIEW, EVIDENCE_KIND.DIAGNOSTIC].includes(kind) || !EVIDENCE_RESULTS.includes(result)) throw new Error("evidence add requires active task id, non-approval --kind, and valid --result; approvals use gate approve");
-  const area = option(parsed, "--area");
-  if (area && !task.areas.includes(area)) throw new Error(`Evidence area must belong to task.areas: ${area}`);
-  if (VERIFICATION_EVIDENCE_KINDS.includes(kind) && task.areas.length > 1 && !area) throw new Error("Test and lint evidence for multi-area tasks requires --area");
-  task.evidence.push({ kind, gate: option(parsed, "--gate"), area, result, source: option(parsed, "--source") ?? "local Node.js script", detail: option(parsed, "--detail"), recordedAt: now() });
-  task.updatedAt = now(); persist([task]); respond(task);
+  const task = addEvidence(state.tasks[id], {
+    kind: option(parsed, "--kind"),
+    result: option(parsed, "--result"),
+    gate: option(parsed, "--gate"),
+    area: option(parsed, "--area"),
+    source: option(parsed, "--source") ?? LOCAL_EVIDENCE_SOURCE,
+    detail: option(parsed, "--detail")
+  }, now());
+  persist([task]); respond(task);
 } else if (group === CLI_GROUP.LESSON && action === CLI_ACTION.RECORD) {
   const lessonId = args[3]; const task = state.tasks[id];
   if (!task || !lessonId) throw new Error("lesson record requires active task id and lesson id");

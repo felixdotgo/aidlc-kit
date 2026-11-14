@@ -125,3 +125,25 @@ export const approveAndAdvance = (root: string, state: WorkflowState, taskId: st
 export const formatDiagnostics = (diagnostics: Diagnostic[]): string => canonical.formatDiagnostics(diagnostics);
 export const gateView = (task: TaskState, diagnostics: Diagnostic[]): GateView => canonical.gateView(task, diagnostics);
 export const formatGateView = (task: TaskState, diagnostics: Diagnostic[], format?: GateViewFormat): string => canonical.formatGateView(task, diagnostics, format);
+/* Task mutations */
+export interface CreateTaskInput {
+  id: string; title: string; type?: string; language?: string; risk?: string; areas?: string[]; featureId?: string;
+  featureExists?: boolean; baseCommit?: string; switchFrom?: string[];
+}
+export interface SetTaskStatusInput { status: string; mode?: string; reason?: string; source?: string; root?: string }
+export interface SetItemInput { status: string; label?: string; dependsOn?: string[]; ownedPaths?: string[] }
+export interface CompleteItemInput { integrationCommit?: string; commitSha?: string; assignmentId?: string }
+export interface SetDecisionInput { status: string; label?: string; resolution?: string }
+export interface AddEvidenceInput { kind: string; result: string; gate?: string; area?: string; source: string; detail?: string }
+export interface FeatureManifest { schemaVersion?: number; id: string; integrationBranch?: string; tasks: Array<{ id: string; dependsOn: string[] }> }
+export const splitCsv = (value: string | undefined): string[] | undefined => canonical.splitCsv(value);
+export const acknowledgeSwitch = (state: WorkflowState, tokens?: string[]): string[] => canonical.acknowledgeSwitch(state, tokens);
+export const createTask = (state: WorkflowState, input: CreateTaskInput, recordedAt?: string): { task: TaskState; acknowledged: TaskState[] } => canonical.createTask(state, input, recordedAt);
+export const setTaskStatus = (state: WorkflowState, id: string, input: SetTaskStatusInput, recordedAt?: string): TaskState => canonical.setTaskStatus(state, id, input, recordedAt);
+export const setItem = (task: TaskState | undefined, itemId: string | undefined, input: SetItemInput, recordedAt?: string): TaskState => canonical.setItem(task, itemId, input, recordedAt);
+export const completeItem = (task: TaskState, itemId: string, input: CompleteItemInput, recordedAt?: string): { task: TaskState; alreadyDone: boolean } => canonical.completeItem(task, itemId, input, recordedAt);
+export const setDecision = (task: TaskState | undefined, decisionId: string | undefined, input: SetDecisionInput, recordedAt?: string): TaskState => canonical.setDecision(task, decisionId, input, recordedAt);
+export const addEvidence = (task: TaskState | undefined, input: AddEvidenceInput, recordedAt?: string): TaskState => canonical.addEvidence(task, input, recordedAt);
+export const upsertFeatureMember = (feature: FeatureManifest, taskId: string, dependsOn: string[]): FeatureManifest => canonical.upsertFeatureMember(feature, taskId, dependsOn);
+export const linkFeatureTask = (feature: FeatureManifest | undefined, task: TaskState | undefined, listFeatures: () => FeatureManifest[], input: { featureId: string; taskId: string; dependsOn?: string[] }, recordedAt?: string): TaskState => canonical.linkFeatureTask(feature, task, listFeatures, input, recordedAt);
+export const assertFeaturePrerequisites = (state: WorkflowState, task: TaskState | undefined, feature: FeatureManifest | undefined): void => canonical.assertFeaturePrerequisites(state, task, feature);
