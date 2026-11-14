@@ -15,14 +15,20 @@
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isLoopProvider } from "./loop-drivers.mjs";
+import { defaultWorkerImageTag } from "./loop-worker-image.mjs";
 import { envWithModel, providerOf, requiresModel } from "./loop-providers.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
 import { ENV, ENV_SOURCE, LOOP_MODE, LOOP_ROLE, PROBLEM_LEVEL } from "./constants/index.mjs";
 
 export const DEFAULT_ENV_FILE = ".agents/loop.env";
+/** Source label of a value passed programmatically (tests, callers); it beats every other source. */
+export const SOURCE_EXPLICIT = "explicit";
+const LINUX_PLATFORM = "linux";
+const DOCKER_COMMAND = "docker";
+const WORKTREES_DIR_NAME = "aidlc-local-worktrees";
 const KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_FILE_BYTES = 1024 * 1024;
 /** The only values a report may show; every other variable (any env-file key) is "set"/"missing". */
@@ -163,6 +169,29 @@ export function agentModel({ agentId, provider, models, env = process.env }) {
   return providerOf(provider).defaultModel(env);
 }
 
+const nonEmpty = (value) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+
+/**
+ * The single resolver of the worker image of one provider, highest priority first:
+ * `explicit` (docker.images[provider], docker.image) > the environment (`AIDLC_WORKER_DOCKER_IMAGE`: the shell, then the
+ * env file, both already merged into `env`) > `config.loop.workerImage[provider]` (`workerImages`) > the content-addressed default.
+ * Returns `{ image, source }`; `source` is `explicit`, `shell`/`file` (see `envSources`), `config` or `derived`.
+ */
+export function resolveWorkerImage({ provider, env = process.env, envSources = {}, workerImages = {}, explicit, root } = {}) {
+  const given = nonEmpty(explicit);
+  if (given) return { image: given, source: SOURCE_EXPLICIT };
+  const fromEnv = nonEmpty(env[ENV.AIDLC_WORKER_DOCKER_IMAGE]);
+  if (fromEnv) return { image: fromEnv, source: envSources[ENV.AIDLC_WORKER_DOCKER_IMAGE] ?? ENV_SOURCE.SHELL };
+  const fromConfig = nonEmpty(workerImages?.[provider]);
+  if (fromConfig) return { image: fromConfig, source: ENV_SOURCE.CONFIG };
+  return { image: defaultWorkerImageTag(provider, { root, env }), source: ENV_SOURCE.DERIVED };
+}
+
+/** The directory of the local worker worktrees: `explicit` > `AIDLC_LOCAL_WORKTREES_ROOT` > a directory under the OS temp dir. */
+export function resolveWorktreesRoot({ explicit, env = process.env } = {}) {
+  return resolve(explicit ?? env[ENV.AIDLC_LOCAL_WORKTREES_ROOT] ?? join(tmpdir(), WORKTREES_DIR_NAME));
+}
+
 /** True when `command` resolves on PATH (PATHEXT-aware on Windows). */
 export function hasCommand(command, env = process.env) {
   const exts = process.platform === "win32" ? (env[ENV.PATHEXT] ?? ".EXE;.CMD;.BAT").split(";") : [""];
@@ -182,7 +211,7 @@ const gitignored = (root, envFile) => {
  * process (file + derived); shell keys are left untouched. `problems` with level
  * `error` must stop the daemon before it starts.
  */
-export function loadLoopEnv({ root, config, env = process.env, home = homedir(), commandExists = hasCommand } = {}) {
+export function loadLoopEnv({ root, config, env = process.env, home = homedir(), commandExists = hasCommand, platform = process.platform } = {}) {
   root = resolve(root ?? ".");
   const problems = [], notes = [];
   const context = { root, env, home, problems, notes };
@@ -288,7 +317,9 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
     }
   }
 
-  if (mode === LOOP_MODE.LOCAL && !commandExists("docker", merged)) problems.push({ level: PROBLEM_LEVEL.WARNING, key: "", message: "docker was not found on PATH; local workers run in Docker during the build phase" });
+  const localWorkers = mode === LOOP_MODE.LOCAL && providers.workers.length > 0;
+  if (localWorkers && platform !== LINUX_PLATFORM) problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: `local workers are not supported on ${platform}: the build phase needs a Linux host with Docker; use fleet mode or a Linux host` });
+  if (mode === LOOP_MODE.LOCAL && !commandExists(DOCKER_COMMAND, merged)) problems.push({ level: localWorkers ? PROBLEM_LEVEL.ERROR : PROBLEM_LEVEL.WARNING, key: "", message: "docker was not found on PATH; local workers run in Docker during the build phase" });
   for (const key of [ENV.AIDLC_WORKER_DOCKER_IMAGE, ENV.AIDLC_LOCAL_WORKTREES_ROOT, ...fileKeys]) if (merged[key]) keys.add(key);
 
   const entries = [...keys].map((key) => {
@@ -297,6 +328,12 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
     return { key, set: present, source: present ? sources[key] ?? ENV_SOURCE.SHELL : null, secret, ...(present && !secret ? { value: merged[key] } : {}) };
   });
   for (const entry of modelEntries) entries.push(entry);
+  if (localWorkers) {
+    for (const provider of providers.workers) {
+      const resolved = resolveWorkerImage({ provider, env: merged, envSources: sources, workerImages: config?.loop?.workerImage, root });
+      entries.push({ key: `image.${provider}`, set: true, source: resolved.source, secret: false, value: resolved.image });
+    }
+  }
   // Worker keys detected from another tool's config reach Docker workers only, never the
   // host lead (a claude/codex lead would otherwise switch from its own login to API-key
   // billing). Env-file keys are explicit, like shell exports, and reach the lead too.

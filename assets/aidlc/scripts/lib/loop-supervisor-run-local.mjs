@@ -1,7 +1,6 @@
 import { digestJson as digest } from "./util.mjs";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { requireLocalAuthority } from "./authority.mjs";
 import { runAgentTurn, isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { readLoopRecord, runLoop, validateRoot } from "./loop-runtime.mjs";
@@ -10,11 +9,11 @@ import { createLocalSupervisorAdapter } from "./loop-supervisor-local.mjs";
 import { pathsOverlap, readyTaskItems, selectBuildBatch } from "./store.mjs";
 import { runLocalWorkerBatch } from "./loop-local-workers.mjs";
 import { ASSIGNMENT_STATE_LABELS, effectiveAssignmentState, reconcileLocalAssignments } from "./assignment-store.mjs";
-import { ensureWorkerImage, defaultWorkerImageTag } from "./loop-worker-image.mjs";
+import { ensureWorkerImage } from "./loop-worker-image.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
-import { agentModel } from "./loop-env.mjs";
+import { agentModel, resolveWorkerImage, resolveWorktreesRoot } from "./loop-env.mjs";
 import { envWithModel, providerOf } from "./loop-providers.mjs";
-import { COMMAND_TIMEOUT_MS, CLAIM_STATUS, ENV, ID_PATTERN, ITEM_STATUS, LOOP_EVENT, LOOP_MODE, LOOP_ROLE, LOOP_RUN_MODE, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
+import { COMMAND_TIMEOUT_MS, CLAIM_STATUS, ID_PATTERN, ITEM_STATUS, LOOP_EVENT, LOOP_MODE, LOOP_ROLE, LOOP_RUN_MODE, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
 const COMMAND_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 
@@ -93,7 +92,7 @@ export async function dispatchLocalBuild({ root, taskId, task, workers, images =
   // has to build the worker image by hand.
   const resolvedImages = {};
   for (const provider of new Set(jobs.map((job) => job.agent))) {
-    resolvedImages[provider] = ensureImage({ root, provider, image: images[provider] ?? defaultWorkerImageTag(provider), onEvent });
+    resolvedImages[provider] = ensureImage({ root, provider, image: resolveWorkerImage({ provider, explicit: images[provider], root }).image, onEvent });
   }
   const completed = await runBatch({ root, taskId, jobs, worktreesRoot, docker: { images: resolvedImages, credentials }, onEvent, signal: cancelSignal });
   for (const result of completed) markDone(root, taskId, result.itemId);
@@ -115,14 +114,14 @@ export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, 
   for (const [id, provider] of Object.entries(workers)) if (!ID_PATTERN.test(id) || !isLoopProvider(provider)) throw new Error(`invalid local worker: ${id}`);
   const adapter = createLocalSupervisorAdapter({ root, taskId, onWarning: onEvent });
   const getRecord = () => readLoopRecord(root, taskId);
-  const images = Object.fromEntries([...new Set(Object.values(workers))].map((provider) => [provider, docker?.images?.[provider] ?? docker?.image ?? workerImages?.[provider] ?? process.env[ENV.AIDLC_WORKER_DOCKER_IMAGE] ?? defaultWorkerImageTag(provider)]));
+  const images = Object.fromEntries([...new Set(Object.values(workers))].map((provider) => [provider, resolveWorkerImage({ provider, workerImages, explicit: docker?.images?.[provider] ?? docker?.image, root }).image]));
   // Credential keys per worker: an opencode worker's key follows its own resolved
   // model prefix, so different workers of the same provider may need different keys.
   const credentials = docker?.credentials ?? Object.fromEntries(Object.entries(workers).map(([id, provider]) => [id, workerCredentialKeys(provider, envWithModel(provider, process.env, agentModel({ agentId: id, provider, models }) ?? process.env[providerOf(provider).modelEnv] ?? ""))]));
   // The lead's own model reaches the driver via this env; process.env is never mutated.
   const leadModel = agentModel({ agentId: LOOP_ROLE.LEAD, provider: agent, models });
   const leadEnv = leadModel ? envWithModel(agent, process.env, leadModel) : process.env;
-  const worktrees = resolve(worktreesRoot ?? process.env[ENV.AIDLC_LOCAL_WORKTREES_ROOT] ?? join(tmpdir(), "aidlc-local-worktrees"));
+  const worktrees = resolveWorktreesRoot({ explicit: worktreesRoot });
   const execute = async (mode) => {
     requireLocalAuthority();
     const record = getRecord();

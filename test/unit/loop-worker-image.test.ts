@@ -8,9 +8,9 @@ const loadImage = async (): Promise<any> => import(resolve("dist/assets/.agents/
 
 test("worker image default tag, validation, and Dockerfile path follow the provider convention", async () => {
   const { defaultWorkerImageTag, validWorkerImageTag, workerDockerfilePath } = await loadImage();
-  assert.equal(defaultWorkerImageTag("opencode"), "aidlc-worker-opencode:local");
-  assert.equal(defaultWorkerImageTag("codex"), "aidlc-worker-codex:local");
-  assert.equal(defaultWorkerImageTag("claude"), "aidlc-worker-claude:local");
+  assert.match(defaultWorkerImageTag("opencode"), /^aidlc-worker-opencode:[0-9a-f]{12}$/);
+  assert.match(defaultWorkerImageTag("codex"), /^aidlc-worker-codex:[0-9a-f]{12}$/);
+  assert.match(defaultWorkerImageTag("claude"), /^aidlc-worker-claude:[0-9a-f]{12}$/);
   assert.equal(validWorkerImageTag("aidlc-worker-opencode:local"), true);
   assert.equal(validWorkerImageTag("bad tag!"), false);
   assert.equal(validWorkerImageTag(undefined), false);

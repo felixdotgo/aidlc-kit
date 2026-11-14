@@ -113,10 +113,10 @@ test("fleet worker resolves its provider from the worker mapping and builds the 
     const lines = docker.lines();
     const build = lines.findIndex((line) => line.startsWith("build "));
     assert.ok(build >= 0, "missing default image was not built");
-    assert.match(lines[build]!, /-t aidlc-worker-claude:local /);
-    assert.ok(lines.slice(build).includes("image inspect --format {{.Id}} aidlc-worker-claude:local"));
+    assert.match(lines[build]!, /-t aidlc-worker-claude:[0-9a-f]{12} /);
+    assert.ok(lines.slice(build).some((line) => /^image inspect --format \{\{\.Id\}\} aidlc-worker-claude:[0-9a-f]{12}$/.test(line)));
     assert.match(lines.find((line) => line.startsWith("run "))!, /--env ANTHROPIC_API_KEY .*--entrypoint claude /);
-    assert.ok(events.some((event) => event.type === "worker_image_build" && event.image === "aidlc-worker-claude:local"));
+    assert.ok(events.some((event) => event.type === "worker_image_build" && /^aidlc-worker-claude:[0-9a-f]{12}$/.test(event.image)));
     assert.ok(events.some((event) => event.status === "idle"));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
