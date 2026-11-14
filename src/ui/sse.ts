@@ -1,10 +1,9 @@
 /** `/api/events`: the loop event logs as a Server-Sent Events stream. */
 import { lstatSync, statSync, type Stats } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { readRange } from "./files.js";
+import { readRange, SAFE_PATH_STATUS, safeTaskPath } from "./files.js";
 import { HTTP_STATUS, sendJson } from "./http.js";
-import { join } from "node:path";
-import { eventsLogPath, legacyTaskEventsDir, legacyTaskEventsLogPath, loopDataDir, TASK_ID_PATTERN, taskEventsLogPath, taskRuntimeDir, tasksDataDir, type UiOptions } from "./options.js";
+import { eventsLogPath, legacyTaskEventsDir, legacyTaskEventsLogPath, loopDataDir, TASK_ID_PATTERN, taskEventsLogPath, type UiOptions } from "./options.js";
 
 /** On a fresh connection the SSE stream replays at most this many lines. */
 export const SSE_REPLAY_LINES = 200;
@@ -103,8 +102,10 @@ const regularFile = (path: string): Stats | undefined => { try { const stat = ls
  * generation) exists; otherwise the pre-runtime `.agents/data/loop/events/`
  * copy is read until `loop migrate-data` has moved it. */
 const taskLogFiles = (root: string, taskId: string): { path: string; rotated: string; stat: (path: string) => Stats | undefined } => {
-  const runtime = taskRuntimeDir(root, taskId);
-  const runtimeDirs = (): boolean => realDirectory(tasksDataDir(root)) && realDirectory(join(tasksDataDir(root), taskId)) && realDirectory(runtime);
+  const runtimeDirs = (): boolean => {
+    const found = safeTaskPath(root, taskId);
+    return found.status === SAFE_PATH_STATUS.OK && realDirectory(found.path);
+  };
   const legacyDirs = (): boolean => realDirectory(loopDataDir(root)) && realDirectory(legacyTaskEventsDir(root));
   const current = taskEventsLogPath(root, taskId);
   if (runtimeDirs() && (regularFile(current) || regularFile(`${current}.1`))) return { path: current, rotated: `${current}.1`, stat: (file) => runtimeDirs() ? regularFile(file) : undefined };

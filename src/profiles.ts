@@ -3,9 +3,10 @@
  * every nested section (loop, tracker, MCP, risk, context), and resolves the
  * effective configuration by merging built-in and local profiles.
  */
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { CONTEXT_MAX_CHARS, LOOP_LIMIT_BOUNDS, LOOP_MODE, LOOP_MODES, LOOP_POLL_MS, LOOP_PROVIDERS, MCP_POLL_MS, OPENCODE_MODEL_PATTERN, PHASES, PROVIDER, RISK_LEVEL, RISK_LEVELS, STATE_MUTATION_MODE, TRACKER_PROVIDER, TRACKER_WORKFLOWS, WORK_ITEM_PROVIDER } from "./model.js";
+import { isRealPathInside, normalizeProjectRelative } from "./project-path.js";
 import type { AgentId, CommandSpec, LoopConfig, LoopAgent, LoopLimits, LoopProviderEntry, McpConfig, Profile, ProjectConfig, RiskLevel, StateMutationMode, TrackerConfig } from "./model.js";
 
 const LOOP_CONFIG_KEYS = Object.freeze(["mode", "lead", "workers", "workerImage", "pollMs", "limits"]);
@@ -114,11 +115,7 @@ const commands = (value: unknown, label: string): Record<string, CommandSpec> =>
   return Object.fromEntries(Object.entries(object(value, label)).map(([key, item]) => [key, command(item, `${label}.${key}`)]));
 };
 
-const safeRelative = (path: string, label: string): string => {
-  const cleaned = normalize(path);
-  if (isAbsolute(cleaned) || cleaned === ".." || cleaned.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`)) throw new Error(`${label} must stay inside the project`);
-  return cleaned;
-};
+const safeRelative = (path: string, label: string): string => normalizeProjectRelative(path, `${label} must stay inside the project`);
 
 const tracker = (value: unknown): TrackerConfig | undefined => {
   if (value === undefined) return undefined;
@@ -229,7 +226,7 @@ export const loadProjectConfig = (root: string): ProjectConfig => {
 const readLocalProfile = (root: string, id: string): Profile | undefined => {
   const path = join(resolve(root), ".agents/project/profiles", safeRelative(id, "profile id"), "profile.json");
   if (!existsSync(path)) return undefined;
-  if (lstatSync(path).isSymbolicLink() || !realpathSync(path).startsWith(`${realpathSync(resolve(root))}${process.platform === "win32" ? "\\" : "/"}`)) throw new Error(`Profile escapes the project: ${id}`);
+  if (!isRealPathInside(realpathSync(resolve(root)), path)) throw new Error(`Profile escapes the project: ${id}`);
   return validateProfile(JSON.parse(readFileSync(path, "utf8")), id);
 };
 
@@ -273,10 +270,7 @@ export const resolveEffectiveConfig = (root: string, config: ProjectConfig) => {
 export const includedRuleFiles = (root: string, patterns: string[]): string[] => {
   const project = resolve(root);
   const realProject = realpathSync(project);
-  const inside = (path: string): boolean => {
-    if (lstatSync(path).isSymbolicLink()) return false;
-    return realpathSync(path).startsWith(`${realProject}${process.platform === "win32" ? "\\" : "/"}`);
-  };
+  const inside = (path: string): boolean => isRealPathInside(realProject, path);
   const files = new Set<string>();
   for (const pattern of patterns) {
     const safe = safeRelative(pattern, "rule include");

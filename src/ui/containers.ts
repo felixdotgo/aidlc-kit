@@ -18,10 +18,10 @@
 import { execFile } from "node:child_process";
 import { lstatSync, readFileSync, type Stats } from "node:fs";
 import { hostname } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { ENV } from "../model.js";
 import { readUiState, readUiTask } from "./data.js";
-import { readRange } from "./files.js";
+import { readRange, SAFE_PATH_STATUS, safeTaskPath } from "./files.js";
 import { HTTP_STATUS } from "./http.js";
 import { TASK_ID_PATTERN, type UiOptions } from "./options.js";
 
@@ -69,6 +69,7 @@ export interface ContainerLogResult { status: typeof HTTP_STATUS.OK | typeof HTT
  * ------------------------------------------------------------------------- */
 
 class SymlinkRefused extends Error {}
+const WORKERS_DIR = "workers";
 
 /** `lstat` that reads a missing entry as undefined and refuses a symlink. */
 const lstatNoFollow = (path: string): Stats | undefined => {
@@ -84,10 +85,11 @@ const lstatNoFollow = (path: string): Stats | undefined => {
 
 /** `.agents/data/tasks/<taskId>/runtime/workers`, every component checked for symlinks. */
 export const workerLogDirectory = (root: string, taskId: string): string => {
-  if (!ID_PATTERN.test(taskId)) throw new Error("Invalid task id");
-  let path = resolve(root);
-  for (const part of [".agents", "data", "tasks", taskId, "runtime", "workers"]) { path = join(path, part); lstatNoFollow(path); }
-  return path;
+  const found = safeTaskPath(root, taskId, WORKERS_DIR);
+  if (found.status === SAFE_PATH_STATUS.INVALID_ID) throw new Error("Invalid task id");
+  if (found.status === SAFE_PATH_STATUS.SYMLINK) throw new SymlinkRefused(`Path crosses a symlink: ${found.path}`);
+  if (found.status === SAFE_PATH_STATUS.UNREADABLE) throw found.error;
+  return found.path;
 };
 export const workerIndexPath = (root: string, taskId: string): string => join(workerLogDirectory(root, taskId), "index.json");
 export const workerLogPath = (root: string, taskId: string, assignmentId: string, generation = 0): string => {

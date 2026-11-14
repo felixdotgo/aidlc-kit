@@ -24,11 +24,11 @@
  * diff/textconv, a timeout, and output caps.
  */
 import { execFile } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
 import { CLAIM_STATUS, ID_PATTERN, LOOP_MODE } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
 import { fleetGate, readUiState, readUiTask } from "./data.js";
+import { SAFE_PATH_STATUS, safeTaskPath, walkNoSymlinks, type SafePathResult } from "./files.js";
 import { HTTP_STATUS } from "./http.js";
 import { scrubbedEnv, uiMode, type UiOptions } from "./options.js";
 import { CHANGE_FILE_STATUS, CHANGE_SOURCE, DIFF_WHITESPACE } from "./ui-constants.js";
@@ -249,25 +249,22 @@ const commitItem = async (root: string, itemId: string, recorded: string, flags:
 
 interface AssignmentRecord { itemId?: unknown; workerId?: unknown; state?: unknown; attempt?: unknown; commit?: unknown; baseCommit?: unknown; integrationCommit?: unknown }
 
-/** Walk `parts` under `root`, refusing symlinked components; `undefined` when a component is missing. */
-const safeFile = (root: string, parts: string[]): { path: string } | { error: string } | undefined => {
-  let path = resolve(root);
-  for (const part of parts) {
-    path = join(path, part);
-    try { if (lstatSync(path).isSymbolicLink()) return { error: "Assignment records path crosses a symlink; ignored" }; }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      return { error: "Assignment records are unreadable" };
-    }
-  }
-  return { path };
+const SYMLINK_NOTE = "Assignment records path crosses a symlink; ignored";
+const UNREADABLE_NOTE = "Assignment records are unreadable";
+
+/** Maps a symlink-refusing walk to a usable path, a note, or `undefined` when a component is missing. */
+const assignmentFile = (found: SafePathResult): { path: string } | { error: string } | undefined => {
+  if (found.status === SAFE_PATH_STATUS.OK) return { path: found.path };
+  if (found.status === SAFE_PATH_STATUS.MISSING || found.status === SAFE_PATH_STATUS.INVALID_ID) return undefined;
+  return { error: found.status === SAFE_PATH_STATUS.SYMLINK ? SYMLINK_NOTE : UNREADABLE_NOTE };
 };
 
 /** Local assignment records (read-only): the task's `runtime/assignments.json`,
  * else the pre-runtime `.agents/data/loop/assignments/<task>.json` until
  * `loop migrate-data` has moved it. Refuses symlinked path components like `assignmentPath`. */
 const readAssignments = (root: string, taskId: string): { records: AssignmentRecord[] } | { error: string } | undefined => {
-  const found = safeFile(root, [".agents", "data", "tasks", taskId, "runtime", "assignments.json"]) ?? safeFile(root, [".agents", "data", "loop", "assignments", `${taskId}.json`]);
+  const found = assignmentFile(safeTaskPath(root, taskId, "assignments.json"))
+    ?? assignmentFile(walkNoSymlinks(root, [".agents", "data", "loop", "assignments", `${taskId}.json`]));
   if (!found) return undefined;
   if ("error" in found) return found;
   const { path } = found;
