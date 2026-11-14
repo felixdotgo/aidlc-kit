@@ -17,11 +17,12 @@ import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, ren
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { taskRuntimeDir } from "./task-runtime.mjs";
+import { ID_PATTERN, LOOP_MODE } from "./constants/index.mjs";
 
 export const WORKER_LOG_MAX_BYTES = 5 * 1024 * 1024;
 export const WORKER_INDEX_MAX_ENTRIES = 500;
-const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const MODES = new Set(["local", "fleet"]);
+const WORKER_LOG_FILE_MODE = 0o644;
+const MODES = new Set([LOOP_MODE.LOCAL, LOOP_MODE.FLEET]);
 const safeId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`); return value; };
 const iso = () => new Date().toISOString();
 
@@ -59,7 +60,7 @@ export function readWorkerIndex(root, taskId) {
 function writeWorkerIndex(directory, entries) {
   const path = join(directory, "index.json"), temp = join(directory, `index.json.${process.pid}.${Date.now().toString(36)}.tmp`);
   const trimmed = entries.length > WORKER_INDEX_MAX_ENTRIES ? entries.slice(entries.length - WORKER_INDEX_MAX_ENTRIES) : entries;
-  const fd = openSync(temp, "w", 0o644);
+  const fd = openSync(temp, "w", WORKER_LOG_FILE_MODE);
   try { writeSync(fd, `${JSON.stringify(trimmed, null, 2)}\n`); fsyncSync(fd); }
   finally { closeSync(fd); }
   try { renameSync(temp, path); }
@@ -92,7 +93,7 @@ export function openWorkerLog({ root, taskId, assignmentId, itemId, workerId, ag
     if (fd !== null) return;
     const path = workerLogPath(base, taskId, assignmentId);
     directory();
-    fd = openSync(path, "a", 0o644);
+    fd = openSync(path, "a", WORKER_LOG_FILE_MODE);
     try { size = lstatSync(path).size; } catch { size = 0; }
   };
   const write = (chunk) => {

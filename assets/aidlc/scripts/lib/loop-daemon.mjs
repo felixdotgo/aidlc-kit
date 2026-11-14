@@ -9,12 +9,15 @@ import { createIsolatedLocalSupervisor } from "./loop-supervisor-run-local.mjs";
 import { loadState, nextAction } from "./store.mjs";
 import { resolveTaskRuntimeRead } from "./task-runtime.mjs";
 import { migrateAllTaskRuntime } from "./task-runtime-migrate.mjs";
+import { ID_PATTERN, LEASE_STATE, LOOP_POLL_MS, LOOP_RUN_STATE, NEXT_ACTION } from "./constants/index.mjs";
 
-const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const ID = ID_PATTERN;
+const HOLDER_KIND_LEASE = "lease";
+const RUN_STATUS_RECONCILE = "reconcile";
 
-export const DAEMON_POLL_MIN = 1000;
-export const DAEMON_POLL_MAX = 300000;
-export const DEFAULT_DAEMON_POLL_MS = 5000;
+export const DAEMON_POLL_MIN = LOOP_POLL_MS.MIN;
+export const DAEMON_POLL_MAX = LOOP_POLL_MS.MAX;
+export const DEFAULT_DAEMON_POLL_MS = LOOP_POLL_MS.DEFAULT;
 
 export function validateDaemonPollMs(value) {
   const n = Number(value);
@@ -41,10 +44,10 @@ export const daemonLockPath = (root) => join(root, ".agents", "data", "loop", "d
  * `loop-holder.mjs`). `pid`/`startedAt` stay top-level for the web UI. */
 export function readDaemonLock(root) {
   const entry = readHolder(daemonLockPath(root), { ttlMs: LEASE_TTL_MS });
-  if (entry.state === "absent") return null;
-  if (entry.state === "corrupt") return { pid: null, startedAt: null, alive: false, state: "corrupt", holder: null };
+  if (entry.state === LEASE_STATE.ABSENT) return null;
+  if (entry.state === LEASE_STATE.CORRUPT) return { pid: null, startedAt: null, alive: false, state: LEASE_STATE.CORRUPT, holder: null };
   const { holder } = entry;
-  return { pid: holder.pid, startedAt: holder.startedAt ?? null, alive: entry.state === "live", state: entry.state, holder };
+  return { pid: holder.pid, startedAt: holder.startedAt ?? null, alive: entry.state === LEASE_STATE.LIVE, state: entry.state, holder };
 }
 
 /** Acquire the singleton daemon lease (`loop/daemon.lock`, kind lease, scope
@@ -55,7 +58,7 @@ export function readDaemonLock(root) {
 export function acquireDaemonLock(root, { onWarning = () => {}, onLost } = {}) {
   const path = daemonLockPath(root);
   const handle = acquireHolder({
-    path, kind: "lease", scope: "daemon", purpose: "loop daemon (one per project root)", onWarning, onLost,
+    path, kind: HOLDER_KIND_LEASE, scope: "daemon", purpose: "loop daemon (one per project root)", onWarning, onLost,
     busyMessage: (entry) => `Loop daemon already running (pid ${entry.holder.pid}): ${describeHolder(entry)}`,
   });
   return () => handle.release();
@@ -70,7 +73,7 @@ export function acquireDaemonLock(root, { onWarning = () => {}, onLost } = {}) {
 export function actionableTasks(state, root, { isOwned = (id) => isLoopOwned(root, id) } = {}) {
   const owned = (id) => { try { return isOwned(id); } catch { return true; } };
   return Object.values(state.tasks)
-    .filter((task) => nextAction(task, root).classification === "run_phase" && owned(task.id))
+    .filter((task) => nextAction(task, root).classification === NEXT_ACTION.RUN_PHASE && owned(task.id))
     .sort((a, b) => String(a.updatedAt ?? "").localeCompare(String(b.updatedAt ?? "")) || a.id.localeCompare(b.id));
 }
 
@@ -150,21 +153,21 @@ export async function runLocalDaemon({ root: rootInput, agent, workers = {}, wor
 }
 
 /** Run results that leave the task actionable without progress; retried with backoff like errors. */
-const RETRY_STATUSES = new Set(["blocked", "reconcile"]);
+const RETRY_STATUSES = new Set([LOOP_RUN_STATE.BLOCKED, RUN_STATUS_RECONCILE]);
 
 /** Poll/run loop. Exported for tests (inject `turn`, `now`, and optionally `listActionable`). */
 export async function daemonLoop({ root, agent, workers, workerImages, limits, poll, signal, cancelSignal, onEvent, now = Date.now, turn = runTaskTurn, isOwned, listActionable }) {
   const backoff = new Map();
   let lastPollKey = null; // null forces the next successful poll to be emitted
   for (;;) {
-    if (signal?.aborted) return { status: "stopped" };
+    if (signal?.aborted) return { status: LOOP_RUN_STATE.STOPPED };
     let actionable;
     try { actionable = listActionable ? await listActionable() : actionableTasks(loadState(root), root, isOwned ? { isOwned } : {}); }
     catch (error) {
       lastPollKey = null;
       // An unreachable authority (e.g. the fleet service) must not stop the daemon.
       onEvent({ type: "daemon_poll_error", message: error instanceof Error ? error.message : String(error) });
-      try { await sleep(poll, undefined, { signal }); } catch (sleepError) { if (sleepError?.name === "AbortError") return { status: "stopped" }; throw sleepError; }
+      try { await sleep(poll, undefined, { signal }); } catch (sleepError) { if (sleepError?.name === "AbortError") return { status: LOOP_RUN_STATE.STOPPED }; throw sleepError; }
       continue;
     }
     // Forget backoff for tasks that are no longer actionable (e.g. a human
@@ -179,14 +182,14 @@ export async function daemonLoop({ root, agent, workers, workerImages, limits, p
       lastPollKey = pollKey;
     }
     for (const task of actionable) {
-      if (signal?.aborted) return { status: "stopped" };
+      if (signal?.aborted) return { status: LOOP_RUN_STATE.STOPPED };
       const delay = backoff.get(task.id);
       if (delay && now() < delay.nextAt) continue;
       // Stamp every event of this run with its task id so the UI can filter.
       const taskEvent = (event) => onEvent(event && typeof event === "object" && !event.taskId ? { ...event, taskId: task.id } : event);
       try {
         const result = await turn({ root, taskId: task.id, agent, workers, workerImages, limits, pollMs: poll, signal, cancelSignal, onEvent: taskEvent });
-        if (result?.status === "gate" && !result.gateEmitted) onEvent({ type: "gate", taskId: task.id, gate: result.gate, gateView: result.gateView });
+        if (result?.status === LOOP_RUN_STATE.GATE && !result.gateEmitted) onEvent({ type: "gate", taskId: task.id, gate: result.gate, gateView: result.gateView });
         onEvent({ type: "daemon_turn", taskId: task.id, status: result?.status ?? "unknown", ...(result?.gate ? { gate: result.gate } : {}), ...(result?.reason ? { reason: result.reason } : {}) });
         if (RETRY_STATUSES.has(result?.status)) {
           const failures = (backoff.get(task.id)?.failures ?? 0) + 1;
@@ -201,6 +204,6 @@ export async function daemonLoop({ root, agent, workers, workerImages, limits, p
       }
     }
     try { await sleep(poll, undefined, { signal }); }
-    catch (error) { if (error?.name === "AbortError") return { status: "stopped" }; throw error; }
+    catch (error) { if (error?.name === "AbortError") return { status: LOOP_RUN_STATE.STOPPED }; throw error; }
   }
 }

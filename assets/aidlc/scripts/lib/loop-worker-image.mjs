@@ -3,6 +3,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isLoopProvider } from "./loop-drivers.mjs";
 
+const DOCKER_INSPECT_TIMEOUT_MS = 30000;
+
 /** Image tag must satisfy the same shape the Docker worker invocation accepts. */
 const IMAGE_TAG = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$/;
 
@@ -20,7 +22,7 @@ const dockerEnv = (env = process.env) => ({ PATH: env.PATH ?? "/usr/bin:/bin" })
 /** True when a local image with that tag already exists in the Docker daemon. */
 export function dockerImageExists(image, env = process.env) {
   try {
-    execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", image], { env: dockerEnv(env), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30000 });
+    execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", image], { env: dockerEnv(env), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: DOCKER_INSPECT_TIMEOUT_MS });
     return true;
   } catch {
     return false;

@@ -4,11 +4,12 @@ import { loopStatus, runLoop } from "./lib/loop-runtime.mjs";
 import { LOOP_PROVIDERS, runAgentTurn } from "./lib/loop-drivers.mjs";
 import { streamLog } from "./lib/loop-stream.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
+import { LOOP_ACTION, LOOP_RUN_STATE } from "./lib/constants/index.mjs";
 
 function parse(argv) {
   const [command, taskId, ...tail] = argv;
   const providers = LOOP_PROVIDERS.join("|");
-  if (!["run", "resume", "status"].includes(command) || !taskId) throw new Error(`Usage: loop.mjs run <task-id> --agent ${providers} [--max-turns N] [--turn-timeout-ms N] [--max-stall-turns N] [--root PATH] | resume <task-id> [--max-turns N] [--turn-timeout-ms N] [--max-stall-turns N] [--root PATH] | status <task-id> [--root PATH]`);
+  if (![LOOP_ACTION.RUN, LOOP_ACTION.RESUME, LOOP_ACTION.STATUS].includes(command) || !taskId) throw new Error(`Usage: loop.mjs run <task-id> --agent ${providers} [--max-turns N] [--turn-timeout-ms N] [--max-stall-turns N] [--root PATH] | resume <task-id> [--max-turns N] [--turn-timeout-ms N] [--max-stall-turns N] [--root PATH] | status <task-id> [--root PATH]`);
   const options = {};
   const supported = new Set(["--root", "--agent", "--max-turns", "--turn-timeout-ms", "--max-stall-turns"]);
   for (let i = 0; i < tail.length; i += 2) {
@@ -16,8 +17,8 @@ function parse(argv) {
     if (!supported.has(name) || !value || value.startsWith("--") || options[name] !== undefined) throw new Error(`Invalid option: ${name}`);
     options[name] = value;
   }
-  if (command === "status" && Object.keys(options).some((key) => key !== "--root")) throw new Error("status only accepts --root");
-  if (command === "run" && !LOOP_PROVIDERS.includes(options["--agent"])) throw new Error(`run requires --agent ${LOOP_PROVIDERS.join("|")}`);
+  if (command === LOOP_ACTION.STATUS && Object.keys(options).some((key) => key !== "--root")) throw new Error("status only accepts --root");
+  if (command === LOOP_ACTION.RUN && !LOOP_PROVIDERS.includes(options["--agent"])) throw new Error(`run requires --agent ${LOOP_PROVIDERS.join("|")}`);
   const limits = {};
   if (options["--max-turns"] !== undefined) limits.maxTurns = Number(options["--max-turns"]);
   if (options["--turn-timeout-ms"] !== undefined) limits.turnTimeoutMs = Number(options["--turn-timeout-ms"]);
@@ -28,9 +29,9 @@ function parse(argv) {
 try {
   requireLocalAuthority();
   const options = parse(process.argv.slice(2));
-  const result = options.command === "status" ? loopStatus(options.root, options.taskId) : await runLoop({ root: options.root, taskId: options.taskId, agent: options.agent, mode: options.command, limits: options.limits, driver: runAgentTurn, preflight: true, onEvent: (event) => { streamLog(event); if (event?.type === "diagnostic") console.error(event.message); if (event?.type === "resume" || event?.type === "context_changed") console.error(JSON.stringify(event)); } });
+  const result = options.command === LOOP_ACTION.STATUS ? loopStatus(options.root, options.taskId) : await runLoop({ root: options.root, taskId: options.taskId, agent: options.agent, mode: options.command, limits: options.limits, driver: runAgentTurn, preflight: true, onEvent: (event) => { streamLog(event); if (event?.type === "diagnostic") console.error(event.message); if (event?.type === "resume" || event?.type === "context_changed") console.error(JSON.stringify(event)); } });
   console.log(JSON.stringify({ ok: true, result }, null, 2));
-  if (result.status && !["complete", "gate"].includes(result.status)) process.exitCode = 2;
+  if (result.status && ![LOOP_RUN_STATE.COMPLETE, LOOP_RUN_STATE.GATE].includes(result.status)) process.exitCode = 2;
 } catch (error) {
   console.error(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));
   process.exitCode = 1;

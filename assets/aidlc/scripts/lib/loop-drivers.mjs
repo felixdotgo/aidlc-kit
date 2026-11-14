@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
+import { COMMAND_STATUS, DRIVER_EVENT, DRIVER_TOOL, ENV, OPENCODE_MODEL_PATTERN, PROVIDER, PROVIDERS, STEP_FINISH_REASON } from "./constants/index.mjs";
 
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_STDERR_BYTES = 4096;
@@ -16,10 +17,10 @@ export const MAX_SUMMARY_CHARS = 240;
 
 /** One runtime enumeration for every loop provider. Host gates import this
  * list; container paths reject providers that need file-based credentials. */
-export const LOOP_PROVIDERS = Object.freeze(["codex", "claude", "opencode"]);
+export const LOOP_PROVIDERS = PROVIDERS;
 export const LOOP_PROVIDER_LIST = `${LOOP_PROVIDERS.slice(0, -1).join(", ")}, or ${LOOP_PROVIDERS[LOOP_PROVIDERS.length - 1]}`;
 export const isLoopProvider = (value) => typeof value === "string" && LOOP_PROVIDERS.includes(value);
-export const OPENCODE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*(?:#[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
+export const OPENCODE_MODEL = OPENCODE_MODEL_PATTERN;
 
 const record = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : null;
 // Best-effort secret redaction for diagnostics and live-log summaries (commands
@@ -90,32 +91,32 @@ export async function preflightAgentAdapter(name, { env = process.env, root } = 
   if (!paths.some((entry) => { try { accessSync(join(entry || ".", adapter.command), constants.X_OK); return true; } catch { return false; } /* intentional: missing/unreadable executable is treated as unavailable */ })) throw new Error(`Worker provider CLI is unavailable: ${name}`);
   if (adapter.preflight) await adapter.preflight({ env, root });
 }
-registerAgentAdapter("codex", {
+registerAgentAdapter(PROVIDER.CODEX, {
   command: "codex",
   arguments: ({ root, sessionId, env }) => {
-    const model = (env ?? process.env).AIDLC_CODEX_MODEL;
+    const model = (env ?? process.env)[ENV.AIDLC_CODEX_MODEL];
     if (model !== undefined && (typeof model !== "string" || !/^[^\s\x00-\x1f\x7f]{1,128}$/.test(model))) throw new Error("codex model must be a non-empty model name (at most 128 characters, no spaces)");
     return ["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", ...(typeof model === "string" && model ? ["--model", model] : []), "-C", root, ...(sessionId ? ["resume", sessionId] : []), "-"];
   },
   input: (prompt) => prompt,
   parse: async (event, context) => {
-    if (event.type === "thread.started") await context.captureId(event.thread_id);
+    if (event.type === DRIVER_EVENT.THREAD_STARTED) await context.captureId(event.thread_id);
     if (event.type === "turn.completed") context.complete();
-    if (event.type === "turn.failed" || event.type === "error") throw new Error(`codex reported ${event.type}: ${diagnostic(JSON.stringify(event.error ?? event.message ?? "unknown"))}`);
+    if (event.type === "turn.failed" || event.type === DRIVER_EVENT.ERROR) throw new Error(`codex reported ${event.type}: ${diagnostic(JSON.stringify(event.error ?? event.message ?? "unknown"))}`);
     const item = record(event.item);
-    if (event.type === "item.completed" && item?.type === "agent_message" && typeof item.text === "string") { context.result(item.text); await context.stream(item.text); }
-    if (event.type === "item.completed" && item?.type === "command_execution") {
+    if (event.type === DRIVER_EVENT.ITEM_COMPLETED && item?.type === DRIVER_EVENT.AGENT_MESSAGE && typeof item.text === "string") { context.result(item.text); await context.stream(item.text); }
+    if (event.type === DRIVER_EVENT.ITEM_COMPLETED && item?.type === DRIVER_EVENT.COMMAND_EXECUTION) {
       const command = typeof item.command === "string" ? item.command : undefined;
-      await context.tool("shell", summarize(command));
+      await context.tool(DRIVER_TOOL.SHELL, summarize(command));
       await context.commandEvent(item.exit_code, item.status, command);
     }
-    if (event.type === "item.completed" && item?.type === "file_change" && Array.isArray(item.changes)) {
+    if (event.type === DRIVER_EVENT.ITEM_COMPLETED && item?.type === "file_change" && Array.isArray(item.changes)) {
       const paths = item.changes.map((change) => record(change)?.path).filter((path) => typeof path === "string" && path);
       await context.tool("file_change", summarize(paths.join(", ")));
     }
   }
 });
-registerAgentAdapter("claude", {
+registerAgentAdapter(PROVIDER.CLAUDE, {
   command: "claude",
   arguments: ({ sessionId, env }) => {
     const model = (env ?? process.env).ANTHROPIC_MODEL;
@@ -125,7 +126,7 @@ registerAgentAdapter("claude", {
   input: (prompt) => `${JSON.stringify({ type: "user", message: { role: "user", content: prompt } })}\n`,
   parse: async (event, context) => {
     if (event.session_id !== undefined) await context.captureId(event.session_id);
-    if (event.type === "result") {
+    if (event.type === DRIVER_EVENT.RESULT) {
       if (event.is_error === true) throw new Error(`claude reported an error: ${diagnostic(event.result)}`);
       context.complete();
       if (typeof event.result === "string") context.result(event.result);
@@ -133,44 +134,44 @@ registerAgentAdapter("claude", {
     const message = record(event.message);
     if (Array.isArray(message?.content)) for (const block of message.content) {
       if (!record(block)) continue;
-      if (block.type === "tool_use" && typeof block.name === "string" && block.name) {
+      if (block.type === DRIVER_EVENT.TOOL_USE && typeof block.name === "string" && block.name) {
         await context.tool(block.name, toolSummary(block.name, block.input));
         // Only shell commands map to lifecycle_command; remember the command for the result.
         if (typeof block.id === "string" && block.name === "Bash") context.toolUses.set(block.id, typeof record(block.input)?.command === "string" ? block.input.command : "");
       }
-      if (block.type === "tool_result" && typeof block.tool_use_id === "string" && context.toolUses.has(block.tool_use_id)) {
+      if (block.type === DRIVER_EVENT.TOOL_RESULT && typeof block.tool_use_id === "string" && context.toolUses.has(block.tool_use_id)) {
         const command = context.toolUses.get(block.tool_use_id);
         context.toolUses.delete(block.tool_use_id);
-        await context.commandEvent(block.is_error === true ? 1 : 0, block.is_error === true ? "failed" : "completed", command);
+        await context.commandEvent(block.is_error === true ? 1 : 0, block.is_error === true ? COMMAND_STATUS.FAILED : COMMAND_STATUS.COMPLETED, command);
       }
     }
   }
 });
 
-registerAgentAdapter("opencode", {
+registerAgentAdapter(PROVIDER.OPENCODE, {
   command: "opencode",
   completesOnExit: true,
   arguments: ({ sessionId, prompt, env }) => {
-    const model = (env ?? process.env).AIDLC_OPENCODE_MODEL;
-    if (typeof model !== "string" || !OPENCODE_MODEL.test(model)) throw new Error("opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or \"model\" on loop.lead / loop.workers.<id> in .agents/config.json)");
+    const model = (env ?? process.env)[ENV.AIDLC_OPENCODE_MODEL];
+    if (typeof model !== "string" || !OPENCODE_MODEL_PATTERN.test(model)) throw new Error("opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or \"model\" on loop.lead / loop.workers.<id> in .agents/config.json)");
     return ["run", "--format", "json", "--standalone", "--auto", ...(sessionId ? ["--session", sessionId] : []), "--model", model, prompt];
   },
   parse: async (event, context) => {
     if (event.sessionID !== undefined) await context.captureId(event.sessionID);
-    if (event.type === "error") {
+    if (event.type === DRIVER_EVENT.ERROR) {
       const info = record(event.error);
       throw new Error(`opencode reported an error: ${diagnostic(info?.message ?? info?.type ?? JSON.stringify(event.error ?? "unknown"))}`);
     }
     const part = record(event.part);
-    if (event.type === "text" && typeof part?.text === "string") { context.result(part.text); await context.stream(part.text); }
+    if (event.type === DRIVER_EVENT.TEXT && typeof part?.text === "string") { context.result(part.text); await context.stream(part.text); }
     const state = record(part?.state);
-    if (event.type === "tool_use" && typeof part?.tool === "string") await context.tool(part.tool, toolSummary(part.tool, state?.input));
-    if (event.type === "tool_use" && part?.tool === "shell") {
+    if (event.type === DRIVER_EVENT.TOOL_USE && typeof part?.tool === "string") await context.tool(part.tool, toolSummary(part.tool, state?.input));
+    if (event.type === DRIVER_EVENT.TOOL_USE && part?.tool === DRIVER_TOOL.SHELL) {
       const metadata = record(record(state?.metadata)?.metadata);
       const command = record(state?.input)?.command;
-      await context.commandEvent(metadata?.exit, state?.status === "error" ? "failed" : state?.status, typeof command === "string" ? command : undefined);
+      await context.commandEvent(metadata?.exit, state?.status === COMMAND_STATUS.ERROR ? COMMAND_STATUS.FAILED : state?.status, typeof command === "string" ? command : undefined);
     }
-    if (event.type === "step_finish" && part?.reason === "stop") context.complete();
+    if (event.type === DRIVER_EVENT.STEP_FINISH && part?.reason === STEP_FINISH_REASON.STOP) context.complete();
   }
 });
 
@@ -183,10 +184,10 @@ registerAgentAdapter("opencode", {
 /** Host turn environment: drops the worker credentials `loop-env.mjs` added from the env file
  * or provider config (listed in AIDLC_LEAD_ENV_EXCLUDE); shell-exported values stay. */
 export function leadEnv(env) {
-  const exclude = String(env.AIDLC_LEAD_ENV_EXCLUDE ?? "").split(",").map((key) => key.trim()).filter(Boolean);
-  if (!exclude.length && env.AIDLC_LEAD_ENV_EXCLUDE === undefined) return env;
+  const exclude = String(env[ENV.AIDLC_LEAD_ENV_EXCLUDE] ?? "").split(",").map((key) => key.trim()).filter(Boolean);
+  if (!exclude.length && env[ENV.AIDLC_LEAD_ENV_EXCLUDE] === undefined) return env;
   const copy = { ...env };
-  for (const key of [...exclude, "AIDLC_LEAD_ENV_EXCLUDE"]) delete copy[key];
+  for (const key of [...exclude, ENV.AIDLC_LEAD_ENV_EXCLUDE]) delete copy[key];
   return copy;
 }
 
@@ -249,11 +250,11 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
   };
   const commandEvent = async (exitCode, status, command) => {
     const safeExitCode = Number.isSafeInteger(exitCode) ? exitCode : null;
-    const safeStatus = ["completed", "failed", "in_progress"].includes(status) ? status : "unknown";
+    const safeStatus = [COMMAND_STATUS.COMPLETED, COMMAND_STATUS.FAILED, "in_progress"].includes(status) ? status : "unknown";
     // The command string is a redacted summary only; command output never leaves the adapter.
     const summary = summarize(command);
     await emit(onEvent, { type: "lifecycle_command", exitCode: safeExitCode, status: safeStatus, ...(summary ? { summary } : {}) });
-    if ((safeExitCode !== null && safeExitCode !== 0) || safeStatus === "failed") addDiagnostic(`commandFailed exitCode=${String(safeExitCode ?? "unknown")} status=${safeStatus}`);
+    if ((safeExitCode !== null && safeExitCode !== 0) || safeStatus === COMMAND_STATUS.FAILED) addDiagnostic(`commandFailed exitCode=${String(safeExitCode ?? "unknown")} status=${safeStatus}`);
   };
   const stream = async (text) => {
     if (typeof text === "string" && text.trim()) await emit(onEvent, { type: "agent_text", text: text.slice(0, MAX_STREAM_CHARS) });
@@ -305,7 +306,7 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
   if (failed) throw new Error(failed);
   if (exit.code !== 0) throw new Error(`${agent} exited ${exit.code ?? exit.signal}: ${diagnostic(stderrText)}`);
   if (!exactId) throw new Error(`${agent} turn ended without an explicit captured session ID`);
-  if (agent === "claude" && !resultSeen) throw new Error("claude turn ended without a result event");
+  if (agent === PROVIDER.CLAUDE && !resultSeen) throw new Error("claude turn ended without a result event");
   if (!completed && adapter.completesOnExit === true) completed = true;
   if (!completed) throw new Error(`${agent} turn ended without a completion event`);
   if (stderrText.trim()) addDiagnostic(`stderr: ${stderrText}`);

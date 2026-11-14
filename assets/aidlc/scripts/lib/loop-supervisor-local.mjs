@@ -5,9 +5,10 @@ import { acquireTaskLease, assertLoopPath } from "./loop-lease.mjs";
 import { validateRoot } from "./loop-runtime.mjs";
 import { acquireStateLock, loadTask, nextAction } from "./store.mjs";
 import { recoverLeadArtifact } from "./loop-lead-artifacts.mjs";
+import { LOOP_MODE } from "./constants/index.mjs";
 
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-const checkAuthority = (authority) => { if (authority !== "local") throw new Error("local supervisor adapter requires local authority"); };
+const checkAuthority = (authority) => { if (authority !== LOOP_MODE.LOCAL) throw new Error("local supervisor adapter requires local authority"); };
 /** Local durable checkpoint + the task lease (`loop/<task>.lease`).
  * The supervisor holds the lease with activity "waiting" between runs, so a
  * human can approve gates; the runLoop it drives shares the same handle and
@@ -28,7 +29,7 @@ export function createLocalSupervisorAdapter({ root: rootInput, taskId, onWarnin
     assertLoopPath(root, taskId, ".supervisor.json");
     try {
       const value = JSON.parse(readFileSync(checkpointPath, "utf8"));
-      if (!value || value.version !== 1 || value.taskId !== taskId || value.authority !== "local") throw new Error("wrong task or authority");
+      if (!value || value.version !== 1 || value.taskId !== taskId || value.authority !== LOOP_MODE.LOCAL) throw new Error("wrong task or authority");
       return value;
     } catch (error) {
       if (error?.code === "ENOENT") return null;
@@ -46,7 +47,7 @@ export function createLocalSupervisorAdapter({ root: rootInput, taskId, onWarnin
       return { assertOwned, release: async () => { if (lease !== handle) return; try { handle.release(); } finally { lease = undefined; } } };
     },
     async readTask(input) {
-      checkScope({ ...input, authority: "local" });
+      checkScope({ ...input, authority: LOOP_MODE.LOCAL });
       const release = acquireStateLock(root);
       try {
         if (lease) await assertOwned();
@@ -66,7 +67,7 @@ export function createLocalSupervisorAdapter({ root: rootInput, taskId, onWarnin
     async loadCheckpoint(input) { checkScope(input); await assertOwned(); return readCheckpoint(); },
     async saveCheckpoint(input) {
       checkScope(input); await assertOwned();
-      if (!input.checkpoint || input.checkpoint.taskId !== taskId || input.checkpoint.authority !== "local") throw new Error("invalid local checkpoint");
+      if (!input.checkpoint || input.checkpoint.taskId !== taskId || input.checkpoint.authority !== LOOP_MODE.LOCAL) throw new Error("invalid local checkpoint");
       if (!same(readCheckpoint(), input.previous ?? null)) throw new Error("supervisor checkpoint conflict");
       mkdirSync(dirname(checkpointPath), { recursive: true });
       const temporary = `${checkpointPath}.tmp-${process.pid}-${randomUUID()}`;

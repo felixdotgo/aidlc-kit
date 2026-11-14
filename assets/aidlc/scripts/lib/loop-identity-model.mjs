@@ -5,9 +5,12 @@
  * caller falls back to the slugify derivation (`deriveTaskIdentity`). Never throws.
  */
 import { normalizeTitle } from "./store.mjs";
+import { ENV, PROVIDER } from "./constants/index.mjs";
 
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
 const FENCE = /^```(?:json)?\s*/i;
+const TITLE_MAX_LENGTH = 100;
+const DEFAULT_TIMEOUT_MS = 60000;
 
 const identityPrompt = (requirement) => [
   "Derive a task title and id for the requirement below.",
@@ -26,7 +29,7 @@ const parseIdentity = (text) => {
   let parsed;
   try { parsed = JSON.parse(match[0]); } catch { return null; }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  if (typeof parsed.title !== "string" || !parsed.title.trim() || parsed.title.trim().length > 100) return null;
+  if (typeof parsed.title !== "string" || !parsed.title.trim() || parsed.title.trim().length > TITLE_MAX_LENGTH) return null;
   if (typeof parsed.slug !== "string" || !SLUG.test(parsed.slug)) return null;
   return { title: normalizeTitle(parsed.title), slug: parsed.slug };
 };
@@ -37,13 +40,13 @@ const defaultRun = async ({ model, prompt, timeoutMs, env }) => {
   const { runAgentTurn } = await import("./loop-drivers.mjs");
   const { spawn } = await import("node:child_process");
   const { resolve } = await import("node:path");
-  const { resultText } = await runAgentTurn({ agent: "opencode", root: resolve((env ?? process.env).PWD ?? "."), prompt, timeoutMs, env: { ...(env ?? process.env), AIDLC_OPENCODE_MODEL: model }, spawnProcess: spawn });
+  const { resultText } = await runAgentTurn({ agent: PROVIDER.OPENCODE, root: resolve((env ?? process.env).PWD ?? "."), prompt, timeoutMs, env: { ...(env ?? process.env), [ENV.AIDLC_OPENCODE_MODEL]: model }, spawnProcess: spawn });
   return resultText;
 };
 
 /** Ask the configured lead model for `{ title, slug }`; null when there is no model,
  * the runner fails or times out, or the answer fails validation. */
-export async function deriveLoopIdentity(requirement, { model, timeoutMs = 60000, env = process.env, run = defaultRun } = {}) {
+export async function deriveLoopIdentity(requirement, { model, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env, run = defaultRun } = {}) {
   if (typeof model !== "string" || !model.trim()) return null;
   if (typeof requirement !== "string" || !requirement.trim()) return null;
   try {

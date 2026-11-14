@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname } from "node:path";
+import { LEASE_STATE } from "./constants/index.mjs";
 
 export const LEASE_TTL_MS = 60000;
 export const LEASE_HEARTBEAT_MS = 15000;
@@ -25,7 +26,8 @@ export const GUARD_WAIT_MS = 5000;
 export const LEASES_COMMAND = "node .agents/aidlc/scripts/loop-entry.mjs leases";
 export const CLEAR_STALE_COMMAND = `${LEASES_COMMAND} --clear-stale`;
 
-const KINDS = new Set(["lease", "lock"]);
+const HOLDER_KIND = Object.freeze({ LEASE: "lease", LOCK: "lock" });
+const KINDS = new Set([HOLDER_KIND.LEASE, HOLDER_KIND.LOCK]);
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const iso = (ms) => new Date(ms).toISOString();
 const isIso = (value) => typeof value === "string" && !Number.isNaN(Date.parse(value));
@@ -78,12 +80,12 @@ function validV1(value) {
 export function readHolder(path, { ttlMs = LEASE_TTL_MS, now = Date.now() } = {}) {
   let stat;
   try { stat = lstatSync(path); }
-  catch (error) { if (error?.code === "ENOENT") return { state: "absent", path, holder: null, version: null, reason: "no holder file", ageMs: null, reclaimable: false }; throw error; }
+  catch (error) { if (error?.code === "ENOENT") return { state: LEASE_STATE.ABSENT, path, holder: null, version: null, reason: "no holder file", ageMs: null, reclaimable: false }; throw error; }
   if (stat.isSymbolicLink()) throw new Error(`Holder file is a symlink: ${path}`);
   const ageMs = now - stat.mtimeMs;
   let raw;
   try { raw = readFileSync(path, "utf8"); }
-  catch (error) { if (error?.code === "ENOENT") return { state: "absent", path, holder: null, version: null, reason: "no holder file", ageMs: null, reclaimable: false }; throw error; }
+  catch (error) { if (error?.code === "ENOENT") return { state: LEASE_STATE.ABSENT, path, holder: null, version: null, reason: "no holder file", ageMs: null, reclaimable: false }; throw error; }
   let value;
   try { value = JSON.parse(raw); } catch { value = null; }
   if (validV2(value)) {
@@ -91,21 +93,21 @@ export function readHolder(path, { ttlMs = LEASE_TTL_MS, now = Date.now() } = {}
     const sameHost = value.host === currentHost();
     const dead = sameHost && !pidAlive(value.pid);
     const reason = expired ? `expired ${formatAge(now - Date.parse(value.expiresAt))} ago` : dead ? `pid ${value.pid} is not running` : "held";
-    const state = expired || dead ? "stale" : "live";
-    return { state, path, holder: value, version: 2, reason, ageMs, reclaimable: state === "stale" };
+    const state = expired || dead ? LEASE_STATE.STALE : LEASE_STATE.LIVE;
+    return { state, path, holder: value, version: 2, reason, ageMs, reclaimable: state === LEASE_STATE.STALE };
   }
   if (validV1(value)) {
     const live = pidAlive(value.pid);
-    return { state: live ? "live" : "stale", path, holder: value, version: 1, reason: live ? "held (v1 file, pid probe only)" : `pid ${value.pid} is not running (v1 file)`, ageMs, reclaimable: !live };
+    return { state: live ? LEASE_STATE.LIVE : LEASE_STATE.STALE, path, holder: value, version: 1, reason: live ? "held (v1 file, pid probe only)" : `pid ${value.pid} is not running (v1 file)`, ageMs, reclaimable: !live };
   }
-  return { state: "corrupt", path, holder: null, version: null, reason: raw.trim() ? "unreadable holder file" : "empty holder file", ageMs, reclaimable: ageMs > ttlMs };
+  return { state: LEASE_STATE.CORRUPT, path, holder: null, version: null, reason: raw.trim() ? "unreadable holder file" : "empty holder file", ageMs, reclaimable: ageMs > ttlMs };
 }
 
 /** Human explanation of a `readHolder` entry: `{ summary, remedy }`. */
 export function explainHolder(entry) {
   const holder = entry?.holder;
-  if (!entry || entry.state === "absent") return { summary: `No holder at ${entry?.path ?? "(unknown)"}`, remedy: null };
-  if (entry.state === "corrupt") {
+  if (!entry || entry.state === LEASE_STATE.ABSENT) return { summary: `No holder at ${entry?.path ?? "(unknown)"}`, remedy: null };
+  if (entry.state === LEASE_STATE.CORRUPT) {
     return {
       summary: `Corrupt holder file ${entry.path} (modified ${formatAge(entry.ageMs)} ago)`,
       remedy: entry.reclaimable ? `It is older than its TTL: reclaimed automatically on the next acquire, or run: ${CLEAR_STALE_COMMAND}` : `It becomes reclaimable once older than its TTL; if no loop process is running, run: ${CLEAR_STALE_COMMAND} after that`,
@@ -119,7 +121,7 @@ export function explainHolder(entry) {
   const parts = [`${kind} ${scope} is held by pid ${holder.pid}${where}${detail ? ` (${detail})` : ""}`];
   if (since) parts.push(`since ${typeof since === "number" ? iso(since) : since}`);
   if (holder.expiresAt) parts.push(`expires ${holder.expiresAt}`);
-  if (entry.state === "stale") {
+  if (entry.state === LEASE_STATE.STALE) {
     return { summary: `Stale ${parts.join(", ")} — ${entry.reason}`, remedy: `Reclaimed automatically on the next acquire, or run: ${CLEAR_STALE_COMMAND}` };
   }
   return { summary: parts.join(", "), remedy: `Inspect: ${LEASES_COMMAND}` };
@@ -243,8 +245,8 @@ export function clearStaleHolder(path, { ttlMs = LEASE_TTL_MS } = {}) {
  * Returns `{ token, path, holder(), heartbeat(), setActivity(a), assertOwned(),
  * release() }`. */
 export function acquireHolder({
-  path, kind, scope, ttlMs = kind === "lock" ? LOCK_TTL_MS : LEASE_TTL_MS,
-  heartbeatMs = kind === "lease" ? LEASE_HEARTBEAT_MS : 0, purpose = "", command = defaultCommand(),
+  path, kind, scope, ttlMs = kind === HOLDER_KIND.LOCK ? LOCK_TTL_MS : LEASE_TTL_MS,
+  heartbeatMs = kind === HOLDER_KIND.LEASE ? LEASE_HEARTBEAT_MS : 0, purpose = "", command = defaultCommand(),
   activity = null, waitMs = 0, onWarning = () => {}, onLost = () => {}, busyMessage = null,
 }) {
   if (!KINDS.has(kind)) throw new Error(`Invalid holder kind: ${kind}`);
@@ -267,12 +269,12 @@ export function acquireHolder({
   for (;;) {
     const outcome = withHolderGuard(path, () => {
       const entry = readHolder(path, { ttlMs });
-      if (entry.state === "live") return { blocked: entry };
-      if (entry.state === "corrupt" && !entry.reclaimable) {
+      if (entry.state === LEASE_STATE.LIVE) return { blocked: entry };
+      if (entry.state === LEASE_STATE.CORRUPT && !entry.reclaimable) {
         throw new HolderError(`Corrupt ${kind} file ${path} (modified ${formatAge(entry.ageMs)} ago); it is reclaimed automatically once older than ${formatAge(ttlMs)}. If no loop process is running, run: ${CLEAR_STALE_COMMAND} after that`, "HOLDER_CORRUPT", entry);
       }
-      if (entry.state === "stale" && entry.version === 2 && entry.holder.scope !== scope) throw new Error(`Conflicting holder scope in ${path}: ${entry.holder.scope} (expected ${scope})`);
-      if (entry.state !== "absent") {
+      if (entry.state === LEASE_STATE.STALE && entry.version === 2 && entry.holder.scope !== scope) throw new Error(`Conflicting holder scope in ${path}: ${entry.holder.scope} (expected ${scope})`);
+      if (entry.state !== LEASE_STATE.ABSENT) {
         ignoreMissing(() => unlinkSync(path));
         onWarning({ type: "holder_reclaimed", path, previous: entry.holder, reason: entry.reason });
       }
@@ -298,7 +300,7 @@ export function acquireHolder({
     const onDisk = readOwnToken(path);
     if (!onDisk || onDisk.token !== token || onDisk.pid !== process.pid) {
       const entry = readHolder(path, { ttlMs });
-      lose(entry.state === "absent" ? `${kind} file ${path} was removed` : `${kind} ${scope} was taken over: ${describeHolder(entry)}`);
+      lose(entry.state === LEASE_STATE.ABSENT ? `${kind} file ${path} was removed` : `${kind} ${scope} was taken over: ${describeHolder(entry)}`);
       return false;
     }
     const next = build(patch);
@@ -325,7 +327,7 @@ export function acquireHolder({
       const onDisk = readOwnToken(path);
       if (!onDisk || onDisk.token !== token || onDisk.pid !== process.pid) {
         const entry = readHolder(path, { ttlMs });
-        lose(entry.state === "absent" ? `${kind} file ${path} was removed` : `${kind} ${scope} was taken over: ${describeHolder(entry)}`);
+        lose(entry.state === LEASE_STATE.ABSENT ? `${kind} file ${path} was removed` : `${kind} ${scope} was taken over: ${describeHolder(entry)}`);
         throw new Error(`${kind} ownership lost: ${lost}`);
       }
       // An expired holder can be reclaimed by anyone; renew under the guard

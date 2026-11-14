@@ -2,6 +2,7 @@ import { appendFileSync, lstatSync, mkdirSync, renameSync, statSync } from "node
 import { basename, dirname, resolve } from "node:path";
 import { isTaskId, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
+import { ENV } from "./constants/index.mjs";
 
 /** The event-log sidecar rotates to `<path>.1` (one generation kept) once it
  * reaches this size, so a 24/7 daemon cannot grow it without bound. */
@@ -62,7 +63,7 @@ function appendTaskEventLog(root, taskId, line) {
  * and, when it carries a valid `taskId`, to that task's history file. Each
  * record gets an `at` timestamp; directories are created on demand. */
 function appendEventLog(event) {
-  const path = process.env.AIDLC_LOOP_EVENT_LOG;
+  const path = process.env[ENV.AIDLC_LOOP_EVENT_LOG];
   if (!path) return;
   let line;
   try {

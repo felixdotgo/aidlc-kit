@@ -11,19 +11,20 @@ import { formatGateView } from "./lib/runtime.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { leadArtifactDigest } from "./lib/loop-lead-artifacts.mjs";
 import { readLocalGateCheckpoint, writeLocalGateReceipt } from "./lib/loop-local-gate-receipt.mjs";
+import { DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, ID_PATTERN, TASK_STATUS } from "./lib/constants/index.mjs";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function snapshot(root, taskId, state) {
   const task = state.tasks[taskId];
-  if (!task || task.status !== "blocked_on_user") throw new Error("Task is not waiting at a human gate");
+  if (!task || task.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error("Task is not waiting at a human gate");
   const pending = join(root, ".agents", "data", "tasks", taskId, ".lead-artifact-journal.json");
   try { lstatSync(pending); throw new Error("Pending artifact journal requires supervised recovery before review"); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
   const checks = checkGate(root, state, taskId, task.gate);
-  if (checks.some((entry) => entry.level === "ERROR")) throw new Error("Gate checks failed; repair before approval");
+  if (checks.some((entry) => entry.level === DIAGNOSTIC_LEVEL.ERROR)) throw new Error("Gate checks failed; repair before approval");
   const artifacts = Object.fromEntries(["intent", "design", "workplan"].map((name) => [name, leadArtifactDigest({ root, taskId, task, name })]));
   let commit = null;
-  if (task.gate === "G2_codereview") {
+  if (task.gate === GATE.G2_CODEREVIEW) {
     commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", timeout: 30000 }).trim();
     const status = execFileSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: root, encoding: "utf8", timeout: 30000 });
     if (status.split("\0").filter(Boolean).some((entry) => !entry.slice(3).startsWith(".agents/data/"))) throw new Error("G2 review requires a clean integration checkout outside workflow data");
@@ -34,7 +35,7 @@ function snapshot(root, taskId, state) {
 async function main() {
   if (!stdin.isTTY || !stdout.isTTY) throw new Error("Gate approval requires the trusted host terminal");
   const [taskId, ...args] = process.argv.slice(2);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(taskId ?? "") || (args.length && (args.length !== 2 || args[0] !== "--root" || !args[1]))) throw new Error("Usage: loop-gate.mjs <task-id> [--root <path>]");
+  if (!ID_PATTERN.test(taskId ?? "") || (args.length && (args.length !== 2 || args[0] !== "--root" || !args[1]))) throw new Error("Usage: loop-gate.mjs <task-id> [--root <path>]");
   const root = resolve(args[1] ?? "."); requireLocalAuthority();
   let release = acquireStateLock(root), review;
   try { review = snapshot(root, taskId, loadState(root)); } finally { release(); }
@@ -58,9 +59,9 @@ async function main() {
       console.log(`Approved ${review.gate}; next action: ${JSON.stringify(outcome.nextAction)}`);
     } else {
       const recordedAt = new Date().toISOString();
-      task.evidence.push({ kind: "diagnostic", result: "pass", source: `Trusted host terminal: feedback (${reviewHash})`, detail: `Cancelled gate wait at ${task.gate}: ${trimmed}`, recordedAt });
+      task.evidence.push({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source: `Trusted host terminal: feedback (${reviewHash})`, detail: `Cancelled gate wait at ${task.gate}: ${trimmed}`, recordedAt });
       delete task.legacyG2Wait;
-      task.status = "active";
+      task.status = TASK_STATUS.ACTIVE;
       task.updatedAt = recordedAt;
       saveState(root, state);
       console.log(`Feedback recorded at ${review.gate}; the loop will revise the review and re-present the gate`);

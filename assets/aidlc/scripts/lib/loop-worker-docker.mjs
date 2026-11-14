@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { sep } from 'node:path';
 import { isLoopProvider } from './loop-drivers.mjs';
+import { ENV, ID_PATTERN, PROVIDER } from './constants/index.mjs';
 
 /** Container workers receive credentials as environment keys only. OpenCode can
  * authenticate from environment variables too, so the worker path redirects its
@@ -10,7 +11,7 @@ import { isLoopProvider } from './loop-drivers.mjs';
  * the lead sandbox, not here. */
 export const OPENCODE_CONTAINER_ERROR = 'OpenCode workers require file-based credentials and are not available in isolated containers yet';
 
-const LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const LABEL_PATTERN = ID_PATTERN;
 
 /** OpenCode's data/config roots, redirected into the worker's tmpfs HOME so the
  * container never reads the host ~/.local/share/opencode or ~/.config/opencode. */
@@ -26,9 +27,9 @@ const OPENCODE_XDG_ENV = [
  * OpenCode authenticates from the environment like codex/claude; its key
  * follows the configured model's provider (opencode-go → OPENCODE_API_KEY). */
 export function workerCredentialKeys(agent, env = process.env) {
-  if (agent === 'codex') return ['OPENAI_API_KEY'];
-  if (agent === 'claude') return ['ANTHROPIC_API_KEY'];
-  const model = env?.AIDLC_OPENCODE_MODEL ?? '';
+  if (agent === PROVIDER.CODEX) return ['OPENAI_API_KEY'];
+  if (agent === PROVIDER.CLAUDE) return ['ANTHROPIC_API_KEY'];
+  const model = env?.[ENV.AIDLC_OPENCODE_MODEL] ?? '';
   if (model.startsWith('openai/')) return ['OPENAI_API_KEY'];
   if (model.startsWith('anthropic/')) return ['ANTHROPIC_API_KEY'];
   return ['OPENCODE_API_KEY'];
@@ -42,7 +43,7 @@ export function workerDockerInvocation({ workspace, image, command, args, creden
   if (!isLoopProvider(command) || !Array.isArray(args) || args.some((arg) => typeof arg !== 'string')) throw new Error('Invalid worker provider command');
   if (!Number.isSafeInteger(uid) || uid < 1 || !Number.isSafeInteger(gid) || gid < 1) throw new Error('Non-root worker uid and gid are required');
   if (!hostEnv || typeof hostEnv !== 'object' || !Array.isArray(credentialEnv) || !credentialEnv.length || credentialEnv.some((key) => !/^[A-Z][A-Z0-9_]*$/.test(key) || typeof hostEnv[key] !== 'string' || !hostEnv[key])) throw new Error('Explicit worker provider credentials are required');
-  const allowed = command === 'codex' ? ['OPENAI_API_KEY'] : command === 'claude' ? ['ANTHROPIC_API_KEY'] : ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENCODE_API_KEY'];
+  const allowed = command === PROVIDER.CODEX ? ['OPENAI_API_KEY'] : command === PROVIDER.CLAUDE ? ['ANTHROPIC_API_KEY'] : ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENCODE_API_KEY'];
   if (credentialEnv.some((key) => !allowed.includes(key)) || new Set(credentialEnv).size !== credentialEnv.length) throw new Error('Unsupported worker credential environment');
   if (containerName !== undefined && (typeof containerName !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(containerName))) throw new Error('Invalid container name');
   // Optional `--label key=value` pairs (aidlc.task/item/worker/assignment) so the
@@ -65,6 +66,6 @@ export function workerDockerInvocation({ workspace, image, command, args, creden
   }
   const env = { PATH: hostEnv.PATH ?? '/usr/bin:/bin' };
   for (const key of credentialEnv) env[key] = hostEnv[key];
-  const opencodeEnv = command === 'opencode' ? [...OPENCODE_XDG_ENV, 'OPENCODE_CONFIG_CONTENT={}'].flatMap((entry) => ['--env', entry]) : [];
+  const opencodeEnv = command === PROVIDER.OPENCODE ? [...OPENCODE_XDG_ENV, 'OPENCODE_CONFIG_CONTENT={}'].flatMap((entry) => ['--env', entry]) : [];
   return { command: 'docker', args: ['run', '--rm', '--interactive', ...(containerName ? ['--name', containerName] : []), ...labelArgs, '--read-only', '--user', `${uid}:${gid}`, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '256', '--memory', '2g', '--cpus', '2', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', ...(homeMount ? ['--mount', homeMount] : ['--tmpfs', `/home/worker:rw,nosuid,nodev,size=128m,uid=${uid},gid=${gid}`]), '--env', 'HOME=/home/worker', '--workdir', '/workspace', '--mount', `type=bind,src=${root},dst=/workspace`, ...credentialEnv.flatMap((key) => ['--env', key]), ...opencodeEnv, '--entrypoint', command, image, ...args], env };
 }

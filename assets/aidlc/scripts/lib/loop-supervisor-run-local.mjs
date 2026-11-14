@@ -13,6 +13,11 @@ import { ASSIGNMENT_STATE_LABELS, effectiveAssignmentState, reconcileLocalAssign
 import { ensureWorkerImage, defaultWorkerImageTag } from "./loop-worker-image.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
 import { agentModel } from "./loop-env.mjs";
+import { COMPLETION_MARKER, CLAIM_STATUS, ENV, ID_PATTERN, ITEM_STATUS, LOOP_MODE, LOOP_ROLE, LOOP_RUN_STATE, NEXT_ACTION, PHASE, PROVIDER, TASK_STATUS } from "./constants/index.mjs";
+
+const RUN_MODE = Object.freeze({ RUN: "run", RESUME: "resume" });
+const COMMAND_TIMEOUT_MS = 30000;
+const COMMAND_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -32,46 +37,46 @@ export function createLocalLoopSupervisor({ root: rootInput, taskId, agent, limi
   const execute = async (mode) => {
     requireLocalAuthority();
     const record = getRecord();
-    if (mode === "run" && record) throw new Error("Local loop record already exists; use resume");
-    if (mode === "resume" && !record) throw new Error("Local loop record missing; use start");
+    if (mode === RUN_MODE.RUN && record) throw new Error("Local loop record already exists; use resume");
+    if (mode === RUN_MODE.RESUME && !record) throw new Error("Local loop record missing; use start");
     if (record && record.agent !== agent) throw new Error("Resume must use the recorded lead agent");
     let nextMode = mode;
-    return runSupervisor({ taskId, authority: "local", ...adapter, pollMs, signal, untilStop, onEvent,
+    return runSupervisor({ taskId, authority: LOOP_MODE.LOCAL, ...adapter, pollMs, signal, untilStop, onEvent,
       runTurn: async ({ precondition }) => {
-        if (signal?.aborted) return { status: "stopped", taskId };
+        if (signal?.aborted) return { status: LOOP_RUN_STATE.STOPPED, taskId };
         requireLocalAuthority();
         let expected = precondition;
         if (!expected) {
           const snapshot = await adapter.readTask({ taskId });
-          if (snapshot.task.status !== "active" || snapshot.nextAction.classification !== "run_phase") return { status: "blocked", taskId, reason: "Canonical state changed before runner acquired lease" };
+          if (snapshot.task.status !== TASK_STATUS.ACTIVE || snapshot.nextAction.classification !== NEXT_ACTION.RUN_PHASE) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: "Canonical state changed before runner acquired lease" };
           expected = { taskId, phase: snapshot.task.phase, taskHash: digest(snapshot.task), evidenceHash: digest(snapshot.task.evidence), evidenceCount: snapshot.task.evidence.length };
         }
         const result = await runner({ root, taskId, agent, mode: nextMode, limits, driver, preflight, precondition: expected, onEvent, signal, cancelSignal });
-        nextMode = "resume";
+        nextMode = RUN_MODE.RESUME;
         return result;
       }
     });
   };
   return {
-    start: () => execute("run"),
-    resume: () => execute("resume"),
+    start: () => execute(RUN_MODE.RUN),
+    resume: () => execute(RUN_MODE.RESUME),
     async status() {
       requireLocalAuthority();
       const snapshot = await adapter.readTask({ taskId });
-      return { taskId, authority: "local", record: getRecord(), nextAction: snapshot.nextAction };
+      return { taskId, authority: LOOP_MODE.LOCAL, record: getRecord(), nextAction: snapshot.nextAction };
     }
   };
 }
 
 
 const itemPrompt = (root, taskId, itemId) => {
-  const packet = JSON.parse(execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/context.mjs"), taskId, "--phase", "build", "--item", itemId, "--format", "json", "--root", root], { cwd: root, encoding: "utf8", timeout: 30000, maxBuffer: 2 * 1024 * 1024 }));
+  const packet = JSON.parse(execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/context.mjs"), taskId, "--phase", PHASE.BUILD, "--item", itemId, "--format", "json", "--root", root], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: COMMAND_MAX_BUFFER_BYTES }));
   if (typeof packet?.content !== "string" || !packet.content.trim()) throw new Error(`Context packet for ${itemId} was empty or invalid`);
-  return `${packet.content}\n\nOnly modify the assigned owned paths. Do not modify AI-DLC lifecycle state or approve gates. End with a Conventional Commits message on its own line as AI-DLC-COMMIT: type(scope): subject (for example AI-DLC-COMMIT: docs(ui): add web UI improvement proposal), followed by AI-DLC-ITEM-COMPLETE on its own line.`;
+  return `${packet.content}\n\nOnly modify the assigned owned paths. Do not modify AI-DLC lifecycle state or approve gates. End with a Conventional Commits message on its own line as AI-DLC-COMMIT: type(scope): subject (for example AI-DLC-COMMIT: docs(ui): add web UI improvement proposal), followed by ${COMPLETION_MARKER} on its own line.`;
 };
 
-const ACTIVE_ASSIGNMENT_STATES = new Set(["leased", "reported", "uncertain"]);
-const UNRESOLVED_ASSIGNMENT_STATES = new Set(["reported", "uncertain"]);
+const ACTIVE_ASSIGNMENT_STATES = new Set([CLAIM_STATUS.LEASED, CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN]);
+const UNRESOLVED_ASSIGNMENT_STATES = new Set([CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN]);
 
 /**
  * Pure batch planner for local build dispatch. Selects at most one item per
@@ -94,7 +99,7 @@ export function planLocalBuildBatch({ taskId, task, workers, assignments = [] })
   }
   const active = assignments.filter((entry) => ACTIVE_ASSIGNMENT_STATES.has(entry.state));
   const busyPaths = active.flatMap((entry) => entry.ownedPaths ?? []);
-  const unresolvedItems = [...new Set(active.filter((entry) => UNRESOLVED_ASSIGNMENT_STATES.has(entry.state) && byId.get(entry.itemId)?.status !== "done").map((entry) => entry.itemId))];
+  const unresolvedItems = [...new Set(active.filter((entry) => UNRESOLVED_ASSIGNMENT_STATES.has(entry.state) && byId.get(entry.itemId)?.status !== ITEM_STATUS.DONE).map((entry) => entry.itemId))];
   const { selected, deferred } = selectBuildBatch(task, { capacity: providers.length, busyPaths, exclude: unresolvedItems });
   if (!selected.length) {
     // Every ready item is held back by an assignment; never auto-release it.
@@ -103,7 +108,7 @@ export function planLocalBuildBatch({ taskId, task, workers, assignments = [] })
     const details = blocking.map((entry) => {
       const state = entry.leaseExpiresAt ? effectiveAssignmentState(entry, now) : entry.state;
       const claim = [entry.workerId ? `worker ${entry.workerId}` : null, `${ASSIGNMENT_STATE_LABELS[state] ?? state}`, entry.leaseExpiresAt ? `claim expires ${entry.leaseExpiresAt}` : null].filter(Boolean).join(", ");
-      return `${entry.state === "leased" ? "Active" : "Unresolved"} assignment ${entry.id} (${entry.state}) for ${entry.itemId} holds ${(entry.ownedPaths ?? []).join(", ")} [${claim}]`;
+      return `${entry.state === CLAIM_STATUS.LEASED ? "Active" : "Unresolved"} assignment ${entry.id} (${entry.state}) for ${entry.itemId} holds ${(entry.ownedPaths ?? []).join(", ")} [${claim}]`;
     }).join("; ");
     const releaseTarget = blocking.length === 1 ? blocking[0].id : "<assignment-id>";
     throw new Error(`${details || `No ready build item of ${taskId} could be dispatched`}; inspect it (node .agents/aidlc/scripts/assignment.mjs show ${taskId}), then run node .agents/aidlc/scripts/assignment.mjs reconcile ${taskId} once the item is done, or node .agents/aidlc/scripts/assignment.mjs release ${taskId} ${releaseTarget} to drop the claim (discards the worker's unintegrated result)`);
@@ -116,7 +121,7 @@ export function planLocalBuildBatch({ taskId, task, workers, assignments = [] })
 }
 
 const markItemDone = (root, taskId, itemId) => {
-  const envelope = JSON.parse(execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/state.mjs"), "task", "item", taskId, itemId, "--status", "done", "--root", root], { cwd: root, encoding: "utf8", timeout: 30000, maxBuffer: 2 * 1024 * 1024 }));
+  const envelope = JSON.parse(execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/state.mjs"), "task", "item", taskId, itemId, "--status", ITEM_STATUS.DONE, "--root", root], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: COMMAND_MAX_BUFFER_BYTES }));
   if (envelope?.ok !== true) throw new Error(`Failed to mark item ${itemId} done`);
 };
 
@@ -157,48 +162,48 @@ export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, 
   const root = validateRoot(rootInput);
   if (!isLoopProvider(agent)) throw new Error(`local lead agent must be ${LOOP_PROVIDER_LIST}`);
   if (!workers || typeof workers !== "object" || Array.isArray(workers) || !Object.keys(workers).length) throw new Error("Loop requires a configured lead and worker providers");
-  for (const [id, provider] of Object.entries(workers)) if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) || !isLoopProvider(provider)) throw new Error(`invalid local worker: ${id}`);
+  for (const [id, provider] of Object.entries(workers)) if (!ID_PATTERN.test(id) || !isLoopProvider(provider)) throw new Error(`invalid local worker: ${id}`);
   const adapter = createLocalSupervisorAdapter({ root, taskId, onWarning: onEvent });
   const getRecord = () => readLoopRecord(root, taskId);
-  const images = Object.fromEntries([...new Set(Object.values(workers))].map((provider) => [provider, docker?.images?.[provider] ?? docker?.image ?? workerImages?.[provider] ?? process.env.AIDLC_WORKER_DOCKER_IMAGE ?? defaultWorkerImageTag(provider)]));
+  const images = Object.fromEntries([...new Set(Object.values(workers))].map((provider) => [provider, docker?.images?.[provider] ?? docker?.image ?? workerImages?.[provider] ?? process.env[ENV.AIDLC_WORKER_DOCKER_IMAGE] ?? defaultWorkerImageTag(provider)]));
   // Credential keys per worker: an opencode worker's key follows its own resolved
   // model prefix, so different workers of the same provider may need different keys.
-  const credentials = docker?.credentials ?? Object.fromEntries(Object.entries(workers).map(([id, provider]) => [id, workerCredentialKeys(provider, { ...process.env, AIDLC_OPENCODE_MODEL: agentModel({ agentId: id, provider, models }) ?? process.env.AIDLC_OPENCODE_MODEL ?? "" })]));
+  const credentials = docker?.credentials ?? Object.fromEntries(Object.entries(workers).map(([id, provider]) => [id, workerCredentialKeys(provider, { ...process.env, [ENV.AIDLC_OPENCODE_MODEL]: agentModel({ agentId: id, provider, models }) ?? process.env[ENV.AIDLC_OPENCODE_MODEL] ?? "" })]));
   // The lead's own model reaches the driver via this env; process.env is never mutated.
-  const leadModel = agentModel({ agentId: "lead", provider: agent, models });
-  const leadEnv = leadModel ? { ...process.env, [agent === "opencode" ? "AIDLC_OPENCODE_MODEL" : agent === "codex" ? "AIDLC_CODEX_MODEL" : "ANTHROPIC_MODEL"]: leadModel } : process.env;
-  const worktrees = resolve(worktreesRoot ?? process.env.AIDLC_LOCAL_WORKTREES_ROOT ?? join(tmpdir(), "aidlc-local-worktrees"));
+  const leadModel = agentModel({ agentId: LOOP_ROLE.LEAD, provider: agent, models });
+  const leadEnv = leadModel ? { ...process.env, [agent === PROVIDER.OPENCODE ? ENV.AIDLC_OPENCODE_MODEL : agent === PROVIDER.CODEX ? ENV.AIDLC_CODEX_MODEL : "ANTHROPIC_MODEL"]: leadModel } : process.env;
+  const worktrees = resolve(worktreesRoot ?? process.env[ENV.AIDLC_LOCAL_WORKTREES_ROOT] ?? join(tmpdir(), "aidlc-local-worktrees"));
   const execute = async (mode) => {
     requireLocalAuthority();
     const record = getRecord();
-    if (mode === "run" && record) throw new Error("Local loop record already exists; use resume");
-    if (mode === "resume" && !record) throw new Error("Local loop record missing; use start");
+    if (mode === RUN_MODE.RUN && record) throw new Error("Local loop record already exists; use resume");
+    if (mode === RUN_MODE.RESUME && !record) throw new Error("Local loop record missing; use start");
     if (record && record.agent !== agent) throw new Error("Resume must use the recorded lead agent");
     let nextMode = mode;
-    return runSupervisor({ taskId, authority: "local", ...adapter, pollMs, signal, untilStop, onEvent,
+    return runSupervisor({ taskId, authority: LOOP_MODE.LOCAL, ...adapter, pollMs, signal, untilStop, onEvent,
       runTurn: async ({ precondition }) => {
-        if (signal?.aborted) return { status: "stopped", taskId };
+        if (signal?.aborted) return { status: LOOP_RUN_STATE.STOPPED, taskId };
         requireLocalAuthority();
         let expected = precondition;
         if (!expected) {
           const snapshot = await adapter.readTask({ taskId });
-          if (snapshot.task.status !== "active" || snapshot.nextAction.classification !== "run_phase") return { status: "blocked", taskId, reason: "Canonical state changed before runner acquired lease" };
+          if (snapshot.task.status !== TASK_STATUS.ACTIVE || snapshot.nextAction.classification !== NEXT_ACTION.RUN_PHASE) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: "Canonical state changed before runner acquired lease" };
           expected = { taskId, phase: snapshot.task.phase, taskHash: digest(snapshot.task), evidenceHash: digest(snapshot.task.evidence), evidenceCount: snapshot.task.evidence.length };
         }
         const dispatchBuild = async ({ root, taskId, task }) => dispatchLocalBuild({ root, taskId, task, workers, images, credentials, models, worktreesRoot: worktrees, onEvent, cancelSignal });
         const result = await runner({ root, taskId, agent, mode: nextMode, limits, driver, dispatchBuild, preflight, precondition: expected, onEvent, signal, cancelSignal, env: leadEnv });
-        nextMode = "resume";
+        nextMode = RUN_MODE.RESUME;
         return result;
       }
     });
   };
   return {
-    start: () => execute("run"),
-    resume: () => execute("resume"),
+    start: () => execute(RUN_MODE.RUN),
+    resume: () => execute(RUN_MODE.RESUME),
     async status() {
       requireLocalAuthority();
       const snapshot = await adapter.readTask({ taskId });
-      return { taskId, authority: "local", record: getRecord(), nextAction: snapshot.nextAction };
+      return { taskId, authority: LOOP_MODE.LOCAL, record: getRecord(), nextAction: snapshot.nextAction };
     }
   };
 }

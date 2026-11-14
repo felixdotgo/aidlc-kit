@@ -43,6 +43,7 @@ import { formatLeases, runLeases } from "./lib/loop-leases.mjs";
 import { migrateAllTaskRuntime } from "./lib/task-runtime-migrate.mjs";
 import { formatLoopEnvReport, loadLoopEnv, loopRoster, publicReport } from "./lib/loop-env.mjs";
 import { callRemoteTool } from "./lib/remote-state-client.mjs";
+import { ENV, ID_PATTERN, LOOP_ACTION, LOOP_MODE, PROVIDER, RUNTIME_MIGRATION_ACTION } from "./lib/constants/index.mjs";
 
 const rawArgv = process.argv.slice(2);
 /** `intake` option flags (the dashboard adds `--derive-model` and `--title`); the
@@ -75,8 +76,8 @@ try {
 }
 const [action, taskArg, rootArg, modeArg, providerArg, tagArg, titleArg] = positionalArgv;
 const root = resolve(rootArg || ".");
-const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const ACTIONS = ["start", "resume", "status", "intake", "tasks", "task", "gate", "resume-task", "approve", "feedback"];
+const ID = ID_PATTERN;
+const ACTIONS = [LOOP_ACTION.START, LOOP_ACTION.RESUME, LOOP_ACTION.STATUS, LOOP_ACTION.INTAKE, LOOP_ACTION.TASKS, LOOP_ACTION.TASK, LOOP_ACTION.GATE, LOOP_ACTION.RESUME_TASK, LOOP_ACTION.APPROVE, LOOP_ACTION.FEEDBACK];
 const readStdin = async (prompt) => {
   if (stdin.isTTY) { const rl = createInterface({ input: stdin, output: stdout }); try { return await rl.question(prompt); } finally { rl.close(); } }
   const chunks = []; for await (const chunk of stdin) { chunks.push(chunk); if (chunks.reduce((n, c) => n + c.length, 0) > 8192) throw new Error("Input exceeds 8192 bytes"); } return Buffer.concat(chunks).toString("utf8");
@@ -94,11 +95,11 @@ async function runLeasesAction(argv) {
   let config = null;
   try { config = JSON.parse(readFileSync(join(leasesRoot, ".agents", "config.json"), "utf8")); } catch { config = null; }
   const env = process.env;
-  const fleetReader = config?.loop?.mode === "fleet" && env.AIDLC_FLEET_URL && env.AIDLC_FLEET_TOKEN && env.AIDLC_FLEET_WORKSPACE
-    ? () => callRemoteTool({ url: env.AIDLC_FLEET_URL, token: env.AIDLC_FLEET_TOKEN }, "fleet_get", { workspace: env.AIDLC_FLEET_WORKSPACE })
+  const fleetReader = config?.loop?.mode === LOOP_MODE.FLEET && env[ENV.AIDLC_FLEET_URL] && env[ENV.AIDLC_FLEET_TOKEN] && env[ENV.AIDLC_FLEET_WORKSPACE]
+    ? () => callRemoteTool({ url: env[ENV.AIDLC_FLEET_URL], token: env[ENV.AIDLC_FLEET_TOKEN] }, "fleet_get", { workspace: env[ENV.AIDLC_FLEET_WORKSPACE] })
     : undefined;
   const report = await runLeases({ root: leasesRoot, taskId: taskValue || undefined, clearStale: flagSet.has("--clear-stale"), fleetReader });
-  if (config?.loop?.mode === "fleet" && !fleetReader) report.fleet = { revision: null, entries: [], error: "lead credential not set (AIDLC_FLEET_URL, AIDLC_FLEET_TOKEN, AIDLC_FLEET_WORKSPACE); fleet leases not shown" };
+  if (config?.loop?.mode === LOOP_MODE.FLEET && !fleetReader) report.fleet = { revision: null, entries: [], error: "lead credential not set (AIDLC_FLEET_URL, AIDLC_FLEET_TOKEN, AIDLC_FLEET_WORKSPACE); fleet leases not shown" };
   if (flagSet.has("--json")) print(report);
   else console.log(formatLeases(report));
 }
@@ -113,8 +114,8 @@ function runMigrateDataAction(argv) {
   if (flagSet.has("--json")) { print({ schemaVersion: 1, root: migrateRoot, ...result }); return; }
   const verb = result.dryRun ? "would move" : "moved";
   if (!result.entries.length) { console.log(`Nothing to migrate: every task runtime file is already under .agents/data/tasks/<id>/runtime/ (${migrateRoot})`); return; }
-  for (const entry of result.entries) console.log(`${entry.action === "skipped" ? "skipped" : verb}: ${entry.from} -> ${entry.to}${entry.reason ? ` (${entry.reason})` : ""}`);
-  console.log(`${result.dryRun ? "Would move" : "Moved"} ${result.entries.filter((entry) => entry.action !== "skipped").length} file(s), skipped ${result.skipped}.`);
+  for (const entry of result.entries) console.log(`${entry.action === RUNTIME_MIGRATION_ACTION.SKIPPED ? "skipped" : verb}: ${entry.from} -> ${entry.to}${entry.reason ? ` (${entry.reason})` : ""}`);
+  console.log(`${result.dryRun ? "Would move" : "Moved"} ${result.entries.filter((entry) => entry.action !== RUNTIME_MIGRATION_ACTION.SKIPPED).length} file(s), skipped ${result.skipped}.`);
 }
 
 /** `env [root] [--json]`: the local daemon environment report (no secret values). */
@@ -131,15 +132,15 @@ function runEnvAction(argv) {
 }
 
 try {
-  if (action === "env") {
+  if (action === LOOP_ACTION.ENV) {
     runEnvAction(process.argv.slice(3));
-  } else if (action === "leases") {
+  } else if (action === LOOP_ACTION.LEASES) {
     await runLeasesAction(process.argv.slice(3));
-  } else if (action === "migrate-data") {
+  } else if (action === LOOP_ACTION.MIGRATE_DATA) {
     runMigrateDataAction(process.argv.slice(3));
-  } else if (action === "worker-image") {
+  } else if (action === LOOP_ACTION.WORKER_IMAGE) {
     // Build (or rebuild) a worker image without requiring loop configuration.
-    const provider = providerArg || "opencode";
+    const provider = providerArg || PROVIDER.OPENCODE;
     if (!isLoopProvider(provider)) throw new Error("Expected --provider codex, claude, or opencode");
     const image = tagArg || defaultWorkerImageTag(provider);
     buildWorkerImage({ root, provider, image });
@@ -149,32 +150,32 @@ try {
   } else {
     if (!ACTIONS.includes(action)) throw new Error("Expected loop start, status, intake, env, leases, migrate-data, or worker-image");
     const config = JSON.parse(readFileSync(join(root, ".agents", "config.json"), "utf8"));
-    const mode = modeArg || config.loop?.mode || "off";
-    if (!["local", "fleet"].includes(mode)) throw new Error("Loop mode is off; configure an enabled loop mode first");
+    const mode = modeArg || config.loop?.mode || LOOP_MODE.OFF;
+    if (![LOOP_MODE.LOCAL, LOOP_MODE.FLEET].includes(mode)) throw new Error("Loop mode is off; configure an enabled loop mode first");
     if (mode !== config.loop?.mode) throw new Error("Requested mode does not match configured authority");
     const { lead: agent, workers, problems: rosterProblems } = loopRoster(config);
     if (rosterProblems.length) throw new Error(`Loop requires a configured lead and worker providers: ${rosterProblems.join("; ")}`);
     if (!isLoopProvider(agent) || !Object.keys(workers).length) throw new Error("Loop requires a configured lead and worker providers");
-    if (action === "resume") throw new Error("loop resume is removed; the daemon auto-resumes actionable tasks — run 'loop start', and re-activate a paused task from the dashboard (resume) or with the task status command");
-    if (mode === "local") requireLocalAuthority();
-    if (mode === "local" && action === "start") {
+    if (action === LOOP_ACTION.RESUME) throw new Error("loop resume is removed; the daemon auto-resumes actionable tasks — run 'loop start', and re-activate a paused task from the dashboard (resume) or with the task status command");
+    if (mode === LOOP_MODE.LOCAL) requireLocalAuthority();
+    if (mode === LOOP_MODE.LOCAL && action === LOOP_ACTION.START) {
       // Zero-config start: shell > AIDLC env file > values derived from the providers' own config.
       const loaded = loadLoopEnv({ root, config });
       for (const problem of loaded.problems) process.stderr.write(`loop: ${problem.level === "error" ? "error" : "warning"}: ${problem.message}\n`);
       if (!loaded.ok) throw new Error("environment is incomplete; fix the errors above (check with: aidlc-kit loop env)");
       Object.assign(process.env, loaded.applied);
     }
-    if (mode === "local" && action === "intake" && intakeOptions?.deriveModel) {
+    if (mode === LOOP_MODE.LOCAL && action === LOOP_ACTION.INTAKE && intakeOptions?.deriveModel) {
       // The optional model-derived title needs the configured lead model; load the
       // env file like `start` does. Problems never block intake — the slugify fallback applies.
       Object.assign(process.env, loadLoopEnv({ root, config }).applied);
     }
-    if (mode === "local" && action === "status") {
+    if (mode === LOOP_MODE.LOCAL && action === LOOP_ACTION.STATUS) {
       const supervisor = await localSupervisor.createIsolatedLocalSupervisor({ root, taskId: requireTaskId(), agent, workers, workerImages: config.loop?.workerImage, onEvent: streamLog });
       print(await supervisor.status());
     } else {
       const authority = await createLoopAuthority({ root, config });
-      if (action === "start") {
+      if (action === LOOP_ACTION.START) {
         // Two-stage shutdown: 1st signal stops after the current turn, 2nd cancels
         // the in-flight agent turn, 3rd exits immediately. Runs end as `stopped`
         // (tasks are not paused) and resume on the next daemon start.
@@ -189,26 +190,26 @@ try {
         for (const name of ["SIGINT", "SIGTERM"]) process.on(name, onSignal);
         if (typeof authority.preflight === "function") await authority.preflight();
         print(await runLoopDaemon({ root, authority, pollMs: config.loop?.pollMs, signal: stop.signal, cancelSignal: cancel.signal, onEvent: streamLog }));
-      } else if (action === "intake") {
+      } else if (action === LOOP_ACTION.INTAKE) {
         print(await authority.intake({ requirement: await readStdin("Requirement: "), taskId: taskArg || undefined, title: intakeOptions.title || titleArg || undefined, deriveModel: intakeOptions.deriveModel }));
-      } else if (action === "resume-task") {
+      } else if (action === LOOP_ACTION.RESUME_TASK) {
         print(await authority.resumeTask(requireTaskId()));
-      } else if (mode !== "fleet") {
+      } else if (mode !== LOOP_MODE.FLEET) {
         throw new Error(`loop ${action} is a fleet dashboard action; local dashboards read canonical local state directly`);
-      } else if (action === "status") {
+      } else if (action === LOOP_ACTION.STATUS) {
         const taskId = requireTaskId();
         const snapshot = await authority.getTask(taskId);
         print({ taskId, authority: "fleet", task: snapshot.task, nextAction: snapshot.nextAction, checkpoint: await authority.repository.readGateCheckpoint({ taskId }) });
-      } else if (action === "tasks") {
+      } else if (action === LOOP_ACTION.TASKS) {
         print({ ok: true, authority: "fleet", tasks: await authority.listTasks() });
-      } else if (action === "task") {
+      } else if (action === LOOP_ACTION.TASK) {
         print({ ok: true, authority: "fleet", ...(await authority.getTask(requireTaskId())) });
-      } else if (action === "gate") {
+      } else if (action === LOOP_ACTION.GATE) {
         print({ ok: true, authority: "fleet", ...(await authority.gate(requireTaskId())) });
-      } else if (action === "approve") {
+      } else if (action === LOOP_ACTION.APPROVE) {
         const taskId = requireTaskId();
-        print(await authority.approve({ taskId, source: (await readStdin("Approval source: ")).trim(), reviewerToken: process.env.AIDLC_FLEET_REVIEWER_TOKEN }));
-      } else if (action === "feedback") {
+        print(await authority.approve({ taskId, source: (await readStdin("Approval source: ")).trim(), reviewerToken: process.env[ENV.AIDLC_FLEET_REVIEWER_TOKEN] }));
+      } else if (action === LOOP_ACTION.FEEDBACK) {
         // Human guidance that keeps the task at its current gate; no reviewer credential is involved.
         const taskId = requireTaskId();
         let input; try { input = JSON.parse(await readStdin("Feedback JSON: ")); } catch { throw new Error("Feedback must be a JSON object { reason, source }"); }
