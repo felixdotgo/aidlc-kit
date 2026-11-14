@@ -8,9 +8,10 @@ import { RevisionConflict, SqliteStateRepository } from "../src/repository.mjs";
 import { nextAction } from "../src/lifecycle-core.mjs";
 import { providerPreflight } from "../src/providers.mjs";
 import { CoordinationConflict, SqliteCoordinationRepository } from "../src/coordination.mjs";
+import { migrated } from "./migrated.mjs";
 
 test("coordination board uses isolated revisioned tasks, append-only comments, claims, and compact cursors", async () => {
-  const repository = new SqliteCoordinationRepository(":memory:");
+  const repository = await migrated(new SqliteCoordinationRepository(":memory:"));
   try {
     const initial = await repository.get("team", { assignee: "agent-a" });
     assert.equal(initial.revision, 0); assert.deepEqual(initial.board.tasks, []);
@@ -30,7 +31,7 @@ test("coordination board uses isolated revisioned tasks, append-only comments, c
 const task = { id: "T1", title: "First", type: "infra", phase: "clarify", gate: "G0_confirm", status: "active", language: "en", risk: "normal", areas: ["root"], branch: "—", artifacts: { intent: ".agents/data/tasks/T1/intent.md", design: ".agents/data/tasks/T1/design.md", workplan: ".agents/data/tasks/T1/workplan.md" }, decisions: [], tasks: [], evidence: [], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
 
 test("SQLite repository serializes revisions, indexes, events and idempotent retries", async () => {
-  const repository = new SqliteStateRepository(":memory:");
+  const repository = await migrated(new SqliteStateRepository(":memory:"));
   try {
     const initial = await repository.get("demo");
     assert.equal(initial.revision, 0);
@@ -48,7 +49,7 @@ test("SQLite repository serializes revisions, indexes, events and idempotent ret
 });
 
 test("service mutation responses preserve multi-item continuation and reject premature G2 waits", async () => {
-  const repository = new SqliteStateRepository(":memory:");
+  const repository = await migrated(new SqliteStateRepository(":memory:"));
   try {
     const build = {
       ...task, phase: "build", gate: "G2_codereview", status: "active",
@@ -106,7 +107,7 @@ const seedLegacyRow = (state) => {
 };
 
 test("an exhausted repair bound cannot enter a G2 wait, and legacy stamps stay migration-owned", async () => {
-  const repository = new SqliteStateRepository(":memory:");
+  const repository = await migrated(new SqliteStateRepository(":memory:"));
   try {
     assert.equal(nextAction(exhaustedWait).classification, "blocked");
     await assert.rejects(() => repository.apply("w", 0, "enter", { type: "upsertTask", taskId: "T1", task: exhaustedWait }, "/workspace/project"), /cannot enter or hold blocked_on_user/);
@@ -117,7 +118,7 @@ test("an exhausted repair bound cannot enter a G2 wait, and legacy stamps stay m
 
 test("a stored pre-v4 row is stamped deterministically and the stamped wait stays approvable but tamper-proof", async () => {
   const { dir, file } = seedLegacyRow({ schemaVersion: 3, tasks: { T1: exhaustedWait }, archive: {} });
-  const repository = new SqliteStateRepository(file);
+  const repository = await migrated(new SqliteStateRepository(file));
   try {
     const snap = await repository.get("legacy");
     assert.equal(snap.state.schemaVersion, 4);
@@ -135,7 +136,7 @@ test("a legacy gateless wrap wait accepts exactly the recovery the cores recomme
   const gateless = { ...task, phase: "wrap", gate: "none", status: "blocked_on_user", tasks: [{ id: "I1", label: "x", status: "done" }], evidence: [...exhaustedEvidence.slice(0, 1), { kind: "test", area: "root", source: "t", result: "pass", recordedAt: "2026-01-01T00:00:02.000Z" }, { kind: "review", source: "r", result: "pass", recordedAt: "2026-01-01T00:00:03.000Z" }, { kind: "approval", gate: "G2_codereview", source: "human", result: "pass", recordedAt: "2026-01-01T00:00:04.000Z" }] };
   {
     const { dir, file } = seedLegacyRow({ schemaVersion: 3, tasks: { T1: gateless }, archive: {} });
-    const repository = new SqliteStateRepository(file);
+    const repository = await migrated(new SqliteStateRepository(file));
     try {
       const snap = await repository.get("legacy");
       assert.equal(nextAction(snap.state.tasks.T1).classification, "run_phase");
@@ -147,7 +148,7 @@ test("a legacy gateless wrap wait accepts exactly the recovery the cores recomme
   }
   {
     const { dir, file } = seedLegacyRow({ schemaVersion: 3, tasks: { T1: gateless }, archive: {} });
-    const repository = new SqliteStateRepository(file);
+    const repository = await migrated(new SqliteStateRepository(file));
     try {
       await assert.rejects(() => repository.apply("legacy", 7, "hop", { type: "upsertTask", taskId: "T1", task: { ...gateless, status: "paused" } }, "/workspace/project"), /cannot leave none/);
     } finally { repository.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -158,7 +159,7 @@ test("a parked wait is frozen except evidence, while sourced closure and handoff
   const ready = { ...task, phase: "build", gate: "G2_codereview", status: "blocked_on_user", tasks: [{ id: "I1", label: "x", status: "done" }], evidence: exhaustedEvidence.filter((item) => item.result === "pass") };
   const seed = async (repository) => repository.apply("w", 0, "seed", { type: "upsertTask", taskId: "T1", task: ready }, "/workspace/project");
   {
-    const repository = new SqliteStateRepository(":memory:");
+    const repository = await migrated(new SqliteStateRepository(":memory:"));
     try {
       const seeded = await seed(repository);
       assert.equal(seeded.nextActions.T1.classification, "await_user");
@@ -169,7 +170,7 @@ test("a parked wait is frozen except evidence, while sourced closure and handoff
     } finally { repository.close(); }
   }
   {
-    const repository = new SqliteStateRepository(":memory:");
+    const repository = await migrated(new SqliteStateRepository(":memory:"));
     try {
       const seeded = await seed(repository);
       const closed = await repository.apply("w", seeded.revision, "close", { type: "upsertTask", taskId: "T1", task: { ...ready, status: "closed", closure: { reason: "stop remediation", source: "user message", recordedAt: "2026-01-01T00:00:08.000Z" } } }, "/workspace/project");
@@ -179,26 +180,20 @@ test("a parked wait is frozen except evidence, while sourced closure and handoff
 });
 
 test("service transitions preserve lifecycle gates and provider preflights redact credentials", async () => {
-  const repository = new SqliteStateRepository(":memory:");
+  const repository = await migrated(new SqliteStateRepository(":memory:"));
   try {
     const first = await repository.apply("demo", 0, "create", { type: "upsertTask", taskId: "T1", task }, "/workspace/project");
     await assert.rejects(() => repository.apply("demo", first.revision, "skip-g0", { type: "transition", taskId: "T1", target: "plan" }, "/workspace/project"), /G0 approval/);
-    const original = { baseUrl: process.env.JIRA_BASE_URL, token: process.env.JIRA_TOKEN };
-    process.env.JIRA_BASE_URL = "https://jira.example.test"; process.env.JIRA_TOKEN = "never-return-this";
-    try {
-      const preflight = providerPreflight("jira", "PROJ-1", "update", { summary: "safe" });
-      assert.deepEqual(preflight.credentialEnv, ["JIRA_BASE_URL", "JIRA_TOKEN"]);
-      assert.equal(JSON.stringify(preflight).includes("never-return-this"), false);
-      assert.equal(JSON.stringify(preflight).includes("Authorization"), false);
-    } finally {
-      if (original.baseUrl === undefined) delete process.env.JIRA_BASE_URL; else process.env.JIRA_BASE_URL = original.baseUrl;
-      if (original.token === undefined) delete process.env.JIRA_TOKEN; else process.env.JIRA_TOKEN = original.token;
-    }
+    const credentials = { jiraBaseUrl: "https://jira.example.test", jiraToken: "never-return-this" };
+    const preflight = providerPreflight("jira", "PROJ-1", "update", { summary: "safe" }, credentials);
+    assert.deepEqual(preflight.credentialEnv, ["JIRA_BASE_URL", "JIRA_TOKEN"]);
+    assert.equal(JSON.stringify(preflight).includes("never-return-this"), false);
+    assert.equal(JSON.stringify(preflight).includes("Authorization"), false);
   } finally { repository.close(); }
 });
 
 test("concurrent writes never produce last-write-wins state", async () => {
-  const repository = new SqliteStateRepository(":memory:");
+  const repository = await migrated(new SqliteStateRepository(":memory:"));
   try {
     const [left, right] = await Promise.allSettled([
       repository.apply("concurrent", 0, "left", { type: "upsertTask", taskId: "T1", task }, "/workspace/project"),

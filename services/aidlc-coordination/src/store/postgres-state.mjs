@@ -3,19 +3,34 @@
  * The transaction scripts are in usecases/, the SQL in postgres-state-tx.mjs.
  */
 import pg from "pg";
-import { ENV } from "../constants/index.mjs";
+import { PING_QUERY } from "./db-helpers.mjs";
 import { StateRepository } from "../usecases/repositories.mjs";
-import { STATE_POSTGRES_DDL } from "./schema.mjs";
+import { applyPostgresMigrations, postgresPendingVersions } from "./migration-runner.mjs";
 import { createPostgresStateTx } from "./postgres-state-tx.mjs";
 import { createPostgresTransactionRunner } from "./postgres-transaction.mjs";
 
 /** Canonical lifecycle state repository backed by PostgreSQL. */
 export class PostgresStateRepository extends StateRepository {
-  constructor(connectionString = process.env[ENV.MCP_STATE_POSTGRES_URL]) {
+  constructor(connectionString) {
     if (!connectionString) throw new Error("MCP_STATE_POSTGRES_URL is required for PostgreSQL");
     const pool = new pg.Pool({ connectionString });
-    super(createPostgresTransactionRunner(pool, STATE_POSTGRES_DDL, createPostgresStateTx));
+    super(createPostgresTransactionRunner(pool, createPostgresStateTx));
     this.pool = pool;
+  }
+
+  /** Apply the pending schema migrations; returns the versions applied. */
+  async migrate() {
+    return applyPostgresMigrations(this.pool);
+  }
+
+  /** Versions of the schema migrations the database has not applied yet. */
+  async pendingMigrations() {
+    return postgresPendingVersions(this.pool);
+  }
+
+  /** Trivial query proving the pool can reach the database. */
+  async ping() {
+    await this.pool.query(PING_QUERY);
   }
 
   async close() {

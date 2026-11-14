@@ -39,6 +39,12 @@ import {
 } from "./constants/index.mjs";
 
 const SERVICE_NAME = "aidlc-coordination";
+const LOG_LEVEL_ERROR = "error";
+const LOG_EVENT_TOOL_FAILED = "tool_failed";
+const LOG_EVENT_NOT_READY = "not_ready";
+const LOG_MESSAGE_MAX_CHARS = 500;
+const REQUEST_ID_HEADER = "x-request-id";
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const DEFAULT_SERVICE_VERSION = "0.0.0-dev";
 const SHA1_PATTERN = /^[a-f0-9]{40}$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -87,6 +93,22 @@ const errorPayload = (error) => {
   return { code: SERVICE_ERROR_CODE.STATE_ERROR, message: error instanceof Error ? error.message : String(error) };
 };
 
+/** One JSON log line for a failed tool call: tool name, error code and message only (no arguments, tokens or state payloads). */
+const toolFailureEntry = (tool, error, requestId) => {
+  const entry = {
+    ts: new Date().toISOString(),
+    level: LOG_LEVEL_ERROR,
+    event: LOG_EVENT_TOOL_FAILED,
+    tool,
+    code: errorPayload(error).code,
+    message: (error instanceof Error ? error.message : String(error)).slice(0, LOG_MESSAGE_MAX_CHARS),
+  };
+  if (requestId) entry.requestId = requestId;
+  return entry;
+};
+
+const writeStderrLine = (entry) => process.stderr.write(JSON.stringify(entry) + "\n");
+
 const failure = (error) => ({ isError: true, content: [{ type: "text", text: JSON.stringify(errorPayload(error)) }] });
 
 const COORDINATION_ROLE_BY_LOOP_ROLE = {
@@ -107,9 +129,11 @@ const FLEET_TASK_SCOPED_COMMANDS = [STATE_COMMAND.UPSERT_TASK, STATE_COMMAND.REM
 /**
  * Build one MCP server whose tools delegate to the injected repositories.
  * `fleet` and the fleet tools exist only when an authenticated `identity` is given.
+ * `options` is { providers, version, requestId, log }: provider credentials, reported version, request id for logs, log-line sink.
  */
-export const buildServer = (repository, coordination, fleet, identity = null) => {
-  const server = new McpServer({ name: SERVICE_NAME, version: readServiceVersion() });
+export const buildServer = (repository, coordination, fleet, identity = null, options = {}) => {
+  const { providers = {}, version = readServiceVersion(), requestId, log = writeStderrLine } = options;
+  const server = new McpServer({ name: SERVICE_NAME, version });
   const requireRole = (...allowed) => {
     if (identity && !allowed.includes(identity.role)) throw new Error("credential role is not authorized for this operation");
   };
@@ -122,11 +146,12 @@ export const buildServer = (repository, coordination, fleet, identity = null) =>
         if (roles) requireRole(...roles);
         return result(await handler(args));
       } catch (error) {
+        log(toolFailureEntry(name, error, requestId));
         return failure(error);
       }
     });
 
-  const context = { tool, repository, coordination, fleet, identity, requireRole, actorFor };
+  const context = { tool, repository, coordination, fleet, identity, requireRole, actorFor, providers };
   registerStateTools(context);
   registerBoardTools(context);
   if (identity) registerFleetTools(context);
@@ -134,7 +159,7 @@ export const buildServer = (repository, coordination, fleet, identity = null) =>
 };
 
 /** Register the canonical state and work-item tools. */
-const registerStateTools = ({ tool, repository, identity }) => {
+const registerStateTools = ({ tool, repository, identity, providers }) => {
   tool(
     MCP_TOOL.STATE_GET,
     { description: "Pull the current workflow state and derived index for a workspace.", inputSchema: z.object({ workspace }) },
@@ -202,7 +227,7 @@ const registerStateTools = ({ tool, repository, identity }) => {
       }),
     },
     null,
-    async ({ provider, reference, operation, payload }) => providerPreflight(provider, reference, operation, payload),
+    async ({ provider, reference, operation, payload }) => providerPreflight(provider, reference, operation, payload, providers),
   );
 };
 
@@ -581,10 +606,11 @@ const equalToken = (left, right) => {
 
 /**
  * Build the express app: access log, public health check, bearer authentication and the MCP endpoint.
- * `config` is { host, fleetEnabled, token, fleetCredentials }; repositories are injected. Nothing is opened or listened on.
+ * `config` is { host, fleetEnabled, token, fleetCredentials, providers, version, log }; repositories are injected.
+ * Nothing is opened or listened on. /healthz is liveness (no database); /readyz pings every configured repository.
  */
 export const createApp = (config, { repository, coordination, fleet }) => {
-  const { host, fleetEnabled, token, fleetCredentials = [] } = config;
+  const { host, fleetEnabled, token, fleetCredentials = [], providers, version, log } = config;
   const principalFor = (authorization) => fleetCredentials.find((entry) => equalToken(authorization, `Bearer ${entry.token}`));
   const app = createMcpExpressApp({ host });
   app.use((req, res, next) => {
@@ -599,6 +625,15 @@ export const createApp = (config, { repository, coordination, fleet }) => {
     next();
   });
   app.get("/healthz", (req, res) => res.status(200).json({ ok: true }));
+  app.get("/readyz", async (req, res) => {
+    try {
+      for (const repo of [repository, coordination, fleet]) await repo?.ping?.();
+      res.status(200).json({ ready: true });
+    } catch (error) {
+      writeStderrLine({ ts: new Date().toISOString(), level: LOG_LEVEL_ERROR, event: LOG_EVENT_NOT_READY, name: error?.name, code: error?.code });
+      res.status(503).json({ ready: false });
+    }
+  });
   app.use((req, res, next) => {
     if (fleetEnabled) {
       const principal = principalFor(req.headers.authorization ?? "");
@@ -611,7 +646,9 @@ export const createApp = (config, { repository, coordination, fleet }) => {
   });
   app.post("/mcp", async (req, res) => {
     const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    const server = buildServer(repository, coordination, fleet, req.fleetPrincipal ?? null);
+    const header = req.headers[REQUEST_ID_HEADER];
+    const requestId = typeof header === "string" && REQUEST_ID_PATTERN.test(header) ? header : undefined;
+    const server = buildServer(repository, coordination, fleet, req.fleetPrincipal ?? null, { providers, version, requestId, log });
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   });

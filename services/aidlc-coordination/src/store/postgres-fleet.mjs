@@ -3,19 +3,34 @@
  * The transaction scripts are in usecases/, the SQL in postgres-fleet-tx.mjs; leases use the database clock.
  */
 import pg from "pg";
-import { ENV } from "../constants/index.mjs";
+import { PING_QUERY } from "./db-helpers.mjs";
 import { FleetRepository } from "../usecases/repositories.mjs";
-import { FLEET_POSTGRES_DDL } from "./schema.mjs";
+import { applyPostgresMigrations, postgresPendingVersions } from "./migration-runner.mjs";
 import { createPostgresFleetTx } from "./postgres-fleet-tx.mjs";
 import { createPostgresTransactionRunner } from "./postgres-transaction.mjs";
 
 /** Fleet repository backed by PostgreSQL. */
 export class PostgresFleetRepository extends FleetRepository {
-  constructor(connectionString = process.env[ENV.MCP_STATE_POSTGRES_URL]) {
+  constructor(connectionString) {
     if (!connectionString) throw new Error("MCP_STATE_POSTGRES_URL is required");
     const pool = new pg.Pool({ connectionString });
-    super(createPostgresTransactionRunner(pool, FLEET_POSTGRES_DDL, createPostgresFleetTx));
+    super(createPostgresTransactionRunner(pool, createPostgresFleetTx));
     this.pool = pool;
+  }
+
+  /** Apply the pending schema migrations; returns the versions applied. */
+  async migrate() {
+    return applyPostgresMigrations(this.pool);
+  }
+
+  /** Versions of the schema migrations the database has not applied yet. */
+  async pendingMigrations() {
+    return postgresPendingVersions(this.pool);
+  }
+
+  /** Trivial query proving the pool can reach the database. */
+  async ping() {
+    await this.pool.query(PING_QUERY);
   }
 
   async close() {

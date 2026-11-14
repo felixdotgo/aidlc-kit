@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { applyFleetCommand, SqliteFleetRepository } from '../src/fleet.mjs';
+import { migrated } from "./migrated.mjs";
+// The fleet repository now migrates the whole schema, so the state table is real: supply its NOT NULL columns.
+const STATE_INSERT = 'INSERT INTO state_workspaces (workspace, revision, state, task_index, updated_at) VALUES (?, ?, ?, ?, ?)';
 const owner = 's'.repeat(48), runOwner = 'r'.repeat(48), bad = 'x'.repeat(48), leaseMs = 60000, actor = 'lead', time = 1800000000000;
 const run = (state, command, timestamp = time) => applyFleetCommand(state, command, actor, 'lead', timestamp);
 test('supervisor binds run and fences stale and tokenless leads', () => {
@@ -19,14 +22,13 @@ test('supervisor binds run and fences stale and tokenless leads', () => {
   assert.throws(() => run(state, { type: 'run_claim', taskId: 'T', leaseMs, supervisorEpoch: 1, supervisorOwnerToken: owner, ownerToken: runOwner }, time + leaseMs + 2), /supervisor claim/);
 });
 test('supervisor and lead secrets never appear in fleet output or idempotency cache', async () => {
-  const repo = new SqliteFleetRepository(':memory:');
+  const repo = await migrated(new SqliteFleetRepository(':memory:'));
   try {
     const command = { type: 'supervisor_claim', taskId: 'T', leaseMs, ownerToken: owner };
     const first = await repo.apply('W', 0, 's1', actor, 'lead', command);
     assert.equal(first.fleet.supervisors.T.epoch, 1);
     const task = { id: 'T', phase: 'plan', gate: 'G1_review', status: 'active', decisions: [], tasks: [], evidence: [] };
-    repo.db.exec('CREATE TABLE state_workspaces (workspace TEXT, revision INTEGER, state TEXT); CREATE TABLE state_gate_checkpoints (workspace TEXT, task_id TEXT); CREATE TABLE state_gate_snapshots (workspace TEXT, id TEXT)');
-    repo.db.prepare('INSERT INTO state_workspaces VALUES (?, ?, ?)').run('W', 1, JSON.stringify({ tasks: { T: task } }));
+    repo.db.prepare(STATE_INSERT).run('W', 1, JSON.stringify({ tasks: { T: task } }), '{}', 'now');
     const digest = createHash('sha256').update(JSON.stringify(task)).digest('hex');
     const runClaim = { type: 'run_claim', taskId: 'T', leaseMs, ownerToken: runOwner, supervisorEpoch: 1, supervisorOwnerToken: owner, expectedStateRevision: 1, expectedTaskDigest: digest };
     const next = await repo.apply('W', 1, 'r1', actor, 'lead', runClaim);
@@ -39,12 +41,11 @@ test('supervisor and lead secrets never appear in fleet output or idempotency ca
   } finally { repo.close(); }
 });
 test('Git gateway persists intent, fences lease and retains pending on uncertain callback', async () => {
-  const repo = new SqliteFleetRepository(':memory:');
+  const repo = await migrated(new SqliteFleetRepository(':memory:'));
   try {
     await repo.apply('W', 0, 's1', actor, 'lead', { type:'supervisor_claim',taskId:'T',leaseMs,ownerToken:owner });
     const task={id:'T',phase:'plan',gate:'G1_review',status:'active',decisions:[],tasks:[],evidence:[]};
-    repo.db.exec('CREATE TABLE state_workspaces (workspace TEXT, revision INTEGER, state TEXT); CREATE TABLE state_gate_checkpoints (workspace TEXT, task_id TEXT); CREATE TABLE state_gate_snapshots (workspace TEXT, id TEXT)');
-    repo.db.prepare('INSERT INTO state_workspaces VALUES (?,?,?)').run('W',1,JSON.stringify({tasks:{T:task}}));
+    repo.db.prepare(STATE_INSERT).run('W',1,JSON.stringify({tasks:{T:task}}),'{}','now');
     await repo.apply('W',1,'run',actor,'lead',{type:'run_claim',taskId:'T',leaseMs,ownerToken:runOwner,supervisorEpoch:1,supervisorOwnerToken:owner,expectedStateRevision:1,expectedTaskDigest:createHash('sha256').update(JSON.stringify(task)).digest('hex')});
     const intent={workspace:'W',taskId:'T',epoch:1,ownerToken:runOwner,operationId:'op',ref:'refs/heads/main',oldOid:'a'.repeat(40),newOid:'b'.repeat(40)};
     assert.deepEqual(await repo.prepareGitOperation(intent),{status:'pending'});

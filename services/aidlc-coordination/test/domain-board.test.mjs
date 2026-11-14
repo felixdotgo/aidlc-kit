@@ -3,6 +3,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { CoordinationConflict, applyBoardCommand, boardEventDigest, boardResponse, emptyBoard, isBoardPreconditionValid } from "../src/domain/board.mjs";
 import { PostgresCoordinationRepository, SqliteCoordinationRepository } from "../src/coordination.mjs";
+import { migrated } from "./migrated.mjs";
 
 const NOW = Date.parse("2026-02-03T04:05:06.000Z");
 const upsert = { type: "upsert_task", task: { id: "K1", title: "Coordinate", status: "ready", assignees: ["agent-a"] } };
@@ -87,7 +88,7 @@ const runSequence = async (repository, workspace) => {
 };
 
 test("the SQLite adapter returns exactly what the pure board function computes", async () => {
-  const repository = new SqliteCoordinationRepository(":memory:");
+  const repository = await migrated(new SqliteCoordinationRepository(":memory:"));
   try {
     const outputs = await runSequence(repository, "team");
     let board = emptyBoard();
@@ -107,8 +108,8 @@ test("the SQLite adapter returns exactly what the pure board function computes",
 });
 
 test("the PostgreSQL adapter matches the SQLite adapter for the same command sequence", { skip: !process.env.TEST_POSTGRES_URL }, async () => {
-  const sqlite = new SqliteCoordinationRepository(":memory:");
-  const postgres = new PostgresCoordinationRepository(process.env.TEST_POSTGRES_URL);
+  const sqlite = await migrated(new SqliteCoordinationRepository(":memory:"));
+  const postgres = await migrated(new PostgresCoordinationRepository(process.env.TEST_POSTGRES_URL));
   const workspace = `test-${randomUUID()}`;
   try {
     const fromSqlite = await runSequence(sqlite, workspace);

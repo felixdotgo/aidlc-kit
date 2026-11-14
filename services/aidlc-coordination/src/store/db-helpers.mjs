@@ -3,13 +3,11 @@
  * No SQL for domain tables lives here.
  */
 import Database from "better-sqlite3";
-import { ENV } from "../constants/index.mjs";
 
 const SQLITE_BUSY_TIMEOUT_MS = 5000;
-const DEFAULT_SQLITE_PATH = "./data/mcp-state.db";
 
-/** SQLite file used when the adapter is constructed without an explicit filename (read at call time). */
-export const defaultSqlitePath = () => process.env[ENV.MCP_STATE_SQLITE_PATH] ?? DEFAULT_SQLITE_PATH;
+/** Query used by the readiness check. */
+export const PING_QUERY = "SELECT 1";
 
 /** Decode a JSON column. */
 export const parse = (value) => JSON.parse(value);

@@ -46,7 +46,7 @@ test("real fleet CLI schedules a worker, integrates Git, records canonical compl
     const task = { id: taskId, title: "Fleet e2e", type: "infra", phase: "build", gate: "G2_codereview", status: "active", language: "en", risk: "normal", areas: ["root"], branch: "feature/test", artifacts: { intent: `.agents/data/tasks/${taskId}/intent.md`, design: `.agents/data/tasks/${taskId}/design.md`, workplan: `.agents/data/tasks/${taskId}/workplan.md` }, decisions: [], tasks: [{ id: "T1", label: "Change file", status: "todo", ownedPaths: ["src/a.txt"] }], evidence: [{ kind: "approval", gate: "G0_confirm", result: "pass", source: "fixture", recordedAt: now }, { kind: "approval", gate: "G1_review", result: "pass", source: "fixture", recordedAt: now }], createdAt: now, updatedAt: now };
     const { SqliteFleetRepository } = await import(resolve("services/aidlc-coordination/src/fleet.mjs"));
     const { SqliteStateRepository } = await import(resolve("services/aidlc-coordination/src/repository.mjs"));
-    const fleet = new SqliteFleetRepository(db); const state = new SqliteStateRepository(db);
+    const fleet = new SqliteFleetRepository(db); const state = new SqliteStateRepository(db); await state.migrate();
     const workspace = "fleet-e2e";
     await state.apply(workspace, 0, "seed-task", { type: "upsertTask", taskId, task }, leadRoot);
     await fleet.apply(workspace, 0, "seed-lead", "lead", "lead", { type: "run_claim", taskId, leaseMs: 60000 });

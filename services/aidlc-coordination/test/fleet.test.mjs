@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { PostgresCoordinationRepository } from "../src/coordination.mjs";
+import { migrated } from "./migrated.mjs";
 
 const sha = "a".repeat(40);
 const task = { id: "T1", title: "First", type: "infra", phase: "clarify", gate: "G0_confirm", status: "blocked_on_user", language: "en", risk: "normal", areas: ["root"], branch: "—", artifacts: { intent: ".agents/data/tasks/T1/intent.md", design: ".agents/data/tasks/T1/design.md", workplan: ".agents/data/tasks/T1/workplan.md" }, decisions: [], tasks: [], evidence: [], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
@@ -25,7 +26,7 @@ test("feature graph rejects missing dependencies and cycles and derives ready wo
 });
 
 test("fleet claims fence stale leads and workers, persist checkpoints, and replay idempotently", async () => {
-  const repo = new SqliteFleetRepository(":memory:");
+  const repo = await migrated(new SqliteFleetRepository(":memory:"));
   try {
     const feature = await repo.apply("w", 0, "feature", "lead", "lead", { type: "feature_apply", feature: { id: "F1", integrationBranch: "feature/one", tasks: [{ id: "T1", dependsOn: [] }] } });
     assert.equal(feature.fleet.features.F1.revision, 1);
@@ -72,7 +73,7 @@ test("lead takeover makes every unfinished prior-epoch job uncertain and recover
 });
 
 test("review snapshots require a ready wait and approval is atomic against its revision", async () => {
-  const repo = new SqliteStateRepository(":memory:");
+  const repo = await migrated(new SqliteStateRepository(":memory:"));
   try {
     const first = await repo.apply("w", 0, "create", { type: "upsertTask", taskId: "T1", task }, "/workspace/project");
     assert.equal(first.nextActions.T1.classification, "await_user");
@@ -92,7 +93,7 @@ test("review snapshots require a ready wait and approval is atomic against its r
 });
 
 test("reviewer rejection records feedback, returns the task to active, and marks the checkpoint rejected", async () => {
-  const repo = new SqliteStateRepository(":memory:");
+  const repo = await migrated(new SqliteStateRepository(":memory:"));
   try {
     const first = await repo.apply("w", 0, "create", { type: "upsertTask", taskId: "T1", task }, "/workspace/project");
     assert.equal(first.nextActions.T1.classification, "await_user");
@@ -113,7 +114,7 @@ test("reviewer rejection records feedback, returns the task to active, and marks
 });
 
 test("G2 snapshot binds the reviewed integration commit through approval", async () => {
-  const repo=new SqliteStateRepository(":memory:");
+  const repo=await migrated(new SqliteStateRepository(":memory:"));
   try {
     const g2={...task,phase:"build",gate:"G2_codereview",evidence:[
       {kind:"approval",gate:"G1_review",result:"pass",source:"human",recordedAt:"2026-01-01T00:00:01.000Z"},
@@ -135,7 +136,7 @@ test("G2 snapshot binds the reviewed integration commit through approval", async
 
 test("a fleet lifecycle mutation is fenced by the current lead epoch", async () => {
   const dir=mkdtempSync(join(tmpdir(),"aidlc-fleet-fence-")); const file=join(dir,"state.db");
-  const fleet=new SqliteFleetRepository(file); const state=new SqliteStateRepository(file);
+  const fleet=await migrated(new SqliteFleetRepository(file)); const state=await migrated(new SqliteStateRepository(file));
   try {
     const lead=await fleet.apply("w",0,"claim","lead","lead",{type:"run_claim",taskId:"T1",leaseMs:60000});
     assert.equal(lead.fleet.leads.T1.epoch,1);
@@ -161,7 +162,7 @@ test("a fleet lifecycle mutation is fenced by the current lead epoch", async () 
 
 test("fenced lead may complete the gateless wrap phase after lesson disposition", async () => {
   const dir=mkdtempSync(join(tmpdir(),"aidlc-fleet-wrap-")); const file=join(dir,"state.db");
-  const fleet=new SqliteFleetRepository(file); const state=new SqliteStateRepository(file);
+  const fleet=await migrated(new SqliteFleetRepository(file)); const state=await migrated(new SqliteStateRepository(file));
   try {
     const wrapped={...task,phase:"wrap",gate:"none",status:"active",evidence:[
       {kind:"approval",gate:"G1_review",result:"pass",source:"human",recordedAt:"2026-01-01T00:00:00.000Z"},
@@ -196,7 +197,7 @@ test("installed project fleet wrapper resolves its runner assets", () => {
 });
 
 test("PostgreSQL board preserves the full task/comment projection across writes", { skip: !process.env.TEST_POSTGRES_URL }, async () => {
-  const repo=new PostgresCoordinationRepository(process.env.TEST_POSTGRES_URL); const workspace=`test-${randomUUID()}`;
+  const repo=await migrated(new PostgresCoordinationRepository(process.env.TEST_POSTGRES_URL)); const workspace=`test-${randomUUID()}`;
   try {
     await repo.apply(workspace,0,"create","human","writer",{type:"upsert_task",task:{id:"K1",title:"Work",status:"ready"}});
     await repo.apply(workspace,1,"comment","human","commenter",{type:"add_comment",taskId:"K1",authorType:"human",intent:"status",body:"Progress"});
@@ -210,7 +211,7 @@ test("PostgreSQL board preserves the full task/comment projection across writes"
 });
 
 test("PostgreSQL fleet and canonical state enforce fencing and atomic reviewer approval", { skip: !process.env.TEST_POSTGRES_URL }, async () => {
-  const fleet=new PostgresFleetRepository(process.env.TEST_POSTGRES_URL); const state=new PostgresStateRepository(process.env.TEST_POSTGRES_URL); const workspace=`test-${randomUUID()}`;
+  const fleet=await migrated(new PostgresFleetRepository(process.env.TEST_POSTGRES_URL)); const state=await migrated(new PostgresStateRepository(process.env.TEST_POSTGRES_URL)); const workspace=`test-${randomUUID()}`;
   try {
     const claim=await fleet.apply(workspace,0,"claim","lead","lead",{type:"run_claim",taskId:"T1",leaseMs:60000});
     assert.equal(claim.fleet.leads.T1.epoch,1);
@@ -263,7 +264,7 @@ test("PostgreSQL fleet and canonical state enforce fencing and atomic reviewer a
 
 test("tokenized supervisor claim fences same-identity contenders and atomically checkpoints approval", async () => {
   const dir=mkdtempSync(join(tmpdir(),"aidlc-checkpoint-")); const file=join(dir,"state.db");
-  const fleet=new SqliteFleetRepository(file); let state=new SqliteStateRepository(file);
+  const fleet=await migrated(new SqliteFleetRepository(file)); let state=await migrated(new SqliteStateRepository(file));
   const ownerToken="a".repeat(64);
   try {
     await state.apply("w",0,"seed",{type:"upsertTask",taskId:"T1",task},"/workspace/project");
@@ -276,7 +277,7 @@ test("tokenized supervisor claim fences same-identity contenders and atomically 
     await assert.rejects(() => state.approveGate("w",0,"bad-approval","T1",snap.id,"human","/workspace/project"),/revision conflict/);
     assert.equal((await state.gateCheckpoint("w","T1")).status,"pending");
     const approved=await state.approveGate("w",1,"approve-token","T1",snap.id,"human","/workspace/project");
-    state.close(); state=new SqliteStateRepository(file);
+    state.close(); state=await migrated(new SqliteStateRepository(file));
     const checkpoint=await state.gateCheckpoint("w","T1");
     assert.equal(checkpoint.status,"approved"); assert.equal(checkpoint.approvalRevision,approved.revision); assert.equal(checkpoint.snapshotId,snap.id);
     assert.deepEqual(await state.approveGate("w",1,"approve-token","T1",snap.id,"human","/workspace/project"),approved);
@@ -287,8 +288,8 @@ test("tokenized supervisor claim fences same-identity contenders and atomically 
 
 test("PostgreSQL tokenized checkpoint survives approval and rejects stale owners", { skip: !process.env.TEST_POSTGRES_URL }, async () => {
   const workspace = `test-${randomUUID()}`;
-  const fleet = new PostgresFleetRepository(process.env.TEST_POSTGRES_URL);
-  const state = new PostgresStateRepository(process.env.TEST_POSTGRES_URL);
+  const fleet = await migrated(new PostgresFleetRepository(process.env.TEST_POSTGRES_URL));
+  const state = await migrated(new PostgresStateRepository(process.env.TEST_POSTGRES_URL));
   const ownerToken = "c".repeat(64);
   try {
     await state.apply(workspace, 0, "seed", { type: "upsertTask", taskId: "T1", task }, "/workspace/project");
@@ -311,7 +312,7 @@ test("PostgreSQL tokenized checkpoint survives approval and rejects stale owners
 
 test('supervised restart atomically validates approval checkpoint before claiming and consumes on fenced write', async () => {
   const dir=mkdtempSync(join(tmpdir(),'fleet-restart-')), file=join(dir,'state.db');
-  const fleet=new SqliteFleetRepository(file), state=new SqliteStateRepository(file), supervisor='s'.repeat(64), run='r'.repeat(64);
+  const fleet=await migrated(new SqliteFleetRepository(file)), state=await migrated(new SqliteStateRepository(file)), supervisor='s'.repeat(64), run='r'.repeat(64);
   try {
     const active={...task,status:'active'};
     await state.apply('w',0,'seed',{type:'upsertTask',taskId:'T1',task:active},'/workspace/project');
@@ -338,7 +339,7 @@ test('supervised restart atomically validates approval checkpoint before claimin
 });
 
 test('PostgreSQL supervised restart validates and consumes checkpoint', { skip: !process.env.TEST_POSTGRES_URL }, async () => {
-  const fleet=new PostgresFleetRepository(process.env.TEST_POSTGRES_URL), state=new PostgresStateRepository(process.env.TEST_POSTGRES_URL), supervisor='s'.repeat(64), run='r'.repeat(64);
+  const fleet=await migrated(new PostgresFleetRepository(process.env.TEST_POSTGRES_URL)), state=await migrated(new PostgresStateRepository(process.env.TEST_POSTGRES_URL)), supervisor='s'.repeat(64), run='r'.repeat(64);
   const workspace=`restart-${randomUUID()}`;
   try {
     const active={...task,status:'active'};

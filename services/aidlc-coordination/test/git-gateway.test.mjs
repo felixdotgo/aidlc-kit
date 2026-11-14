@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createGitGateway } from "../src/git-gateway.mjs";
+import { migrated } from "./migrated.mjs";
 const git=(cwd,...args)=>execFileSync("git",args,{cwd,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
 const token="x".repeat(64);
 function fixture(t) {
@@ -59,7 +60,7 @@ test("lease loss after durable intent prevents Git ref update", async (t) => {
 test("SQLite authority holds its real lease while gateway updates the Git ref", async (t) => {
   const {repo,oldCommit,newCommit}=fixture(t);
   const {SqliteFleetRepository,applyFleetCommand}=await import("../src/fleet.mjs");
-  const authority=new SqliteFleetRepository(":memory:");
+  const authority=await migrated(new SqliteFleetRepository(":memory:"));
   t.after(()=>authority.close());
   await authority.get("w");
   const supervisorToken="s".repeat(64);

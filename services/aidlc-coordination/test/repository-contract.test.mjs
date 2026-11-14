@@ -7,6 +7,7 @@ import test from "node:test";
 import { CoordinationConflict, PostgresCoordinationRepository, SqliteCoordinationRepository } from "../src/coordination.mjs";
 import { FleetConflict, PostgresFleetRepository, SqliteFleetRepository, applyFleetCommand } from "../src/fleet.mjs";
 import { PostgresStateRepository, RevisionConflict, SqliteStateRepository } from "../src/repository.mjs";
+import { migrated } from "./migrated.mjs";
 
 /** PostgreSQL SQLSTATE for a missing relation. */
 const UNDEFINED_TABLE = "42P01";
@@ -44,10 +45,10 @@ const upsert = (id, overrides) => ({ type: "upsertTask", taskId: id, task: taskF
 const BACKENDS = [
   {
     name: "sqlite",
-    open() {
+    async open() {
       const dir = mkdtempSync(join(tmpdir(), "aidlc-contract-"));
       const file = join(dir, "state.db");
-      const repos = { state: new SqliteStateRepository(file), fleet: new SqliteFleetRepository(file), board: new SqliteCoordinationRepository(file) };
+      const repos = { state: await migrated(new SqliteStateRepository(file)), fleet: await migrated(new SqliteFleetRepository(file)), board: await migrated(new SqliteCoordinationRepository(file)) };
       return {
         ...repos,
         workspace: `test-${randomUUID()}`,
@@ -69,11 +70,11 @@ const BACKENDS = [
 if (POSTGRES_URL) {
   BACKENDS.push({
     name: "postgres",
-    open() {
+    async open() {
       const repos = {
-        state: new PostgresStateRepository(POSTGRES_URL),
-        fleet: new PostgresFleetRepository(POSTGRES_URL),
-        board: new PostgresCoordinationRepository(POSTGRES_URL),
+        state: await migrated(new PostgresStateRepository(POSTGRES_URL)),
+        fleet: await migrated(new PostgresFleetRepository(POSTGRES_URL)),
+        board: await migrated(new PostgresCoordinationRepository(POSTGRES_URL)),
       };
       const workspace = `test-${randomUUID()}`;
       return {
@@ -120,7 +121,7 @@ if (POSTGRES_URL) {
 const scenario = (name, run) => {
   for (const backend of BACKENDS) {
     test(`[${backend.name}] ${name}`, async () => {
-      const harness = backend.open();
+      const harness = await backend.open();
       try {
         await run(harness);
       } finally {

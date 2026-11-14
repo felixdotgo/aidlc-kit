@@ -1,50 +1,72 @@
 /**
- * Process entry point of the coordination service: reads the environment, builds the repositories,
- * creates the app, listens and installs the shutdown handlers.
+ * Process entry point of the coordination service: loads the configuration once, prepares the database schema,
+ * builds the repositories and the app, listens and installs the shutdown handlers.
  */
 import { createRepository } from "./repository.mjs";
 import { createCoordinationRepository } from "./coordination.mjs";
 import { createFleetRepository } from "./fleet.mjs";
 import { createApp } from "./server.mjs";
-import { DATABASE_BACKEND, DATABASE_BACKENDS, DEFAULT_HOST, DEFAULT_MCP_PORT, ENV, LOOP_ROLE, MIN_FLEET_TOKEN_LENGTH } from "./constants/index.mjs";
+import { ConfigError, loadConfig } from "./config.mjs";
+import { createShutdownHandler } from "./shutdown.mjs";
 
-const FLAG_ENABLED = "1";
-const LOCAL_HOSTS = Object.freeze(["127.0.0.1", "localhost", "::1"]);
+const SIGNALS = Object.freeze(["SIGINT", "SIGTERM"]);
+const STARTUP_FAILURE_EXIT_CODE = 1;
+const LOG_LEVEL_ERROR = "error";
+const LOG_LEVEL_INFO = "info";
+const MIGRATE_COMMAND = "npm run migrate";
 
-const fleetEnabled = process.env[ENV.MCP_FLEET_ENABLED] === FLAG_ENABLED;
-if (fleetEnabled && !DATABASE_BACKENDS.includes(process.env[ENV.MCP_STATE_DATABASE] ?? DATABASE_BACKEND.SQLITE)) throw new Error("unsupported fleet database");
-const repository = createRepository();
-const coordination = createCoordinationRepository();
-const fleet = fleetEnabled ? createFleetRepository() : null;
-const host = process.env[ENV.MCP_STATE_HOST] ?? DEFAULT_HOST;
-const port = Number(process.env[ENV.MCP_STATE_PORT] ?? DEFAULT_MCP_PORT);
-const token = process.env[ENV.MCP_STATE_AUTH_TOKEN];
-if (!fleetEnabled && !LOCAL_HOSTS.includes(host) && !token) throw new Error("MCP_STATE_AUTH_TOKEN is required when binding beyond localhost");
-const fleetCredentials = fleetEnabled
-  ? [
-      { id: LOOP_ROLE.LEAD, role: LOOP_ROLE.LEAD, token: process.env[ENV.MCP_FLEET_LEAD_TOKEN] },
-      { id: LOOP_ROLE.REVIEWER, role: LOOP_ROLE.REVIEWER, token: process.env[ENV.MCP_FLEET_REVIEWER_TOKEN] },
-      ...Object.entries(JSON.parse(process.env[ENV.MCP_FLEET_WORKER_TOKENS] ?? "{}")).map(([id, token]) => ({ id, role: LOOP_ROLE.WORKER, token })),
-    ]
-  : [];
-if (
-  fleetEnabled &&
-  (fleetCredentials.length < 3 ||
-    fleetCredentials.some((entry) => typeof entry.token !== "string" || entry.token.length < MIN_FLEET_TOKEN_LENGTH) ||
-    new Set(fleetCredentials.map((entry) => entry.token)).size !== fleetCredentials.length)
-) {
-  throw new Error("fleet mode requires distinct lead, reviewer, and worker bearer credentials of at least 24 characters");
-}
-const app = createApp({ host, fleetEnabled, token, fleetCredentials }, { repository, coordination, fleet });
-const listener = app.listen(port, host, () => {
-  const actual = typeof listener.address === "function" && listener.address() ? listener.address().port : port;
-  console.error(`aidlc MCP state service listening at http://${host}:${actual}/mcp`);
-});
-const shutdown = async () => {
-  listener.close();
-  await repository.close();
-  await coordination.close();
-  await fleet?.close();
+const logLine = (entry) => process.stderr.write(JSON.stringify({ ts: new Date().toISOString(), level: LOG_LEVEL_INFO, ...entry }) + "\n");
+
+/** Report a start-up failure on stderr (one line per problem) and end the process. */
+const failStartup = (error) => {
+  const problems = error instanceof ConfigError ? error.problems : [error instanceof Error ? error.message : String(error)];
+  process.stderr.write(`aidlc MCP state service cannot start:\n${problems.map((problem) => `- ${problem}`).join("\n")}\n`);
+  process.exit(STARTUP_FAILURE_EXIT_CODE);
 };
-process.once("SIGINT", shutdown);
-process.once("SIGTERM", shutdown);
+
+/** Apply pending migrations (default) or refuse to start when the database is behind (MCP_STATE_MIGRATE_ON_START=0). */
+const prepareSchema = async (config, repository) => {
+  if (config.migrateOnStart) {
+    const applied = await repository.migrate();
+    if (applied.length > 0) logLine({ event: "migrations_applied", versions: applied });
+    return;
+  }
+  const pending = await repository.pendingMigrations();
+  if (pending.length > 0) throw new Error(`database schema is behind (pending migrations: ${pending.join(", ")}); run \`${MIGRATE_COMMAND}\``);
+};
+
+const closeAll = async (repositories) => {
+  for (const repository of repositories) await repository?.close();
+};
+
+const main = async () => {
+  const config = loadConfig(process.env);
+  const repository = createRepository(config);
+  const coordination = createCoordinationRepository(config);
+  const fleet = config.fleetEnabled ? createFleetRepository(config) : null;
+  const repositories = [repository, coordination, fleet];
+  try {
+    await prepareSchema(config, repository);
+  } catch (error) {
+    await closeAll(repositories).catch(() => {});
+    throw error;
+  }
+  const app = createApp(config, { repository, coordination, fleet });
+  const listener = app.listen(config.port, config.host, () => {
+    const actual = typeof listener.address === "function" && listener.address() ? listener.address().port : config.port;
+    console.error(`aidlc MCP state service listening at http://${config.host}:${actual}/mcp`);
+  });
+  listener.on("error", (error) => {
+    process.stderr.write(JSON.stringify({ ts: new Date().toISOString(), level: LOG_LEVEL_ERROR, event: "listen_failed", message: error.message }) + "\n");
+    process.exit(STARTUP_FAILURE_EXIT_CODE);
+  });
+  const shutdown = createShutdownHandler({
+    listener,
+    closers: repositories.map((entry) => () => entry?.close()),
+    exit: (code) => process.exit(code),
+    log: logLine,
+  });
+  for (const signal of SIGNALS) process.on(signal, () => shutdown(signal));
+};
+
+main().catch(failStartup);

@@ -5,6 +5,7 @@ import { SqliteFleetRepository } from "../src/fleet.mjs";
 import { RevisionConflict, SqliteStateRepository } from "../src/repository.mjs";
 import { createSqliteTransactionRunner } from "../src/store/sqlite-transaction.mjs";
 import Database from "better-sqlite3";
+import { migrated } from "./migrated.mjs";
 
 const ROOT = "/workspace/project";
 const WORKERS = 8;
@@ -52,7 +53,7 @@ const writer = async (read, write, conflictType, label) => {
 };
 
 test("concurrent state mutations on one SQLite repository lose no update and never nest transactions", async () => {
-  const repo = new SqliteStateRepository(":memory:");
+  const repo = await migrated(new SqliteStateRepository(":memory:"));
   try {
     const results = await Promise.all(
       Array.from({ length: WORKERS }, (_, index) =>
@@ -79,7 +80,7 @@ test("concurrent state mutations on one SQLite repository lose no update and nev
 });
 
 test("contenders for one revision: exactly one wins, the rest see a clean conflict, replays stay intact", async () => {
-  const repo = new SqliteStateRepository(":memory:");
+  const repo = await migrated(new SqliteStateRepository(":memory:"));
   try {
     const outcomes = await Promise.allSettled(
       Array.from({ length: CONTENDERS }, (_, index) => {
@@ -104,7 +105,7 @@ test("contenders for one revision: exactly one wins, the rest see a clean confli
 });
 
 test("concurrent board mutations and reads on one SQLite repository stay serialisable", async () => {
-  const repo = new SqliteCoordinationRepository(":memory:");
+  const repo = await migrated(new SqliteCoordinationRepository(":memory:"));
   try {
     const reads = Array.from({ length: 20 }, () => repo.get("b"));
     const results = await Promise.all(
@@ -132,7 +133,7 @@ test("concurrent board mutations and reads on one SQLite repository stay seriali
 });
 
 test("fleet mutations racing on one SQLite repository: one lead claim wins", async () => {
-  const repo = new SqliteFleetRepository(":memory:");
+  const repo = await migrated(new SqliteFleetRepository(":memory:"));
   try {
     const outcomes = await Promise.allSettled(
       Array.from({ length: CONTENDERS }, (_, index) => {
@@ -149,7 +150,7 @@ test("fleet mutations racing on one SQLite repository: one lead claim wins", asy
 });
 
 test("a transaction held open across an await excludes every other request on the connection", async () => {
-  const repo = new SqliteStateRepository(":memory:");
+  const repo = await migrated(new SqliteStateRepository(":memory:"));
   try {
     const order = [];
     const slow = repo.withTransaction(async (tx) => {

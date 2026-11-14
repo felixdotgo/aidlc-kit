@@ -1,20 +1,45 @@
+# Admin processes are separate from the app: `migrate` (SQLite) and `migrate-fleet` (PostgreSQL) are one-shot services running
+# `node src/migrate.mjs`; the app services start only after it completed and run with MCP_STATE_MIGRATE_ON_START=0.
+x-build: &build
+  context: .
+  args:
+    APP_VERSION: ${APP_VERSION:-}
+
+x-healthcheck: &healthcheck
+  test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.MCP_STATE_PORT+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+  interval: 30s
+  timeout: 3s
+  start_period: 5s
+  retries: 3
+
 services:
-  aidlc-coordination:
-    build: .
-    ports:
-      - "127.0.0.1:8787:8787"
+  migrate:
+    build: *build
+    image: aidlc-coordination:${APP_VERSION:-dev}
+    command: ["node", "src/migrate.mjs"]
+    restart: "no"
     volumes:
       - aidlc-coordination-data:/data
     environment:
       MCP_STATE_DATABASE: sqlite
       MCP_STATE_SQLITE_PATH: /data/mcp-state.db
+
+  aidlc-coordination:
+    build: *build
+    image: aidlc-coordination:${APP_VERSION:-dev}
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - aidlc-coordination-data:/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      MCP_STATE_DATABASE: sqlite
+      MCP_STATE_SQLITE_PATH: /data/mcp-state.db
+      MCP_STATE_MIGRATE_ON_START: "0"
       MCP_STATE_AUTH_TOKEN: ${MCP_STATE_AUTH_TOKEN:?set MCP_STATE_AUTH_TOKEN in .env before starting the service}
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 30s
-      timeout: 3s
-      start_period: 5s
-      retries: 3
+    healthcheck: *healthcheck
 
   postgres:
     image: postgres:16-alpine
@@ -31,27 +56,37 @@ services:
       timeout: 3s
       retries: 20
 
-  fleet-coordination:
+  migrate-fleet:
     profiles: [fleet]
-    build: .
-    ports:
-      - "${MCP_FLEET_BIND_ADDRESS:-127.0.0.1}:${MCP_FLEET_PORT:-8788}:8787"
+    build: *build
+    image: aidlc-coordination:${APP_VERSION:-dev}
+    command: ["node", "src/migrate.mjs"]
+    restart: "no"
     depends_on:
       postgres:
         condition: service_healthy
     environment:
       MCP_STATE_DATABASE: postgres
       MCP_STATE_POSTGRES_URL: postgres://aidlc:${MCP_POSTGRES_PASSWORD:?set MCP_POSTGRES_PASSWORD in .env}@postgres:5432/aidlc
+
+  fleet-coordination:
+    profiles: [fleet]
+    build: *build
+    image: aidlc-coordination:${APP_VERSION:-dev}
+    ports:
+      - "${MCP_FLEET_BIND_ADDRESS:-127.0.0.1}:${MCP_FLEET_PORT:-8788}:8787"
+    depends_on:
+      migrate-fleet:
+        condition: service_completed_successfully
+    environment:
+      MCP_STATE_DATABASE: postgres
+      MCP_STATE_POSTGRES_URL: postgres://aidlc:${MCP_POSTGRES_PASSWORD:?set MCP_POSTGRES_PASSWORD in .env}@postgres:5432/aidlc
+      MCP_STATE_MIGRATE_ON_START: "0"
       MCP_FLEET_ENABLED: "1"
       MCP_FLEET_LEAD_TOKEN: ${MCP_FLEET_LEAD_TOKEN:?set MCP_FLEET_LEAD_TOKEN in .env}
       MCP_FLEET_REVIEWER_TOKEN: ${MCP_FLEET_REVIEWER_TOKEN:?set MCP_FLEET_REVIEWER_TOKEN in .env}
       MCP_FLEET_WORKER_TOKENS: ${MCP_FLEET_WORKER_TOKENS:?set MCP_FLEET_WORKER_TOKENS JSON in .env}
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 30s
-      timeout: 3s
-      start_period: 5s
-      retries: 3
+    healthcheck: *healthcheck
 
 volumes:
   aidlc-coordination-data:
