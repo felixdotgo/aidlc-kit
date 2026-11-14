@@ -1,5 +1,9 @@
 import { failEntry, loadState, loadTask, nextAction, parseArguments, rootOption, validateArguments } from "./lib/runtime.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
+import { DIAGNOSTIC_CODE, NEXT_ACTION } from "./lib/constants/index.mjs";
+
+// Missing shared constant: the allowed-stop continuation code.
+const STOP_ALLOWED = "STOP_ALLOWED";
 
 try {
   requireLocalAuthority();
@@ -12,10 +16,10 @@ try {
   if (!task) throw new Error(`Unknown task: ${id}`);
   const action = nextAction(task, root);
   const requireStop = parsed.flags.has("--require-stop");
-  const required = action.classification === "run_phase";
+  const required = action.classification === NEXT_ACTION.RUN_PHASE;
   const continuation = requireStop ? {
     required,
-    code: required ? "CONTINUATION_REQUIRED" : "STOP_ALLOWED",
+    code: required ? DIAGNOSTIC_CODE.CONTINUATION_REQUIRED : STOP_ALLOWED,
     taskId: task.id,
     classification: action.classification,
     ...(required ? { command: action.command, reason: action.reason, ...(action.itemId !== undefined ? { itemId: action.itemId } : {}), ...(action.remainingItems !== undefined ? { remainingItems: action.remainingItems } : {}) } : {})

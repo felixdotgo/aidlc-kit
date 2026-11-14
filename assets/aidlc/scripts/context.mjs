@@ -1,5 +1,9 @@
 import { compileContext, failEntry, loadState, loadTask, option, parseArguments, rootOption, validateArguments } from "./lib/runtime.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
+import { OUTPUT_FORMAT } from "./lib/constants/index.mjs";
+
+// Missing shared constant: default context packet mode.
+const DEFAULT_CONTEXT_MODE = "standard";
 
 try {
   requireLocalAuthority();
@@ -11,7 +15,7 @@ try {
   const state = loadState(root);
   const task = loadTask(root, id, state);
   if (!task) throw new Error(`Unknown task: ${id}`);
-  const packet = compileContext(root, task, option(parsed, "--phase") ?? task.phase, { mode: option(parsed, "--mode") ?? "standard", itemId: option(parsed, "--item") });
-  if (option(parsed, "--format") === "json") console.log(JSON.stringify(packet, null, 2));
+  const packet = compileContext(root, task, option(parsed, "--phase") ?? task.phase, { mode: option(parsed, "--mode") ?? DEFAULT_CONTEXT_MODE, itemId: option(parsed, "--item") });
+  if (option(parsed, "--format") === OUTPUT_FORMAT.JSON) console.log(JSON.stringify(packet, null, 2));
   else console.log(`${packet.content}\n\n---\nchars: ${packet.chars} · estimated tokens: ${packet.estimatedTokens} · omitted rules: ${packet.omittedRules.length}`);
 } catch (error) { failEntry(error); }
