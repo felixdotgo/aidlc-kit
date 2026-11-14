@@ -28,8 +28,8 @@ Integration is per worker, never all-or-nothing:
 ## Prerequisites
 
 - Linux host with Docker (`docker info` must pass for the build phase) and a POSIX shell; Node.js ≥ 24.
-- Lead provider CLI (`opencode`, `codex`, or `claude`) on the host `PATH`, matching `loop.agents.lead`.
-- If any provider is `opencode`: a model naming one listed by `opencode models` — its `loop.models` entry in `.agents/config.json`, else `AIDLC_OPENCODE_MODEL`.
+- Lead provider CLI (`opencode`, `codex`, or `claude`) on the host `PATH`, matching `loop.lead.provider`.
+- If any provider is `opencode`: a model naming one listed by `opencode models` — its `model` on `loop.lead` / `loop.workers.<id>` in `.agents/config.json`, else `AIDLC_OPENCODE_MODEL`.
 - Worker credentials per provider/model: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENCODE_API_KEY`. The worker image is built automatically ([Worker Docker image](#worker-docker-image)).
 
 ## Set the environment
@@ -38,7 +38,7 @@ Put loop variables in `.agents/loop.env` (installed as a commented template, git
 
 ```sh
 # .agents/loop.env
-# Shared fallback for opencode agents without a loop.models entry; use a model from `opencode models`:
+# Shared fallback for opencode agents without their own "model" on loop.lead / loop.workers; use a model from `opencode models`:
 AIDLC_OPENCODE_MODEL=<provider/model>
 # Worker key for the build phase; read from ~/.local/share/opencode/auth.json when unset:
 # OPENCODE_API_KEY=...
@@ -49,8 +49,8 @@ Per-agent models live in `.agents/config.json` and beat the shared value:
 ```json
 "loop": {
   "mode": "local",
-  "agents": { "lead": "opencode", "workers": { "worker-1": "opencode" } },
-  "models": { "lead": { "model": "opencode-go/gpt-6-luna" }, "workers": { "worker-1": { "model": "opencode-go/beam-free" } } }
+  "lead": { "provider": "opencode", "model": "opencode-go/gpt-6-luna" },
+  "workers": { "worker-1": { "provider": "opencode", "model": "opencode-go/beam-free" } }
 }
 ```
 

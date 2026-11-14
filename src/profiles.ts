@@ -6,7 +6,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { LOOP_PROVIDERS } from "./model.js";
-import type { AgentId, CommandSpec, LoopConfig, LoopAgent, LoopLimits, LoopModelConfig, LoopModelEntry, McpConfig, Profile, ProjectConfig, RiskLevel, StateMutationMode, TrackerConfig } from "./model.js";
+import type { AgentId, CommandSpec, LoopConfig, LoopAgent, LoopLimits, LoopProviderEntry, McpConfig, Profile, ProjectConfig, RiskLevel, StateMutationMode, TrackerConfig } from "./model.js";
 
 const loopProviderNames = `${LOOP_PROVIDERS.slice(0, -1).join(", ")}, or ${LOOP_PROVIDERS[LOOP_PROVIDERS.length - 1]}`;
 const isLoopProvider = (value: unknown): value is LoopAgent => typeof value === "string" && (LOOP_PROVIDERS as readonly string[]).includes(value);
@@ -37,21 +37,22 @@ const object = (value: unknown, label: string): Record<string, unknown> => {
 export const validateLoopConfig = (value: unknown): LoopConfig => {
   if (value === undefined) return { mode: "off" };
   const item = object(value, "config.loop");
-  if (Object.keys(item).some((key) => !["mode", "agents", "workerImage", "pollMs", "limits", "models"].includes(key)) || typeof item.mode !== "string" || !["off", "local", "fleet"].includes(item.mode)) throw new Error("config.loop requires a valid mode and only supported fields");
+  if (item.agents !== undefined) throw new Error('config.loop.agents is the legacy roster; move lead and workers up into config.loop, each { "provider": … } (init/upgrade migrates it)');
+  if (item.models !== undefined) throw new Error("config.loop.models is no longer supported; set model on config.loop.lead / config.loop.workers.<id> (init/upgrade migrates it)");
+  if (Object.keys(item).some((key) => !["mode", "lead", "workers", "workerImage", "pollMs", "limits"].includes(key)) || typeof item.mode !== "string" || !["off", "local", "fleet"].includes(item.mode)) throw new Error("config.loop requires a valid mode and only supported fields");
   const workerImage = validateWorkerImageMap(item.workerImage);
   if (item.pollMs !== undefined && (!Number.isSafeInteger(item.pollMs) || Number(item.pollMs) < 1_000 || Number(item.pollMs) > 300_000)) throw new Error("config.loop.pollMs must be an integer from 1000 to 300000");
   const limits = validateLoopLimits(item.limits);
   const optional = { ...(workerImage ? { workerImage } : {}), ...(item.pollMs !== undefined ? { pollMs: Number(item.pollMs) } : {}), ...(limits ? { limits } : {}) };
-  if (item.agents === undefined) {
-    if (item.models !== undefined) throw new Error("config.loop.models requires config.loop.agents");
-    return { mode: item.mode as LoopConfig["mode"], ...optional };
+  if (item.lead === undefined && item.workers === undefined) return { mode: item.mode as LoopConfig["mode"], ...optional };
+  const lead = validateLoopProviderEntry(item.lead, "config.loop.lead");
+  const rawWorkers = object(item.workers, "config.loop.workers");
+  const workers: Record<string, LoopProviderEntry> = {};
+  for (const [id, raw] of Object.entries(rawWorkers)) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error(`config.loop.workers has an invalid worker ID: ${JSON.stringify(id)}`);
+    workers[id] = validateLoopProviderEntry(raw, `config.loop.workers.${id}`);
   }
-  const agents = object(item.agents, "config.loop.agents");
-  if (Object.keys(agents).some((key) => !["lead", "workers"].includes(key)) || !isLoopProvider(agents.lead)) throw new Error(`config.loop.agents.lead must be ${loopProviderNames}`);
-  const workers = object(agents.workers, "config.loop.agents.workers");
-  for (const [id, provider] of Object.entries(workers)) if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) || !isLoopProvider(provider)) throw new Error(`config.loop.agents.workers must map worker IDs to ${loopProviderNames}`);
-  const models = validateLoopModels(item.models, { lead: agents.lead as LoopAgent, workers: workers as Record<string, LoopAgent> });
-  return { mode: item.mode as LoopConfig["mode"], agents: { lead: agents.lead as LoopAgent, workers: workers as Record<string, LoopAgent> }, ...optional, ...(models ? { models } : {}) };
+  return { mode: item.mode as LoopConfig["mode"], lead, workers, ...optional };
 };
 
 /** OpenCode model pattern, mirroring `OPENCODE_MODEL` in assets/aidlc/scripts/lib/loop-drivers.mjs. */
@@ -59,34 +60,20 @@ const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]
 /** Codex/Claude model names: a non-empty name without spaces or control characters. */
 const MODEL_NAME_PATTERN = /^[^\s\x00-\x1f\x7f]{1,128}$/;
 
-/** Validates `config.loop.models`: every entry is an object with an explicit `model`
- *  string; worker keys must map to configured workers; opencode models must match
- *  `provider/model[#variant]`. Returns undefined when absent. */
-const validateLoopModels = (value: unknown, agents: { lead: LoopAgent; workers: Record<string, LoopAgent> }): LoopModelConfig | undefined => {
-  if (value === undefined) return undefined;
-  const item = object(value, "config.loop.models");
-  if (Object.keys(item).some((key) => !["lead", "workers"].includes(key))) throw new Error("config.loop.models supports only lead and workers");
-  const entry = (raw: unknown, label: string, agent: LoopAgent): LoopModelEntry => {
-    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${label} must be an object with a model string`);
-    const modelEntry = object(raw, label);
-    if (Object.keys(modelEntry).some((key) => key !== "model") || typeof modelEntry.model !== "string" || !modelEntry.model.trim()) throw new Error(`${label} must be an object with a model string`);
-    const model = modelEntry.model.trim();
-    if (agent === "opencode" ? !MODEL_ID_PATTERN.test(model) : !MODEL_NAME_PATTERN.test(model)) throw new Error(agent === "opencode" ? `${label}.model must look like provider/model[#variant]` : `${label}.model must be a non-empty model name (at most 128 characters, no spaces)`);
-    return { model };
-  };
-  const result: LoopModelConfig = {};
-  if (item.lead !== undefined) result.lead = entry(item.lead, "config.loop.models.lead", agents.lead);
-  if (item.workers !== undefined) {
-    const modelWorkers = object(item.workers, "config.loop.models.workers");
-    const entries: Record<string, LoopModelEntry> = {};
-    for (const [id, raw] of Object.entries(modelWorkers)) {
-      const provider = agents.workers[id];
-      if (provider === undefined) throw new Error(`config.loop.models.workers.${id} is not a configured worker`);
-      entries[id] = entry(raw, `config.loop.models.workers.${id}`, provider);
-    }
-    result.workers = entries;
-  }
-  return result;
+/** Validates the lead or one worker: an object with a `provider` and an optional
+ *  `model` (opencode models must match `provider/model[#variant]`). A bare provider
+ *  string is rejected; init/upgrade migrate that legacy form. */
+const validateLoopProviderEntry = (raw: unknown, label: string): LoopProviderEntry => {
+  const shape = `${label} must be an object { "provider": "${LOOP_PROVIDERS.join("|")}", "model"?: "<model>" }`;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error(shape);
+  const entry = raw as Record<string, unknown>;
+  if (Object.keys(entry).some((key) => key !== "provider" && key !== "model") || !isLoopProvider(entry.provider)) throw new Error(shape);
+  const provider = entry.provider as LoopAgent;
+  if (entry.model === undefined) return { provider };
+  if (typeof entry.model !== "string" || !entry.model.trim()) throw new Error(`${label}.model must be a non-empty string`);
+  const model = entry.model.trim();
+  if (provider === "opencode" ? !MODEL_ID_PATTERN.test(model) : !MODEL_NAME_PATTERN.test(model)) throw new Error(provider === "opencode" ? `${label}.model must look like provider/model[#variant]` : `${label}.model must be a non-empty model name (at most 128 characters, no spaces)`);
+  return { provider, model };
 };
 
 /** Bounds mirror `validateLimits` in assets/aidlc/scripts/lib/loop-runtime.mjs. */

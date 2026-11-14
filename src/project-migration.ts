@@ -17,6 +17,52 @@ const legacyReference = (value: string): string => {
 
 const rewriteStrings = (value: unknown): unknown => Array.isArray(value) ? value.map((entry) => typeof entry === "string" ? legacyReference(entry) : entry) : value;
 
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * Migrates the legacy loop roster in place to `loop.lead` / `loop.workers`, each
+ * `{ "provider", "model"? }`: `loop.agents.{lead,workers}` (a bare provider string
+ * such as `"codex"`, or an object) moves up into `loop`, a pre-release `loop.models`
+ * entry (`{ lead: { model }, workers: { id: { model } } }`) is folded into its entry
+ * as `model`, and `loop.agents` / `loop.models` are removed. An existing `loop.lead`
+ * or `loop.workers` wins over the legacy wrapper, an entry's own `model` is never
+ * overwritten, and a model for an unconfigured worker is dropped. When the legacy
+ * wrapper is removed the block is rebuilt as `mode, lead, workers`, then the remaining
+ * keys in their original order; an already-flat block keeps its key order.
+ */
+const migrateLoopRoster = (config: Record<string, unknown>): void => {
+  const loop = config.loop;
+  if (!isRecord(loop)) return;
+  const legacy = isRecord(loop.agents) ? loop.agents : {};
+  const models = isRecord(loop.models) ? loop.models : {};
+  const modelWorkers = isRecord(models.workers) ? models.workers : {};
+  const modelOf = (entry: unknown): string | undefined => isRecord(entry) && typeof entry.model === "string" ? entry.model : undefined;
+  const migrate = (entry: unknown, model: string | undefined): unknown => {
+    const base = typeof entry === "string" ? { provider: entry } : entry;
+    if (!isRecord(base) || model === undefined || base.model !== undefined) return base;
+    return { ...base, model };
+  };
+  const leadSource = loop.lead !== undefined ? loop.lead : legacy.lead;
+  const workersSource = loop.workers !== undefined ? loop.workers : legacy.workers;
+  const lead = leadSource === undefined ? undefined : migrate(leadSource, modelOf(models.lead));
+  let workers: unknown = workersSource;
+  if (isRecord(workersSource)) {
+    const migrated: Record<string, unknown> = {};
+    for (const [id, entry] of Object.entries(workersSource)) migrated[id] = migrate(entry, Object.hasOwn(modelWorkers, id) ? modelOf(modelWorkers[id]) : undefined);
+    workers = migrated;
+  }
+  if (!Object.hasOwn(loop, "agents") && !Object.hasOwn(loop, "models")) {
+    // Already flat: only convert bare provider strings in place, keeping key order.
+    if (lead !== undefined) loop.lead = lead;
+    if (workers !== undefined) loop.workers = workers;
+    return;
+  }
+  const rest = Object.fromEntries(Object.entries(loop).filter(([key]) => !["mode", "lead", "workers", "agents", "models"].includes(key)));
+  const rebuilt: Record<string, unknown> = { ...(loop.mode !== undefined ? { mode: loop.mode } : {}), ...(lead !== undefined ? { lead } : {}), ...(workers !== undefined ? { workers } : {}), ...rest };
+  for (const key of Object.keys(loop)) delete loop[key];
+  Object.assign(loop, rebuilt);
+};
+
 /** Rewrites legacy `.aidlc/` path references inside the JSON file formats that are known to hold them. */
 const rewriteKnownJson = (relative: string, content: Buffer): { content: string; changed: boolean } | undefined => {
   const isConfig = relative === "config.json";
@@ -37,6 +83,7 @@ const rewriteKnownJson = (relative: string, content: Buffer): { content: string;
     if (specs) specs.roots = rewriteStrings(specs.roots);
     if (rules) rules.include = rewriteStrings(rules.include);
   }
+  if (isConfig) migrateLoopRoster(value);
   if (isAdapter) {
     value.detect = rewriteStrings(value.detect);
     if (Array.isArray(value.files)) for (const file of value.files) {
@@ -116,7 +163,7 @@ const planLegacyTreeMigration = (project: string, plan: PlannedWrite[]): void =>
   visit(legacyRoot);
 };
 
-/** Rewrites legacy `.aidlc/` references inside an already-installed canonical project config. */
+/** Rewrites legacy `.aidlc/` references and the legacy loop roster inside an already-installed canonical project config. */
 const planExistingConfigRewrite = (project: string, plan: PlannedWrite[]): void => {
   const path = ".agents/config.json";
   const target = safePath(project, path);
@@ -124,7 +171,7 @@ const planExistingConfigRewrite = (project: string, plan: PlannedWrite[]): void 
   const rewritten = rewriteKnownJson("config.json", readFileSync(target));
   if (!rewritten?.changed) return;
   const item = plan.find((candidate) => candidate.path === path);
-  if (item) Object.assign(item, { content: rewritten.content, action: "migrate", reason: "rewrite legacy .aidlc references in canonical project config" });
+  if (item) Object.assign(item, { content: rewritten.content, action: "migrate", reason: "migrate legacy references and loop roster in canonical project config" });
 };
 
 /** Moves the legacy `.agents/data/state/{repo-map,specs-index}` files into the data/index directory. */

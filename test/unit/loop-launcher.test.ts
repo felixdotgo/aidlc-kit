@@ -11,7 +11,7 @@ import { daemonStatus, ensureDaemon, intakeTask, stopDaemon } from "../../src/ui
 
 const cli = resolve("dist/src/cli.js");
 
-function project(loop?: { mode: "local" | "off"; agents?: { lead: "codex"; workers: Record<string, "codex"> } }) {
+function project(loop?: { mode: "local" | "off"; lead?: { provider: "codex" }; workers?: Record<string, { provider: "codex" }> }) {
   const dir = mkdtempSync(join(tmpdir(), "aidlc-launcher-"));
   const root = join(dir, "project");
   const home = join(dir, "home");
@@ -19,7 +19,7 @@ function project(loop?: { mode: "local" | "off"; agents?: { lead: "codex"; worke
   applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, ...(loop ? { loop } : {}) }));
   return { root, home, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
-const local = { mode: "local" as const, agents: { lead: "codex" as const, workers: { "worker-a": "codex" as const } } };
+const local = { mode: "local" as const, lead: { provider: "codex" as const }, workers: { "worker-a": { provider: "codex" as const } } };
 const run = (args: string[], env: Record<string, string> = {}) => spawnSync(process.execPath, [cli, "loop", ...args], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ...env } });
 /** Async variant: keeps this process's event loop running so it reaps the fake daemons it spawned
  * (a blocked spawnSync would leave them as zombies that still answer kill(pid, 0)). */

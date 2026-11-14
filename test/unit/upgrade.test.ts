@@ -22,7 +22,7 @@ test("upgrade previews explicit loop selection and preserves config when omitted
     const path = join(root, ".agents/config.json");
     const original = readFileSync(path, "utf8");
     assert.equal(loadProjectConfig(root).loop?.mode, "off");
-    const loop = { mode: "fleet" as const, agents: { lead: "claude" as const, workers: { one: "codex" as const, two: "claude" as const } } };
+    const loop = { mode: "fleet" as const, lead: { provider: "claude" as const }, workers: { one: { provider: "codex" as const }, two: { provider: "claude" as const } } };
     const plan = planUpgrade(root, loop);
     assert.equal(plan.find((entry) => entry.path === ".agents/config.json")?.action, "update");
     assert.equal(readFileSync(path, "utf8"), original);
@@ -34,6 +34,44 @@ test("upgrade previews explicit loop selection and preserves config when omitted
     assert.equal(noChoice.find((entry) => entry.path === ".agents/config.json")?.action, "preserve");
     applyUpgrade(root, noChoice);
     assert.equal(readFileSync(path, "utf8"), updated);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("upgrade moves the legacy loop.agents roster up into loop.lead/loop.workers and folds loop.models", () => {
+  const root = makeRoot();
+  try {
+    applyPlan(root, planInit(options(root)));
+    const path = join(root, ".agents/config.json");
+    const legacy = JSON.parse(readFileSync(path, "utf8"));
+    legacy.loop = { workerImage: { codex: "img:1" }, mode: "local", agents: { lead: "opencode", workers: { "worker-1": "opencode", "worker-2": "codex", "worker-3": { provider: "claude", model: "claude-own" } } }, models: { lead: { model: "opencode-go/lead" }, workers: { "worker-1": { model: "opencode-go/w1" }, "worker-3": { model: "claude-other" }, ghost: { model: "x" } } }, pollMs: 2000 };
+    writeFileSync(path, `${JSON.stringify(legacy, null, 2)}\n`);
+    const plan = planUpgrade(root);
+    const config = plan.find((entry) => entry.path === ".agents/config.json")!;
+    assert.equal(config.action, "migrate");
+    const expected = { mode: "local", lead: { provider: "opencode", model: "opencode-go/lead" }, workers: { "worker-1": { provider: "opencode", model: "opencode-go/w1" }, "worker-2": { provider: "codex" }, "worker-3": { provider: "claude", model: "claude-own" } }, workerImage: { codex: "img:1" }, pollMs: 2000 };
+    const migrated = JSON.parse(config.content).loop;
+    assert.deepEqual(migrated, expected);
+    assert.deepEqual(Object.keys(migrated), ["mode", "lead", "workers", "workerImage", "pollMs"], "mode, lead, workers first; other keys keep their order");
+    applyUpgrade(root, plan);
+    assert.deepEqual(loadProjectConfig(root).loop, expected);
+    assert.notEqual(planUpgrade(root).find((entry) => entry.path === ".agents/config.json")?.action, "migrate", "a migrated config is stable");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("upgrade keeps an existing flat roster over a leftover loop.agents and converts bare strings in place", () => {
+  const root = makeRoot();
+  try {
+    applyPlan(root, planInit(options(root)));
+    const path = join(root, ".agents/config.json");
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    config.loop = { mode: "local", lead: { provider: "claude" }, workers: { w: { provider: "codex" } }, agents: { lead: "opencode", workers: { other: "opencode" } } };
+    writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`);
+    assert.deepEqual(JSON.parse(planUpgrade(root).find((entry) => entry.path === ".agents/config.json")!.content).loop, { mode: "local", lead: { provider: "claude" }, workers: { w: { provider: "codex" } } });
+    config.loop = { workers: { w: "codex" }, mode: "local", lead: "claude" };
+    writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`);
+    const flat = JSON.parse(planUpgrade(root).find((entry) => entry.path === ".agents/config.json")!.content).loop;
+    assert.deepEqual(flat, { workers: { w: { provider: "codex" } }, mode: "local", lead: { provider: "claude" } });
+    assert.deepEqual(Object.keys(flat), ["workers", "mode", "lead"], "an already-flat block keeps its key order");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

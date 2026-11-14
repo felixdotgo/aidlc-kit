@@ -207,7 +207,7 @@ test("OpenCode streams text and tool activity to onEvent", { skip: process.platf
 test("OpenCode fails closed without a valid AIDLC_OPENCODE_MODEL", { skip: process.platform === "win32" }, async () => {
   await fixture("opencode", `console.log(JSON.stringify({type:'text',sessionID:'session-open',part:{type:'text',text:'should not run'}}));`, async (root) => {
     const { runAgentTurn } = await load();
-    const exact = (error: unknown) => error instanceof Error && error.message === "opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or loop.models.<agent> in .agents/config.json)";
+    const exact = (error: unknown) => error instanceof Error && error.message === "opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or \"model\" on loop.lead / loop.workers.<id> in .agents/config.json)";
     for (const model of [undefined, "", "invalid", "provider/", "provider/model#", "provider/model extra"]) {
       const env: Record<string, string | undefined> = { ...process.env, AIDLC_OPENCODE_MODEL: model };
       if (model === undefined) delete env.AIDLC_OPENCODE_MODEL;

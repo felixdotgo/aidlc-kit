@@ -152,7 +152,7 @@ registerAgentAdapter("opencode", {
   completesOnExit: true,
   arguments: ({ sessionId, prompt, env }) => {
     const model = (env ?? process.env).AIDLC_OPENCODE_MODEL;
-    if (typeof model !== "string" || !OPENCODE_MODEL.test(model)) throw new Error("opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or loop.models.<agent> in .agents/config.json)");
+    if (typeof model !== "string" || !OPENCODE_MODEL.test(model)) throw new Error("opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or \"model\" on loop.lead / loop.workers.<id> in .agents/config.json)");
     return ["run", "--format", "json", "--standalone", "--auto", ...(sessionId ? ["--session", sessionId] : []), "--model", model, prompt];
   },
   parse: async (event, context) => {

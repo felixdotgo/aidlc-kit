@@ -10,7 +10,7 @@ const lib = resolve("dist/assets/.agents/aidlc/scripts/lib");
 const loopEnv = async (): Promise<any> => import(join(lib, "loop-env.mjs"));
 const noDocker = () => true;
 
-const config = (lead: string, workers: Record<string, string>, mode = "local") => ({ loop: { mode, agents: { lead, workers } } });
+const config = (lead: string, workers: Record<string, string>, mode = "local") => ({ loop: { mode, lead: { provider: lead }, workers: Object.fromEntries(Object.entries(workers).map(([id, provider]) => [id, { provider }])) } });
 
 function sandbox() {
   const dir = mkdtempSync(join(tmpdir(), "aidlc-env-"));
@@ -67,13 +67,13 @@ test("loadLoopEnv: shell beats file beats derived, and secrets never reach the r
   } finally { box.cleanup(); }
 });
 
-test("loadLoopEnv resolves per-agent models from loop.models and reports them", async () => {
+test("loadLoopEnv resolves per-agent models from loop.lead/loop.workers and reports them", async () => {
   const { loadLoopEnv, agentModel } = await loopEnv();
   const box = sandbox();
   try {
     writeFileSync(join(box.root, ".agents/loop.env"), "AIDLC_OPENCODE_MODEL=opencode-go/shared-model\nOPENCODE_API_KEY=x\n");
     writeFileSync(join(box.root, ".agents/.gitignore"), "loop.env\n");
-    const cfg = { loop: { mode: "local", agents: { lead: "opencode", workers: { "worker-1": "opencode", "worker-2": "codex", "worker-3": "claude" } }, models: { lead: { model: "opencode-go/lead-model" }, workers: { "worker-1": { model: "opencode-go/worker-model" }, "worker-2": { model: "gpt-5.2-codex" }, "worker-3": { model: "claude-sonnet-4-5" } } } } };
+    const cfg = { loop: { mode: "local", lead: { provider: "opencode", model: "opencode-go/lead-model" }, workers: { "worker-1": { provider: "opencode", model: "opencode-go/worker-model" }, "worker-2": { provider: "codex", model: "gpt-5.2-codex" }, "worker-3": { provider: "claude", model: "claude-sonnet-4-5" } } } };
     const report = loadLoopEnv({ root: box.root, home: box.home, config: cfg, env: { PATH: "" }, commandExists: noDocker });
     assert.equal(report.ok, true, JSON.stringify(report.problems));
     const entry = (key: string) => report.entries.find((item: any) => item.key === key);
@@ -83,15 +83,24 @@ test("loadLoopEnv resolves per-agent models from loop.models and reports them", 
     assert.equal(entry("model.worker-2").value, "gpt-5.2-codex");
     assert.equal(entry("model.worker-3").value, "claude-sonnet-4-5");
     // Workers without a config entry fall back to the shared opencode model.
-    const fallback = loadLoopEnv({ root: box.root, home: box.home, config: { loop: { mode: "local", agents: { lead: "opencode", workers: { w: "opencode" } } } }, env: { PATH: "" }, commandExists: noDocker });
+    const fallback = loadLoopEnv({ root: box.root, home: box.home, config: { loop: { mode: "local", lead: { provider: "opencode" }, workers: { w: { provider: "opencode" } } } }, env: { PATH: "" }, commandExists: noDocker });
     assert.equal(fallback.entries.find((item: any) => item.key === "model.w").value, "opencode-go/shared-model");
     // codex/claude keep their provider default when unset; opencode falls back.
     assert.equal(agentModel({ agentId: "worker-3", provider: "claude", models: undefined, env: { AIDLC_OPENCODE_MODEL: "opencode-go/x" } }), undefined);
     assert.equal(agentModel({ agentId: "lead", provider: "opencode", models: undefined, env: { AIDLC_OPENCODE_MODEL: "opencode-go/x" } }), "opencode-go/x");
-    // Unknown worker model keys fail fast.
-    const unknown = loadLoopEnv({ root: box.root, home: box.home, config: { loop: { mode: "local", agents: { lead: "codex", workers: { w: "codex" } }, models: { workers: { ghost: { model: "gpt-5" } } } } }, env: { PATH: "", OPENAI_API_KEY: "x" }, commandExists: noDocker });
-    assert.equal(unknown.ok, false);
-    assert.match(unknown.problems.find((problem: any) => problem.level === "error").message, /loop\.models\.workers\.ghost is not a configured worker/);
+    // A malformed per-agent model fails fast with the agent's config path.
+    const badModel = loadLoopEnv({ root: box.root, home: box.home, config: { loop: { mode: "local", lead: { provider: "codex" }, workers: { w: { provider: "opencode", model: "no-slash" } } } }, env: { PATH: "", OPENCODE_API_KEY: "x" }, commandExists: noDocker });
+    assert.equal(badModel.ok, false);
+    assert.ok(badModel.problems.some((problem: any) => problem.level === "error" && /loop\.workers\.w\.model must look like provider\/model/.test(problem.message)), JSON.stringify(badModel.problems));
+    // A legacy bare provider string is rejected with a migration hint, never silently accepted.
+    const legacy = loadLoopEnv({ root: box.root, home: box.home, config: { loop: { mode: "local", lead: "codex", workers: { w: { provider: "codex" } } } }, env: { PATH: "", OPENAI_API_KEY: "x" }, commandExists: noDocker });
+    assert.equal(legacy.ok, false);
+    assert.ok(legacy.problems.some((problem: any) => problem.level === "error" && /loop\.lead is a bare provider string; write it as \{ "provider": "codex" \}/.test(problem.message)), JSON.stringify(legacy.problems));
+    assert.ok(!legacy.problems.some((problem: any) => /needs a lead and at least one worker/.test(problem.message)), "the specific entry error replaces the generic roster error");
+    // The old loop.agents wrapper is rejected with a migration hint.
+    const wrapped = loadLoopEnv({ root: box.root, home: box.home, config: { loop: { mode: "local", agents: { lead: { provider: "codex" }, workers: { w: { provider: "codex" } } } } }, env: { PATH: "", OPENAI_API_KEY: "x" }, commandExists: noDocker });
+    assert.equal(wrapped.ok, false);
+    assert.ok(wrapped.problems.some((problem: any) => problem.level === "error" && /loop\.agents is the legacy roster; move lead and workers up into "loop"/.test(problem.message)), JSON.stringify(wrapped.problems));
   } finally { box.cleanup(); }
 });
 
@@ -181,7 +190,7 @@ test("loop-entry env prints a report without secrets and exits 1 until the envir
   const home = join(dir, "home");
   mkdirSync(home);
   try {
-    applyPlan(dir, planInit({ root: dir, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, loop: { mode: "local", agents: { lead: "codex", workers: { "worker-a": "codex" } } } }));
+    applyPlan(dir, planInit({ root: dir, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, loop: { mode: "local", lead: { provider: "codex" }, workers: { "worker-a": { provider: "codex" } } } }));
     const entry = join(dir, ".agents/aidlc/scripts/loop-entry.mjs");
     const env = { PATH: process.env.PATH ?? "", HOME: home, OPENAI_API_KEY: "sk-never-printed" };
     const ok = spawnSync(process.execPath, [entry, "env", dir], { encoding: "utf8", env });

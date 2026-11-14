@@ -26,8 +26,8 @@ Commands:
   help     show this help
 
 Configure:
-  .agents/config.json   "loop": { "mode": "local", "agents": { "lead": "<provider>", "workers": { "worker-a": "<provider>" } } }
-                        per-agent models (optional): "models": { "lead": { "model": "<model>" }, "workers": { "worker-a": { "model": "<model>" } } }
+  .agents/config.json   "loop": { "mode": "local", "lead": { "provider": "<provider>" }, "workers": { "worker-a": { "provider": "<provider>" } } }
+                        per-agent model (optional): add "model": "<model>" to the lead or any worker, e.g. { "provider": "opencode", "model": "<provider/model>" }
   .agents/loop.env      API keys and the shared opencode model fallback (git-ignored); values your tools already store are detected
 EOF
 }

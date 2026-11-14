@@ -41,7 +41,7 @@ test("formatPlan keeps conflicts visible in the grouped summary", () => {
 test("init previews optional loop mode and validates provider assignments", () => {
   const root = makeRoot();
   try {
-    const loop = { mode: "local" as const, agents: { lead: "codex" as const, workers: { a: "codex" as const, b: "claude" as const } } };
+    const loop = { mode: "local" as const, lead: { provider: "codex" as const }, workers: { a: { provider: "codex" as const }, b: { provider: "claude" as const, model: "claude-sonnet-4-5" } } };
     const plan = planInit({ ...options(root), loop });
     const config = plan.find((item) => item.path === ".agents/config.json")!;
     assert.equal(config.action, "create");
@@ -49,10 +49,12 @@ test("init previews optional loop mode and validates provider assignments", () =
     assert.equal(existsSync(join(root, ".agents/config.json")), false);
     applyPlan(root, plan);
     assert.deepEqual(loadProjectConfig(root).loop, loop);
-    assert.throws(() => planInit({ ...options(root), loop: { mode: "fleet", agents: { lead: "codex", workers: { a: "bad" as "codex" } } } }), /workers/);
+    assert.throws(() => planInit({ ...options(root), loop: { mode: "fleet", lead: { provider: "codex" }, workers: { a: { provider: "bad" as "codex" } } } }), /workers/);
+    assert.throws(() => planInit({ ...options(root), loop: { mode: "local", lead: "codex", workers: {} } as never }), /config\.loop\.lead must be an object/);
+    assert.throws(() => planInit({ ...options(root), loop: { mode: "local", agents: { lead: { provider: "codex" }, workers: {} } } as never }), /config\.loop\.agents is the legacy roster/);
     assert.throws(() => planInit({ ...options(root), loop: { mode: "local", token: "secret" } as never }), /supported fields/);
     assert.throws(() => planInit({ ...options(root), loop: { mode: ["local"] } as never }), /valid mode/);
-    assert.throws(() => planInit({ ...options(root), loop: { mode: "local", agents: { lead: "codex", workers: { a: ["claude"] } } } as never }), /workers/);
+    assert.throws(() => planInit({ ...options(root), loop: { mode: "local", lead: { provider: "codex" }, workers: { a: ["claude"] } } as never }), /workers/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

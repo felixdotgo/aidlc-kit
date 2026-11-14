@@ -23,7 +23,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, unlinkSync
 import { join, resolve } from "node:path";
 import { requireLocalAuthority } from "./authority.mjs";
 import { isLoopProvider } from "./loop-drivers.mjs";
-import { agentModel } from "./loop-env.mjs";
+import { agentModel, loopRoster } from "./loop-env.mjs";
 import { deriveTaskIdentity, prepareLoopIntake } from "./loop-intake.mjs";
 import { deriveLoopIdentity } from "./loop-identity-model.mjs";
 import { readLoopRecord, validateLimits } from "./loop-runtime.mjs";
@@ -60,7 +60,7 @@ const uniqueTaskId = (root, slug, takenIds) => {
   return taskId;
 };
 
-/** The model an opencode lead would use (loop.models.lead, else AIDLC_OPENCODE_MODEL),
+/** The model an opencode lead would use (loop.lead.model, else AIDLC_OPENCODE_MODEL),
  * or undefined — the only input `deriveLoopIdentity` accepts, so other leads always
  * use the fallback. */
 const resolveModel = (agent, env, models) => {
@@ -265,12 +265,13 @@ export async function createFleetAuthority({ root, agent, workers = {}, limits, 
 /** Create the authority for the configured loop mode; never falls back to the other mode. */
 export async function createLoopAuthority({ root, config, env = process.env, ...overrides }) {
   const mode = config?.loop?.mode;
-  const agent = config?.loop?.agents?.lead;
-  const workers = config?.loop?.agents?.workers ?? {};
+  // `loop.lead` / `loop.workers` entries are `{ provider, model? }`; loopRoster() maps them to the runtime roster.
+  const { lead: agent, workers, models, problems } = loopRoster(config);
   // Fail fast on a bad roster or `loop.limits` instead of failing every task run.
-  if (!isLoopProvider(agent) || !workers || typeof workers !== "object" || Array.isArray(workers) || !Object.keys(workers).length || Object.entries(workers).some(([id, provider]) => !ID.test(id) || !isLoopProvider(provider))) throw new Error("Loop requires a configured lead and worker providers");
+  if (problems.length) throw new Error(`Loop requires a configured lead and worker providers: ${problems.join("; ")}`);
+  if (!isLoopProvider(agent) || !Object.keys(workers).length || Object.keys(workers).some((id) => !ID.test(id))) throw new Error("Loop requires a configured lead and worker providers");
   if (config?.loop?.limits !== undefined) validateLimits(config.loop.limits);
-  const options = { root, agent, workers, workerImages: config?.loop?.workerImage ?? {}, limits: config?.loop?.limits, pollMs: config?.loop?.pollMs, models: config?.loop?.models, env, ...overrides };
+  const options = { root, agent, workers, workerImages: config?.loop?.workerImage ?? {}, limits: config?.loop?.limits, pollMs: config?.loop?.pollMs, models, env, ...overrides };
   if (mode === "local") return createLocalAuthority(options);
   if (mode === "fleet") return createFleetAuthority({ ...options, env });
   throw new Error("Loop mode is off; configure an enabled loop mode first");

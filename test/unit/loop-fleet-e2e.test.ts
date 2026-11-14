@@ -90,7 +90,7 @@ test("fleet intake plus the shared loop daemon drive a task through all gates to
   const design = "# Design\n\n## 🧩 Solution per affected area\nroot\n## 📌 Spec traceability\nfixture\n## 🔗 Cross-service contracts\nnone\n## ⚠️ Risks / edge cases\nnone\n";
   try {
     mkdirSync(leadRoot); mkdirSync(bin);
-    const options: InitOptions = { root: leadRoot, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, loop: { mode: "fleet", agents: { lead: "codex", workers: { worker1: "codex" } } } as any };
+    const options: InitOptions = { root: leadRoot, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, loop: { mode: "fleet", lead: { provider: "codex" }, workers: { worker1: { provider: "codex" } } } };
     applyPlan(leadRoot, planInit(options));
     mkdirSync(join(leadRoot, "src")); writeFileSync(join(leadRoot, "src/a.txt"), "seed\n");
     git(temp, "init", "--bare", bare); git(leadRoot, "init"); git(leadRoot, "checkout", "-b", "feature/test"); git(leadRoot, "add", "."); git(leadRoot, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-m", "seed"); git(leadRoot, "remote", "add", "origin", bare); git(leadRoot, "push", "-u", "origin", "feature/test");

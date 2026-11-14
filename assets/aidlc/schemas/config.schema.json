@@ -24,35 +24,24 @@
       "required": ["command", "args"],
       "properties": { "command": { "type": "string", "minLength": 1 }, "args": { "type": "array", "items": { "type": "string" } } }
     },
-    "loopModelEntry": {
+    "loopProviderEntry": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["model"],
-      "properties": { "model": { "type": "string", "minLength": 1, "maxLength": 128 } }
+      "required": ["provider"],
+      "properties": {
+        "provider": { "enum": ["codex", "claude", "opencode"] },
+        "model": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
     },
     "loop": {
       "type": "object",
       "additionalProperties": false,
       "required": ["mode"],
+      "dependencies": { "lead": ["workers"], "workers": ["lead"] },
       "properties": {
         "mode": { "enum": ["off", "local", "fleet"] },
-        "agents": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["lead", "workers"],
-          "properties": {
-            "lead": { "enum": ["codex", "claude", "opencode"] },
-            "workers": { "type": "object", "additionalProperties": { "enum": ["codex", "claude", "opencode"] } }
-          }
-        },
-        "models": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "lead": { "$ref": "#/$defs/loopModelEntry" },
-            "workers": { "type": "object", "additionalProperties": { "$ref": "#/$defs/loopModelEntry" } }
-          }
-        },
+        "lead": { "$ref": "#/$defs/loopProviderEntry" },
+        "workers": { "type": "object", "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }, "additionalProperties": { "$ref": "#/$defs/loopProviderEntry" } },
         "workerImage": { "type": "object", "additionalProperties": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$" } },
         "pollMs": { "type": "integer", "minimum": 1000, "maximum": 300000 },
         "limits": {

@@ -55,7 +55,7 @@ const requireLocalLoop = (root: string): void => {
   if (mode === "fleet") throw new Error("loop up/down manage the local daemon; this project uses fleet mode (see docs/loop-runbook.md#fleet-multi-machine)");
   if (mode !== "local") throw new Error([
     "Loop mode is off. Enable it in .agents/config.json:",
-    '  "loop": { "mode": "local", "agents": { "lead": "opencode", "workers": { "worker-a": "opencode" } } }',
+    '  "loop": { "mode": "local", "lead": { "provider": "opencode" }, "workers": { "worker-a": { "provider": "opencode" } } }',
     "(providers: codex, claude, or opencode), or run: npx @felixdotgo/aidlc-kit init --loop-mode local",
   ].join("\n"));
 };

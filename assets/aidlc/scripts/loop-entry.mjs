@@ -41,7 +41,7 @@ import * as localSupervisor from "./lib/loop-supervisor-run-local.mjs";
 import { buildWorkerImage, defaultWorkerImageTag, recordWorkerImage } from "./lib/loop-worker-image.mjs";
 import { formatLeases, runLeases } from "./lib/loop-leases.mjs";
 import { migrateAllTaskRuntime } from "./lib/task-runtime-migrate.mjs";
-import { formatLoopEnvReport, loadLoopEnv, publicReport } from "./lib/loop-env.mjs";
+import { formatLoopEnvReport, loadLoopEnv, loopRoster, publicReport } from "./lib/loop-env.mjs";
 import { callRemoteTool } from "./lib/remote-state-client.mjs";
 
 const rawArgv = process.argv.slice(2);
@@ -152,9 +152,9 @@ try {
     const mode = modeArg || config.loop?.mode || "off";
     if (!["local", "fleet"].includes(mode)) throw new Error("Loop mode is off; configure an enabled loop mode first");
     if (mode !== config.loop?.mode) throw new Error("Requested mode does not match configured authority");
-    const agent = config.loop?.agents?.lead;
-    const workers = config.loop?.agents?.workers ?? {};
-    if (!isLoopProvider(agent) || !Object.keys(workers).length || Object.entries(workers).some(([, value]) => !isLoopProvider(value))) throw new Error("Loop requires a configured lead and worker providers");
+    const { lead: agent, workers, problems: rosterProblems } = loopRoster(config);
+    if (rosterProblems.length) throw new Error(`Loop requires a configured lead and worker providers: ${rosterProblems.join("; ")}`);
+    if (!isLoopProvider(agent) || !Object.keys(workers).length) throw new Error("Loop requires a configured lead and worker providers");
     if (action === "resume") throw new Error("loop resume is removed; the daemon auto-resumes actionable tasks — run 'loop start', and re-activate a paused task from the dashboard (resume) or with the task status command");
     if (mode === "local") requireLocalAuthority();
     if (mode === "local" && action === "start") {

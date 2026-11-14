@@ -36,7 +36,7 @@ test("loop facade fails closed on missing worker config or authority mismatch be
   const { planInit, applyPlan } = await import("../../src/installer.js");
   const root = mkdtempSync(join(tmpdir(), "aidlc-loop-cli-"));
   try {
-    applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, loop: { mode: "local", agents: { lead: "codex", workers: {} } } }));
+    applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, loop: { mode: "local", lead: { provider: "codex" }, workers: {} } }));
     const cli = resolve("dist/src/cli.js");
     const result = spawnSync(process.execPath, [cli, "loop", "start", "--root", root, "--task-id", "example"], { input: "sensitive requirement", encoding: "utf8" });
     assert.notEqual(result.status, 0);

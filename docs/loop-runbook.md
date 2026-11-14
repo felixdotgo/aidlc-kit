@@ -11,13 +11,14 @@ Setup for the end-to-end loop: a **lead** agent runs clarify, plan, and wrap, **
 
 ## Enable the loop from `off`
 
-`loop.mode` defaults to `off` (absent `loop` field included). Set it to `local` or `fleet` and give `loop.agents` one `lead` and one or more named `workers`, each `codex`, `claude`, or `opencode`:
+`loop.mode` defaults to `off` (absent `loop` field included). Set it to `local` or `fleet` and set `loop.lead` and one or more named `loop.workers`, each `{ "provider": "codex" | "claude" | "opencode" }`:
 
 ```json
 {
   "loop": {
     "mode": "local",
-    "agents": { "lead": "codex", "workers": { "worker-a": "codex", "worker-b": "opencode" } }
+    "lead": { "provider": "codex" },
+    "workers": { "worker-a": { "provider": "codex" }, "worker-b": { "provider": "opencode" } }
   }
 }
 ```
@@ -36,7 +37,7 @@ Setup for the end-to-end loop: a **lead** agent runs clarify, plan, and wrap, **
 
 Verify: every `aidlc-kit loop` invocation fails closed before anything starts unless:
 
-- `loop.mode` is `local` or `fleet`, and `loop.agents` has a valid `lead` and at least one valid worker (`Loop requires a configured lead and worker providers`).
+- `loop.mode` is `local` or `fleet`, and `loop.lead` plus at least one entry in `loop.workers` are valid (`Loop requires a configured lead and worker providers`).
 - Any `--mode` flag matches `loop.mode` (`Requested mode does not match configured authority`).
 
 A valid config is only a selection: it installs and starts nothing and grants no approval. Keep credentials out of the config object.
@@ -56,17 +57,17 @@ One Linux host: the lead runs on the host (Codex, Claude Code, or OpenCode), bui
 
 ### Step 1 — Configure `local`
 
-Set `loop.mode` to `local` with a lead and workers, as shown in [Enable the loop from `off`](#enable-the-loop-from-off). Give the lead or any worker its own model with an optional `loop.models` block:
+Set `loop.mode` to `local` with a lead and workers, as shown in [Enable the loop from `off`](#enable-the-loop-from-off). Give the lead or any worker its own model with an optional `model` next to its `provider`:
 
 ```json
 "loop": {
   "mode": "local",
-  "agents": { "lead": "opencode", "workers": { "worker-1": "opencode" } },
-  "models": { "lead": { "model": "opencode-go/gpt-6-luna" }, "workers": { "worker-1": { "model": "opencode-go/beam-free" } } }
+  "lead": { "provider": "opencode", "model": "opencode-go/gpt-6-luna" },
+  "workers": { "worker-1": { "provider": "opencode", "model": "opencode-go/beam-free" } }
 }
 ```
 
-`opencode` entries use `provider/model[#variant]`; `codex`/`claude` entries use the model name their CLI accepts. An agent without an entry keeps the provider default (`AIDLC_OPENCODE_MODEL` for opencode). Fleet mode does not read `loop.models` yet. Full rules: [Models](./configuration.md#models).
+`opencode` models use `provider/model[#variant]`; `codex`/`claude` models use the name their CLI accepts. An agent without a `model` keeps the provider default (`AIDLC_OPENCODE_MODEL` for opencode). Fleet mode does not read an agent's `model` yet. Full rules: [Models](./configuration.md#models).
 
 ### Step 2 — Fill in `.agents/loop.env`
 
@@ -74,7 +75,7 @@ Set `loop.mode` to `local` with a lead and workers, as shown in [Enable the loop
 
 | Variable | Required | Purpose and detected from |
 | --- | --- | --- |
-| `AIDLC_OPENCODE_MODEL` | shared fallback for `opencode` agents | `provider/model[#variant]` (for example `opencode-go/gpt-6-luna`); any opencode agent without a `loop.models` entry uses it, and the turn fails closed without it. Detected: `"model"` in `opencode.json` (project, `OPENCODE_CONFIG`, or `~/.config/opencode`). |
+| `AIDLC_OPENCODE_MODEL` | shared fallback for `opencode` agents | `provider/model[#variant]` (for example `opencode-go/gpt-6-luna`); any opencode agent without its own `model` on `loop.lead` / `loop.workers.<id>` uses it, and the turn fails closed without it. Detected: `"model"` in `opencode.json` (project, `OPENCODE_CONFIG`, or `~/.config/opencode`). |
 | `OPENAI_API_KEY` | if a provider is `codex` | Codex worker credential. Detected: `~/.codex/auth.json` after `codex login --with-api-key` (a ChatGPT-only login is not enough). |
 | `ANTHROPIC_API_KEY` | if a provider is `claude` | Claude Code worker credential. Detected: `"env"` in `.claude/settings.local.json`, `.claude/settings.json`, or `~/.claude/settings.json`. |
 | `OPENCODE_API_KEY` | if a provider is `opencode` | OpenCode worker credential; the key follows the model prefix (`openai/` → `OPENAI_API_KEY`, `anthropic/` → `ANTHROPIC_API_KEY`, otherwise `OPENCODE_API_KEY`). Detected: `~/.local/share/opencode/auth.json`. |
@@ -141,7 +142,8 @@ Fleet mode spreads the loop across machines through the coordination service: `r
 {
   "loop": {
     "mode": "fleet",
-    "agents": { "lead": "codex", "workers": { "worker-a": "codex", "worker-b": "opencode" } }
+    "lead": { "provider": "codex" },
+    "workers": { "worker-a": { "provider": "codex" }, "worker-b": { "provider": "opencode" } }
   }
 }
 ```
@@ -155,12 +157,12 @@ Fleet mode spreads the loop across machines through the coordination service: `r
 | `AIDLC_FLEET_TOKEN` | yes | Lead credential. |
 | `AIDLC_FLEET_INTEGRATION_BRANCH` | yes | Shared integration branch; must exist on the remote. |
 | `AIDLC_FLEET_PROJECT_ROOT` | no | Set by `aidlc-kit loop`; needed only for the direct `remote-state.mjs` / fleet-runner client. Must match the loop root. |
-| `AIDLC_FLEET_WORKER_IDS` (comma-separated) / `AIDLC_FLEET_WORKER_PROVIDERS` | no | Derived from `loop.agents.workers`; must match it. |
+| `AIDLC_FLEET_WORKER_IDS` (comma-separated) / `AIDLC_FLEET_WORKER_PROVIDERS` | no | Derived from `loop.workers`; must match it. |
 | `AIDLC_FLEET_GIT_REMOTE` | no | Git remote name; default `origin`. |
-| `AIDLC_FLEET_AGENT` | direct runner only | Lead provider when running `fleet-run.mjs` directly (default `codex`); `aidlc-kit loop` sets it from `loop.agents.lead`. Also the per-worker provider fallback. |
+| `AIDLC_FLEET_AGENT` | direct runner only | Lead provider when running `fleet-run.mjs` directly (default `codex`); `aidlc-kit loop` sets it from `loop.lead.provider`. Also the per-worker provider fallback. |
 | `AIDLC_FLEET_MAX_TURNS`, `AIDLC_FLEET_TURN_TIMEOUT_MS`, `AIDLC_FLEET_MAX_STALL_TURNS`, `AIDLC_FLEET_POLL_MS` | no | Override `loop.limits` and `loop.pollMs`. |
 
-The lead agent is `loop.agents.lead`. Do not export `AIDLC_FLEET_REVIEWER_TOKEN` in the lead shell; the daemon strips it from every lead and worker process.
+The lead is `loop.lead`. Do not export `AIDLC_FLEET_REVIEWER_TOKEN` in the lead shell; the daemon strips it from every lead and worker process.
 
 ### Step 3 — Start the daemon and add tasks
 
@@ -192,7 +194,7 @@ Same `AIDLC_FLEET_URL`, workspace, and `AIDLC_FLEET_PROJECT_ROOT` (a project che
 | `AIDLC_FLEET_WORKTREES_ROOT` | yes | Root for this worker's isolated worktrees. |
 | `AIDLC_FLEET_WORKER_AGENT` | recommended | Provider (`codex`, `claude`, or `opencode`); falls back to this worker's entry in `AIDLC_FLEET_WORKER_PROVIDERS`, then `AIDLC_FLEET_AGENT`. A worker rejects jobs for another provider. |
 | `AIDLC_WORKER_DOCKER_IMAGE` | no | Image override; otherwise `loop.workerImage[provider]` or `aidlc-worker-<provider>:local`, auto-built. Required when the provider is unknown. |
-| `AIDLC_OPENCODE_MODEL` | if the provider is `opencode` | `provider/model[#variant]`. Fleet ignores `loop.models`; set this shared value on the service and worker machines instead. |
+| `AIDLC_OPENCODE_MODEL` | if the provider is `opencode` | `provider/model[#variant]`. Fleet ignores the per-entry `model` on `loop.lead` / `loop.workers`; set this shared value on the service and worker machines instead. |
 | worker credential | yes | `OPENAI_API_KEY` (codex), `ANTHROPIC_API_KEY` (claude), or the key matching the opencode model prefix (`openai/`, `anthropic/`, otherwise `OPENCODE_API_KEY`). |
 
 ```sh

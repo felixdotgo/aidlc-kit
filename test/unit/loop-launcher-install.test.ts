@@ -9,7 +9,7 @@ import { applyUpgrade, planUpgrade } from "../../src/upgrade.js";
 import { LOOP_ENV_TEMPLATE } from "../../src/workflow.js";
 
 const init = (root: string, mode: "off" | "local" = "off") =>
-  applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, ...(mode === "local" ? { loop: { mode, agents: { lead: "codex", workers: { "worker-a": "codex" } } } } : {}) }));
+  applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, ...(mode === "local" ? { loop: { mode, lead: { provider: "codex" }, workers: { "worker-a": { provider: "codex" } } } } : {}) }));
 
 test("init always installs the launchers, an executable loop.sh, and a git-ignored env template", () => {
   const root = mkdtempSync(join(tmpdir(), "aidlc-launch-install-"));
@@ -80,6 +80,8 @@ test("init records the installing CLI so loop.sh runs that exact build without a
     const cli = resolve("dist/src/cli.js");
     const installed = spawnSync(process.execPath, [cli, "init", root, "--agent", "codex", "--yes", "--loop-mode", "local", "--loop-lead", "codex", "--loop-workers", "worker-a=codex"], { encoding: "utf8" });
     assert.equal(installed.status, 0, installed.stderr);
+    const written = JSON.parse(readFileSync(join(root, ".agents/config.json"), "utf8")).loop;
+    assert.deepEqual({ lead: written.lead, workers: written.workers, agents: written.agents }, { lead: { provider: "codex" }, workers: { "worker-a": { provider: "codex" } }, agents: undefined }, "--loop-lead/--loop-workers write loop.lead/loop.workers { provider } objects");
     const record = JSON.parse(readFileSync(join(root, ".agents/data/loop/cli.json"), "utf8"));
     assert.equal(record.cli, cli);
     assert.equal(typeof record.version, "string");

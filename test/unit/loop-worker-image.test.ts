@@ -23,12 +23,12 @@ test("recordWorkerImage persists the tag and preserves the rest of the config", 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, ".agents"), { recursive: true });
   const configPath = join(dir, ".agents", "config.json");
-  writeFileSync(configPath, `${JSON.stringify({ loop: { mode: "local", agents: { lead: "opencode", workers: { w1: "codex" } } }, other: 1 }, null, 2)}\n`);
+  writeFileSync(configPath, `${JSON.stringify({ loop: { mode: "local", lead: { provider: "opencode" }, workers: { w1: { provider: "codex" } } }, other: 1 }, null, 2)}\n`);
   recordWorkerImage({ root: dir, provider: "codex", image: "aidlc-worker-codex:local" });
   const parsed = JSON.parse(readFileSync(configPath, "utf8"));
   assert.equal(parsed.loop.workerImage.codex, "aidlc-worker-codex:local");
   assert.equal(parsed.loop.mode, "local");
-  assert.equal(parsed.loop.agents.lead, "opencode");
+  assert.deepEqual(parsed.loop.lead, { provider: "opencode" });
   assert.equal(parsed.other, 1);
 });
 
@@ -77,7 +77,7 @@ test("worker Dockerfiles are shipped in the installed workflow assets", async ()
 
 test("validateLoopConfig accepts a persisted workerImage map and rejects bad entries", async () => {
   const { validateLoopConfig } = await import(resolve("dist/src/profiles.js"));
-  const parsed = validateLoopConfig({ mode: "local", agents: { lead: "opencode", workers: { w1: "codex" } }, workerImage: { codex: "aidlc-worker-codex:local" } });
+  const parsed = validateLoopConfig({ mode: "local", lead: { provider: "opencode" }, workers: { w1: { provider: "codex" } }, workerImage: { codex: "aidlc-worker-codex:local" } });
   assert.equal(parsed.workerImage.codex, "aidlc-worker-codex:local");
   assert.throws(() => validateLoopConfig({ mode: "local", workerImage: { nope: "x" } }), /workerImage/);
   assert.throws(() => validateLoopConfig({ mode: "local", workerImage: { codex: "bad tag!" } }), /workerImage/);

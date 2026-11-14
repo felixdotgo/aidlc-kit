@@ -25,7 +25,7 @@ export const chooseLoop = async (args: string[], upgrade: boolean): Promise<Loop
   }
   if (!mode || mode === "keep") return undefined;
   if (mode === "off") {
-    if (leadArg || workersArg) throw new Error("Disabled loop cannot specify agents");
+    if (leadArg || workersArg) throw new Error("Disabled loop cannot specify --loop-lead or --loop-workers");
     return validateLoopConfig({ mode });
   }
   let lead = leadArg, rawWorkers = workersArg;
@@ -35,7 +35,8 @@ export const chooseLoop = async (args: string[], upgrade: boolean): Promise<Loop
     rawWorkers ??= await input({ message: "Workers (id=provider, comma separated)", default: "codex-worker=codex,claude-worker=claude" });
   }
   if (!lead || !rawWorkers) throw new Error("An enabled loop requires --loop-lead and --loop-workers");
-  return validateLoopConfig({ mode, agents: { lead, workers: parseWorkerMapping(rawWorkers) } });
+  const workers = Object.fromEntries(Object.entries(parseWorkerMapping(rawWorkers)).map(([id, provider]) => [id, { provider }]));
+  return validateLoopConfig({ mode, lead: { provider: lead }, workers });
 };
 
 export const mcpSetupSelections = async (args: string[]): Promise<Partial<Omit<McpSetupOptions, "root" | "template" | "dryRun" | "enable">>> => {

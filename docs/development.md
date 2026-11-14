@@ -6,7 +6,7 @@ Local setup, dogfooding, source ownership, and the rules that keep package runti
 
 - Node.js 24 or newer; npm installs the dev dependencies (TypeScript, `@types/node`).
 - `@inquirer/prompts` is the only runtime dependency; installed lifecycle scripts are dependency-free.
-- Codex, Claude Code, or OpenCode: only for real evaluator drivers; OpenCode also needs a model (`loop.models` in `.agents/config.json` or `AIDLC_OPENCODE_MODEL` in `provider/model[#variant]` form).
+- Codex, Claude Code, or OpenCode: only for real evaluator drivers; OpenCode also needs a model (a `model` on `loop.lead` / `loop.workers.<id>` in `.agents/config.json` or `AIDLC_OPENCODE_MODEL` in `provider/model[#variant]` form).
 
 ```sh
 npm install

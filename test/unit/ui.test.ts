@@ -502,7 +502,7 @@ const startInstalledFixture = async (): Promise<{ base: string; root: string; cl
   applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false }));
   const configPath = join(root, ".agents", "config.json");
   const config = JSON.parse(readFileSync(configPath, "utf8"));
-  config.loop = { mode: "local", agents: { lead: "codex", workers: { "worker-a": "codex" } } };
+  config.loop = { mode: "local", lead: { provider: "codex" }, workers: { "worker-a": { provider: "codex" } } };
   writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
   // A live lock owned by this test process keeps ensureDaemon from spawning a real daemon.
   mkdirSync(join(root, ".agents", "data", "loop"), { recursive: true });
@@ -1337,7 +1337,7 @@ test("fleet dashboard reads tasks, gate snapshots, resume and approve through lo
   const fleetTask = { ...makeTask({ status: "blocked_on_user" }), id: "fleet-a", title: "Fleet task A" };
   const pausedTask = { ...makeTask({ status: "paused" }), id: "fleet-b", title: "Fleet task B" };
   mkdirSync(join(root, ".agents/aidlc/scripts"), { recursive: true });
-  writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ loop: { mode: "fleet", agents: { lead: "codex", workers: { w: "codex" } } } }));
+  writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ loop: { mode: "fleet", lead: { provider: "codex" }, workers: { w: { provider: "codex" } } } }));
   // A fake installed loop-entry.mjs that records each dashboard action, its stdin, and whether it got the reviewer credential.
   writeFileSync(join(root, ".agents/aidlc/scripts/loop-entry.mjs"), `import { appendFileSync, readFileSync } from "node:fs";
 let input = ""; try { input = readFileSync(0, "utf8"); } catch { /* no stdin */ }

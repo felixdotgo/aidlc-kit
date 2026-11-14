@@ -10,7 +10,7 @@
  *      - worker credentials → OpenCode `auth.json`, Codex `$CODEX_HOME/auth.json`
  *        (`OPENAI_API_KEY`), Claude Code settings `env.ANTHROPIC_API_KEY` (local > project > user).
  *
- * Only providers listed in `loop.agents` are inspected. Secret values are never printed,
+ * Only providers listed in `loop.lead` / `loop.workers` are inspected. Secret values are never printed,
  * logged, written to disk, or returned in a report; the report names their source only.
  */
 import { spawnSync } from "node:child_process";
@@ -111,14 +111,49 @@ const readJson = (path, context, { jsonc = false } = {}) => {
   }
 };
 
-/** Unique providers of `loop.agents` (lead first), and the worker subset. */
-export function loopProviders(config) {
-  const lead = config?.loop?.agents?.lead;
-  const workers = Object.values(config?.loop?.agents?.workers ?? {}).filter(isLoopProvider);
-  return { lead: isLoopProvider(lead) ? lead : undefined, workers: [...new Set(workers)], all: [...new Set([...(isLoopProvider(lead) ? [lead] : []), ...workers])] };
+const ENTRY_SHAPE = '{ "provider": "<codex|claude|opencode>", "model"?: "<model>" }';
+
+/**
+ * The single reader of `config.loop.lead` / `config.loop.workers`, each entry `{ provider, model? }`.
+ * Returns the runtime roster shape the supervisor and drivers use: `lead` (provider),
+ * `workers` (`{ id: provider }`), and `models` (`{ lead?: { model }, workers: { id: { model } } }`),
+ * plus human-readable `problems` for invalid or legacy entries (a bare provider string, or the
+ * old `loop.agents` wrapper). Invalid entries are left out; model formats are checked by `loadLoopEnv`.
+ */
+export function loopRoster(config) {
+  const loop = config?.loop;
+  const problems = [];
+  const result = { lead: undefined, workers: {}, models: { workers: {} }, problems };
+  if (!loop || typeof loop !== "object" || Array.isArray(loop)) return result;
+  if (loop.agents !== undefined) problems.push('loop.agents is the legacy roster; move lead and workers up into "loop", each { "provider": … }, in .agents/config.json (aidlc-kit init/upgrade migrates it)');
+  const read = (entry, label) => {
+    if (typeof entry === "string") { problems.push(`${label} is a bare provider string; write it as { "provider": ${JSON.stringify(entry)} } in .agents/config.json (aidlc-kit init/upgrade migrates this legacy form)`); return undefined; }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || !isLoopProvider(entry.provider) || Object.keys(entry).some((key) => key !== "provider" && key !== "model")) { problems.push(`${label} must be an object ${ENTRY_SHAPE} (.agents/config.json)`); return undefined; }
+    return entry;
+  };
+  if (loop.lead !== undefined) {
+    const lead = read(loop.lead, "loop.lead");
+    if (lead) { result.lead = lead.provider; if (lead.model !== undefined) result.models.lead = { model: lead.model }; }
+  }
+  const workers = loop.workers;
+  if (workers !== undefined && (!workers || typeof workers !== "object" || Array.isArray(workers))) problems.push(`loop.workers must be an object mapping worker IDs to ${ENTRY_SHAPE} (.agents/config.json)`);
+  else for (const [id, value] of Object.entries(workers ?? {})) {
+    const entry = read(value, `loop.workers.${id}`);
+    if (!entry) continue;
+    result.workers[id] = entry.provider;
+    if (entry.model !== undefined) result.models.workers[id] = { model: entry.model };
+  }
+  return result;
 }
 
-/** The model one agent resolves to: its `loop.models` entry when present, else the
+/** Unique providers of `loop.lead` / `loop.workers` (lead first), and the worker subset. */
+export function loopProviders(config) {
+  const { lead, workers: roster } = loopRoster(config);
+  const workers = [...new Set(Object.values(roster))];
+  return { lead, workers, all: [...new Set([...(lead ? [lead] : []), ...workers])] };
+}
+
+/** The model one agent resolves to: its `model` in `loop.lead` / `loop.workers` when present, else the
  *  shared AIDLC_OPENCODE_MODEL (opencode only). Codex/Claude return undefined when
  *  unset, keeping the provider's own default. `agentId` is `"lead"` or a worker id. */
 export function agentModel({ agentId, provider, models, env = process.env }) {
@@ -205,6 +240,7 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
   root = resolve(root ?? ".");
   const problems = [], notes = [];
   const context = { root, env, home, problems, notes };
+  const roster = loopRoster(config);
   const providers = loopProviders(config);
   const mode = config?.loop?.mode ?? "off";
   const sources = {}, applied = {};
@@ -229,21 +265,14 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
     problems.push({ level: "error", key: "AIDLC_ENV_FILE", message: error instanceof Error ? error.message : String(error) });
   }
 
-  if (mode !== "local" && mode !== "fleet") problems.push({ level: "error", key: "", message: 'loop.mode is off: set "loop": { "mode": "local", "agents": { "lead": "<codex|claude|opencode>", "workers": { "worker-a": "<provider>" } } } in .agents/config.json, or run: aidlc-kit init --loop-mode local' });
-  else if (!providers.lead || !providers.workers.length) problems.push({ level: "error", key: "", message: 'loop.agents needs a lead and at least one worker provider (codex, claude, or opencode) in .agents/config.json' });
+  if (mode !== "local" && mode !== "fleet") problems.push({ level: "error", key: "", message: 'loop.mode is off: set "loop": { "mode": "local", "lead": { "provider": "<codex|claude|opencode>" }, "workers": { "worker-a": { "provider": "<provider>" } } } in .agents/config.json, or run: aidlc-kit init --loop-mode local' });
+  else if (!roster.problems.length && (!providers.lead || !providers.workers.length)) problems.push({ level: "error", key: "", message: 'loop needs a lead and at least one worker, each { "provider": "<codex|claude|opencode>" }, in .agents/config.json' });
+  for (const message of roster.problems) problems.push({ level: "error", key: "", message });
 
   set("AIDLC_LOOP_EVENT_LOG", join(root, ".agents", "data", "loop", "ui-events.jsonl"), "derived");
 
   const keys = new Set(["AIDLC_LOOP_EVENT_LOG"]);
-  const models = config?.loop?.models ?? {};
-  // Config model entries must map to configured agents (fail fast on typos).
-  if (models && typeof models === "object") {
-    if (models.workers !== undefined && (typeof models.workers !== "object" || Array.isArray(models.workers))) problems.push({ level: "error", key: "", message: "loop.models.workers must be an object mapping worker IDs to { model } (.agents/config.json)" });
-    else {
-      const workerEntries = Object.entries(models.workers ?? {});
-      for (const [id] of workerEntries) if (!(config?.loop?.agents?.workers && typeof config.loop.agents.workers === "object" && Object.hasOwn(config.loop.agents.workers, id))) problems.push({ level: "error", key: "", message: `loop.models.workers.${id} is not a configured worker in loop.agents.workers (.agents/config.json)` });
-    }
-  }
+  const models = roster.models;
   if (providers.all.includes("opencode")) {
     keys.add("AIDLC_OPENCODE_MODEL");
     if (!merged.AIDLC_OPENCODE_MODEL) { const found = opencodeModel(context); if (found) set("AIDLC_OPENCODE_MODEL", found.value, found.source); }
@@ -252,17 +281,17 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
     else if (model && !OPENCODE_MODEL.test(model)) problems.push({ level: "error", key: "AIDLC_OPENCODE_MODEL", message: `AIDLC_OPENCODE_MODEL must look like provider/model[#variant] (from ${sources.AIDLC_OPENCODE_MODEL})` });
   }
 
-  // Per-agent model resolution: a loop.models entry (specific) beats the shared
+  // Per-agent model resolution: an agent's own `model` (specific) beats the shared
   // value; only opencode falls back to AIDLC_OPENCODE_MODEL — codex/claude keep
   // their provider's own default when unset.
   const modelMap = {};
   const modelEntries = [];
   const resolveAgent = (agentId, provider) => {
     const entry = agentId === "lead" ? models?.lead : models?.workers?.[agentId];
-    const label = agentId === "lead" ? "loop.models.lead" : `loop.models.workers.${agentId}`;
+    const label = agentId === "lead" ? "loop.lead" : `loop.workers.${agentId}`;
     if (entry !== undefined) {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry) || typeof entry.model !== "string" || !entry.model.trim()) {
-        problems.push({ level: "error", key: "", message: `${label} must be an object with a model string (.agents/config.json)` });
+      if (typeof entry.model !== "string" || !entry.model.trim()) {
+        problems.push({ level: "error", key: "", message: `${label}.model must be a non-empty string (.agents/config.json)` });
         return undefined;
       }
       const model = entry.model.trim();
@@ -284,14 +313,13 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
     const resolved = resolveAgent("lead", providers.lead);
     if (resolved) { modelMap.lead = resolved.model; modelEntries.push({ key: "model.lead", set: true, source: resolved.source, secret: false, value: resolved.model }); }
   }
-  for (const [workerId, provider] of Object.entries(config?.loop?.agents?.workers ?? {})) {
-    if (!isLoopProvider(provider)) continue;
+  for (const [workerId, provider] of Object.entries(roster.workers)) {
     const resolved = resolveAgent(workerId, provider);
     if (resolved) { modelMap[workerId] = resolved.model; modelEntries.push({ key: `model.${workerId}`, set: true, source: resolved.source, secret: false, value: resolved.model }); }
   }
 
   const workerKeys = new Set();
-  const workerAgents = Object.entries(config?.loop?.agents?.workers ?? {}).filter(([, provider]) => isLoopProvider(provider));
+  const workerAgents = Object.entries(roster.workers);
   for (const provider of providers.workers) {
     // Different opencode workers may resolve different models (and credential key
     // prefixes): union the credential keys their models require.

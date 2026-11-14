@@ -403,11 +403,13 @@ test("createLoopAuthority fails fast on a bad roster or limits and never falls b
   const root = mkdtempSync(join(tmpdir(), "aidlc-authority-config-"));
   try {
     applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false }));
-    const agents = { lead: "codex", workers: { w: "codex" } };
-    await assert.rejects(() => createLoopAuthority({ root, config: { loop: { mode: "off", agents } } }), /Loop mode is off/);
-    await assert.rejects(() => createLoopAuthority({ root, config: { loop: { mode: "local", agents: { lead: "codex", workers: {} } } } }), /lead and worker providers/);
-    await assert.rejects(() => createLoopAuthority({ root, config: { loop: { mode: "local", agents, limits: { maxTurns: 0 } } } }), /maxTurns/);
-    await assert.rejects(() => createLoopAuthority({ root, config: { loop: { mode: "fleet", agents } }, env: {} }), /AIDLC_FLEET_URL/, "fleet without its remote authority fails closed instead of running locally");
-    assert.equal((await createLoopAuthority({ root, config: { loop: { mode: "local", agents } } })).mode, "local");
+    const roster = { lead: { provider: "codex" }, workers: { w: { provider: "codex" } } };
+    await assert.rejects(() => createLoopAuthority({ root, config: { loop: { mode: "off", ...roster } } }), /Loop mode is off/);
+    await assert.rejects(() => createLoopAuthority({ root, config: { loop: { mode: "local", lead: { provider: "codex" }, workers: {} } } }), /lead and worker providers/);
+    await assert.rejects(() => createLoopAuthority({ root, config: { loop: { mode: "local", lead: "codex", workers: { w: "codex" } } } }), /loop\.lead is a bare provider string/);
+    await assert.rejects(() => createLoopAuthority({ root, config: { loop: { mode: "local", agents: roster } } }), /loop\.agents is the legacy roster/);
+    await assert.rejects(() => createLoopAuthority({ root, config: { loop: { mode: "local", ...roster, limits: { maxTurns: 0 } } } }), /maxTurns/);
+    await assert.rejects(() => createLoopAuthority({ root, config: { loop: { mode: "fleet", ...roster } }, env: {} }), /AIDLC_FLEET_URL/, "fleet without its remote authority fails closed instead of running locally");
+    assert.equal((await createLoopAuthority({ root, config: { loop: { mode: "local", ...roster } } })).mode, "local");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
