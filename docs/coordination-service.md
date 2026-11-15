@@ -131,7 +131,7 @@ A small workspace-scoped Kanban board, separate from lifecycle state. Board task
 ### `state_apply` contract
 
 - Every write needs an `expectedRevision`, an `idempotencyKey`, and an absolute `clientProjectRoot`. The root only formats portable `nextActions` (absolute script paths, explicit `--root`); it grants no filesystem access or authority.
-- `expectedRevision` must be a non-negative integer on every write tool; a stale revision returns the current projection (`workspace`, `revision`, `state`, `index`, `updatedAt`) for pull/rebase; a retry with the same idempotency key returns the original committed result.
+- `expectedRevision` must be a non-negative integer for `state_apply` (the gate tools report any other value as a revision conflict); a stale revision returns the current projection (`workspace`, `revision`, `state`, `index`, `updatedAt`) for pull/rebase; a retry with the same idempotency key returns the original committed result.
 - Responses include `nextActions` for touched tasks, so remote callers follow the same item loop and stop classifications as the local CLI.
 - SQLite uses an immediate transaction and busy timeout for writes; PostgreSQL locks the workspace row in a transaction. Read-only requests use a read transaction and do not take the SQLite write lock, except the first read of a workspace that does not exist yet, which creates it.
 
