@@ -1,7 +1,7 @@
 /**
  * SQLite implementation of the FleetTx port (see tx.mjs): the SQL of the fleet tables, nothing else.
  */
-import { encode, parse } from "./db-helpers.mjs";
+import { encode, parse, sqliteNowMs } from "./db-helpers.mjs";
 import { fleetView, gitOperationFromRow, sqliteHasPendingGitOperation } from "./fleet-tables.mjs";
 import { sqliteConsumeCheckpoint, sqliteGateCheckpointRow, sqliteGateSnapshotRow, sqliteStateRevisionRow } from "./state-tables.mjs";
 
@@ -17,7 +17,7 @@ export const createSqliteFleetTx = (db) => {
     return row && fleetView(row);
   };
   return {
-    now: async () => Date.now(),
+    now: async () => sqliteNowMs(db),
     ensureFleet: async (workspace, initial) => {
       db.prepare("INSERT OR IGNORE INTO fleet_workspaces VALUES (?,0,?,?)").run(workspace, encode(initial.fleet), initial.updatedAt);
     },

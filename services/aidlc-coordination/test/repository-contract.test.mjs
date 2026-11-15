@@ -354,3 +354,18 @@ scenario("gate snapshot, approve and reject treat an invalid expectedRevision as
     await assert.rejects(() => state.rejectGate(workspace, revision, `no-${label}`, "T1", snapshot.id, "why", ROOT), RevisionConflict, `reject: ${label}`);
   }
 });
+
+scenario("an expired lead lease is refused and a live one accepted by fence and lease checks, without faking the clock", async ({ state, fleet, workspace, setFleet }) => {
+  const HOUR_MS = 3600000;
+  await fleet.get(workspace);
+  const claimed = applyFleetCommand({ schemaVersion: 1, features: {}, leads: {}, supervisors: {}, jobs: {} }, { type: "run_claim", taskId: "T1", leaseMs: 60000 }, "lead", "lead");
+  const withExpiry = (offsetMs) => ({ ...claimed, leads: { T1: { ...claimed.leads.T1, expiresAt: new Date(Date.now() + offsetMs).toISOString() } } });
+  await setFleet(workspace, withExpiry(HOUR_MS));
+  const live = await state.apply(workspace, 0, "fenced-live", upsert("T1", { status: "active" }), ROOT, 1);
+  assert.equal(live.revision, 1);
+  const beat = { type: "run_heartbeat", taskId: "T1", epoch: 1, leaseMs: 60000 };
+  assert.equal((await fleet.apply(workspace, 0, "beat-live", "lead", "lead", beat)).revision, 1);
+  await setFleet(workspace, { ...withExpiry(-HOUR_MS) });
+  await assert.rejects(() => state.apply(workspace, 1, "fenced-expired", upsert("T2", { status: "active" }), ROOT, 1), /stale or expired lead epoch/);
+  await assert.rejects(() => fleet.apply(workspace, 1, "beat-expired", "lead", "lead", beat), /stale or expired lead claim/);
+});

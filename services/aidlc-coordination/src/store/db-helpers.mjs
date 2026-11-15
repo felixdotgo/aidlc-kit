@@ -61,3 +61,8 @@ export const postgresRollback = async (client) => {
 
 /** Database clock in epoch milliseconds, used to fence leases against a single time source. */
 export const postgresNowMs = async (client) => Number((await client.query("SELECT extract(epoch from clock_timestamp()) * 1000 AS ms")).rows[0].ms);
+
+const SQLITE_NOW_MS_SQL = "SELECT unixepoch('subsec') * 1000 AS ms";
+
+/** SQLite clock in whole epoch milliseconds, asked from the database like postgresNowMs. */
+export const sqliteNowMs = (db) => Math.round(Number(db.prepare(SQLITE_NOW_MS_SQL).get().ms));

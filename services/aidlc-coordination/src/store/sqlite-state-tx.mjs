@@ -1,7 +1,7 @@
 /**
  * SQLite implementation of the StateTx port (see tx.mjs): the SQL of the canonical lifecycle state tables, nothing else.
  */
-import { encode, parse } from "./db-helpers.mjs";
+import { encode, parse, sqliteNowMs } from "./db-helpers.mjs";
 import { sqliteConsumeCheckpoint, sqliteGateCheckpointRow, sqliteGateSnapshotRow } from "./state-tables.mjs";
 import { sqliteHasPendingGitOperationIfPresent, sqliteReadFleet, sqliteReadFleetIfPresent } from "./fleet-tables.mjs";
 
@@ -36,7 +36,7 @@ const workspaceRow = (row) => ({
 export const createSqliteStateTx = (db) => {
   const readWorkspace = async (workspace) => workspaceRow(db.prepare(SELECT_WORKSPACE).get(workspace));
   return {
-    now: async () => Date.now(),
+    now: async () => sqliteNowMs(db),
     lockFleet: async (workspace) => sqliteReadFleet(db, workspace),
     lockFleetIfPresent: async (workspace) => sqliteReadFleetIfPresent(db, workspace),
     readFleet: async (workspace) => sqliteReadFleet(db, workspace),

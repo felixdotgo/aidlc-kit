@@ -14,7 +14,7 @@
  * @property {string} updatedAt
  *
  * @typedef {object} StateTx Canonical lifecycle state port.
- * @property {() => Promise<number>} now Fence clock in epoch ms: the database clock (PostgreSQL) or the process clock (SQLite).
+ * @property {() => Promise<number>} now Fence clock in epoch ms: the database clock on both backends.
  * @property {(workspace: string) => Promise<object | undefined>} lockFleet Fleet record of a workspace, row-locked where supported.
  * @property {(workspace: string) => Promise<object | null | undefined>} lockFleetIfPresent Like lockFleet; null when no fleet tables exist.
  * @property {(workspace: string) => Promise<object | undefined>} readFleet Fleet record without locking.
@@ -44,7 +44,7 @@
  * @property {(workspace: string, taskId: string, snapshotId: string) => Promise<void>} markCheckpointRejected
  *
  * @typedef {object} FleetTx Fleet lease, job and Git operation port.
- * @property {() => Promise<number>} now Lease clock in epoch ms: the database clock (PostgreSQL) or the process clock (SQLite).
+ * @property {() => Promise<number>} now Lease clock in epoch ms: the database clock on both backends.
  * @property {(workspace: string, initial: {fleet: object, updatedAt: string}) => Promise<void>} ensureFleet
  * @property {(workspace: string) => Promise<boolean>} hasFleet Whether the fleet row exists (no write).
  * @property {(workspace: string) => Promise<object>} readFleetView
