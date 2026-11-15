@@ -288,3 +288,17 @@ scenario("board events filtered by actor keep mentions and claim expiries", asyn
   assert.ok(everything.every((event) => typeof event.cursor === "number" && typeof event.revision === "number"));
   assert.deepEqual(await board.eventsSince(workspace, everything[2].cursor), [everything[3]]);
 });
+
+scenario("state get returns the snapshot shape: workspace, revision, state, index and updatedAt only", async ({ state, workspace }) => {
+  const SNAPSHOT_KEYS = ["index", "revision", "state", "updatedAt", "workspace"];
+  const fresh = await state.get(workspace);
+  assert.deepEqual(Object.keys(fresh).sort(), SNAPSHOT_KEYS);
+  assert.equal(typeof fresh.updatedAt, "string");
+  await state.apply(workspace, 0, "shape", upsert("T1", { status: "active" }), ROOT);
+  const view = await state.get(workspace);
+  assert.deepEqual(Object.keys(view).sort(), SNAPSHOT_KEYS);
+  assert.equal(view.workspace, workspace);
+  assert.equal(view.revision, 1);
+  assert.deepEqual(view.index.taskIds, ["T1"]);
+  assert.ok(Number.isFinite(Date.parse(view.updatedAt)));
+});

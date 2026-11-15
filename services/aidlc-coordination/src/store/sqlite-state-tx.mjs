@@ -52,7 +52,6 @@ export const createSqliteStateTx = (db) => {
     hasWorkspace: async (workspace) => db.prepare("SELECT 1 FROM state_workspaces WHERE workspace = ?").get(workspace) !== undefined,
     readWorkspace,
     lockWorkspace: readWorkspace,
-    workspaceView: (current) => current,
     findFingerprint: async (workspace, key) =>
       db.prepare("SELECT digest FROM state_request_fingerprints WHERE workspace=? AND idempotency_key=?").get(workspace, key)?.digest,
     hasIdempotencyKey: async (workspace, key) =>

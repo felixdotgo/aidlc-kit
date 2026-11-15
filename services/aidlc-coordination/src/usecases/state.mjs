@@ -16,10 +16,10 @@ import { CHECKPOINT_CHANGED_MESSAGE, checkRequestFingerprint, ensureWorkspace, r
 
 const PENDING_GIT_OPERATION_MESSAGE = "pending Git operation requires reconciliation";
 
-/** Current snapshot of a workspace in the public shape of the backend. */
+/** Current snapshot of a workspace (workspace, revision, state, index, updatedAt), the same on every backend. */
 export const getState = async (tx, { workspace }) => {
   await ensureWorkspace(tx, workspace);
-  return tx.workspaceView(toCurrent(await tx.readWorkspace(workspace)));
+  return toCurrent(await tx.readWorkspace(workspace));
 };
 
 /** Events after a cursor (at most 100). */

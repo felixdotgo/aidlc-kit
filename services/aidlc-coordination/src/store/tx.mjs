@@ -23,7 +23,6 @@
  * @property {(workspace: string) => Promise<boolean>} hasWorkspace Whether the workspace row exists (no write).
  * @property {(workspace: string) => Promise<WorkspaceRow>} readWorkspace
  * @property {(workspace: string) => Promise<WorkspaceRow>} lockWorkspace Like readWorkspace, row-locked where supported.
- * @property {(current: object) => object} workspaceView Public shape of a workspace snapshot returned by get.
  * @property {(workspace: string, key: string) => Promise<string | undefined>} findFingerprint
  * @property {(workspace: string, key: string) => Promise<boolean>} hasIdempotencyKey
  * @property {(workspace: string, key: string, digest: string) => Promise<void>} putFingerprint

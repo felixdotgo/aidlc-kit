@@ -37,19 +37,6 @@ const workspaceRow = (row) => ({
   updatedAt: row.updated_at,
 });
 
-/**
- * Public shape of get() on PostgreSQL: the raw column names task_index and updated_at next to index, and no updatedAt.
- * Kept from before the transaction scripts were shared; SQLite returns the snapshot as is.
- */
-const legacyWorkspaceView = (current) => ({
-  workspace: current.workspace,
-  revision: current.revision,
-  state: current.state,
-  task_index: current.index,
-  updated_at: current.updatedAt,
-  index: current.index,
-});
-
 /** Build the StateTx port over a PostgreSQL client that is inside a transaction. */
 export const createPostgresStateTx = (client) => ({
   now: () => postgresNowMs(client),
@@ -66,7 +53,6 @@ export const createPostgresStateTx = (client) => ({
   hasWorkspace: async (workspace) => (await client.query("SELECT 1 FROM state_workspaces WHERE workspace = $1", [workspace])).rows.length > 0,
   readWorkspace: async (workspace) => workspaceRow((await client.query(SELECT_WORKSPACE, [workspace])).rows[0]),
   lockWorkspace: async (workspace) => workspaceRow((await client.query(`${SELECT_WORKSPACE} FOR UPDATE`, [workspace])).rows[0]),
-  workspaceView: legacyWorkspaceView,
   findFingerprint: async (workspace, key) =>
     (await client.query("SELECT digest FROM state_request_fingerprints WHERE workspace=$1 AND idempotency_key=$2", [workspace, key])).rows[0]?.digest,
   hasIdempotencyKey: async (workspace, key) =>
