@@ -99,6 +99,7 @@ if (POSTGRES_URL) {
             ["state_idempotency", repos.state],
             ["state_request_fingerprints", repos.state],
             ["state_workspaces", repos.state],
+            ["fleet_git_operations", repos.fleet],
             ["fleet_idempotency", repos.fleet],
             ["fleet_workspaces", repos.fleet],
             ["coordination_events", repos.board],
@@ -107,7 +108,7 @@ if (POSTGRES_URL) {
           ];
           for (const [table, repo] of tables) {
             // A scenario that never used a repository leaves its tables uncreated on a fresh database.
-            await repo.pool.query(`DELETE FROM ${table} WHERE workspace=$1`, [workspace]).catch((error) => {
+            await repo.pool.query(`DELETE FROM ${table} WHERE workspace LIKE $1`, [`${workspace}%`]).catch((error) => {
               if (error?.code !== UNDEFINED_TABLE) throw error;
             });
           }
@@ -118,9 +119,10 @@ if (POSTGRES_URL) {
   });
 }
 
-const scenario = (name, run) => {
+const scenario = (name, optionsOrRun, maybeRun) => {
+  const [options, run] = maybeRun ? [optionsOrRun, maybeRun] : [{}, optionsOrRun];
   for (const backend of BACKENDS) {
-    test(`[${backend.name}] ${name}`, async () => {
+    test(`[${backend.name}] ${name}`, options, async () => {
       const harness = await backend.open();
       try {
         await run(harness);
@@ -368,4 +370,350 @@ scenario("an expired lead lease is refused and a live one accepted by fence and 
   await setFleet(workspace, { ...withExpiry(-HOUR_MS) });
   await assert.rejects(() => state.apply(workspace, 1, "fenced-expired", upsert("T2", { status: "active" }), ROOT, 1), /stale or expired lead epoch/);
   await assert.rejects(() => fleet.apply(workspace, 1, "beat-expired", "lead", "lead", beat), /stale or expired lead claim/);
+});
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * Parity sweep: every public method of the three repositories runs one scripted scenario on every backend; the outcomes
+ * (results and errors, with timestamps, uuids, sha-256 digests and ids derived from them, cursors and the workspace name replaced by placeholders) must be equal.
+ * ------------------------------------------------------------------------------------------------------------------- */
+const TIMESTAMP_PATTERN = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g;
+const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+const DIGEST_PATTERN = /\b[0-9a-f]{64}\b/g;
+const CURSOR_KEYS = new Set(["cursor"]);
+const CURSOR_PLACEHOLDER = "<cursor>";
+const SKIP_REASON_NO_SECOND_BACKEND = "cross-backend comparison needs TEST_POSTGRES_URL (only SQLite is available: the scenario still ran above)";
+const SCENARIO_FAILED = "scenario step threw outside its recorded outcome";
+
+const normalise = (value, workspace) => {
+  if (typeof value === "string") {
+    return value.replaceAll(workspace, "<workspace>").replace(TIMESTAMP_PATTERN, "<timestamp>").replace(UUID_PATTERN, "<uuid>").replace(DIGEST_PATTERN, "<digest>");
+  }
+  if (Array.isArray(value)) return value.map((item) => normalise(item, workspace));
+  if (value && typeof value === "object") {
+    const copy = {};
+    for (const [key, item] of Object.entries(value)) {
+      copy[key] = CURSOR_KEYS.has(key) && typeof item === "number" ? CURSOR_PLACEHOLDER : normalise(item, workspace);
+    }
+    return copy;
+  }
+  return value;
+};
+
+/** Run one step and record its result, or the class, message and conflict payload of the error it threw. */
+const outcome = async (step) => {
+  try {
+    return { ok: await step() };
+  } catch (error) {
+    return { error: { name: error.constructor.name, message: error.message, current: error.current } };
+  }
+};
+
+const sweepResults = new Map();
+
+/** Outcomes of one scenario on one backend, run once and shared by the scenario test and the comparison test. */
+const sweepOutcomes = (method, backend, scenarioFn) => {
+  const key = `${method}@${backend.name}`;
+  if (!sweepResults.has(key)) {
+    sweepResults.set(
+      key,
+      (async () => {
+        const harness = await backend.open();
+        try {
+          return normalise(await scenarioFn(harness), harness.workspace);
+        } finally {
+          await harness.close();
+        }
+      })(),
+    );
+  }
+  return sweepResults.get(key);
+};
+
+const sweep = (method, scenarioFn) => {
+  for (const backend of BACKENDS) {
+    test(`[${backend.name}] parity sweep ${method}: scenario runs and records an outcome per step`, async () => {
+      const steps = await sweepOutcomes(method, backend, scenarioFn);
+      assert.ok(Object.keys(steps).length > 0, SCENARIO_FAILED);
+      for (const [name, step] of Object.entries(steps)) assert.ok("ok" in step || "error" in step, `${name}: ${SCENARIO_FAILED}`);
+    });
+  }
+  const others = BACKENDS.filter((backend) => backend !== BACKENDS[0]);
+  test(`parity sweep ${method}: every backend gives the same normalised outcomes`, { skip: others.length === 0 && SKIP_REASON_NO_SECOND_BACKEND }, async () => {
+    const reference = await sweepOutcomes(method, BACKENDS[0], scenarioFn);
+    for (const backend of others) assert.deepEqual(await sweepOutcomes(method, backend, scenarioFn), reference, `${backend.name} differs from ${BACKENDS[0].name}`);
+  });
+};
+
+/** A workspace name outside the id grammar, derived from the harness workspace so that its rows are cleaned up with it. */
+const badWorkspace = (workspace) => `${workspace} bad!`;
+const noClaim = { schemaVersion: 1, features: {}, leads: {}, supervisors: {}, jobs: {} };
+
+sweep("state.get", async ({ state, workspace }) => {
+  const steps = {};
+  steps.fresh = await outcome(() => state.get(workspace));
+  await state.apply(workspace, 0, "g1", upsert("T1", { status: "active" }), ROOT);
+  steps.afterApply = await outcome(() => state.get(workspace));
+  steps.invalidWorkspace = await outcome(() => state.get(badWorkspace(workspace)));
+  return steps;
+});
+
+sweep("state.eventsSince", async ({ state, workspace }) => {
+  const steps = {};
+  steps.empty = await outcome(() => state.eventsSince(workspace, 0));
+  await state.apply(workspace, 0, "e1", upsert("T1", { status: "active" }), ROOT);
+  await state.apply(workspace, 1, "e2", upsert("T2", { status: "active" }), ROOT);
+  const events = await state.eventsSince(workspace, 0);
+  steps.all = await outcome(() => state.eventsSince(workspace, 0));
+  steps.afterFirst = await outcome(() => state.eventsSince(workspace, events[0].cursor));
+  steps.afterLast = await outcome(() => state.eventsSince(workspace, events[1].cursor));
+  steps.defaultCursor = await outcome(() => state.eventsSince(workspace));
+  return steps;
+});
+
+sweep("state.apply", async ({ state, workspace }) => {
+  const steps = {};
+  steps.first = await outcome(() => state.apply(workspace, 0, "a1", upsert("T1", { status: "active" }), ROOT));
+  steps.replay = await outcome(() => state.apply(workspace, 0, "a1", upsert("T1", { status: "active", title: "ignored" }), ROOT));
+  steps.conflict = await outcome(() => state.apply(workspace, 0, "a2", upsert("T2", { status: "active" }), ROOT));
+  steps.negativeRevision = await outcome(() => state.apply(workspace, -1, "a3", upsert("T2"), ROOT));
+  steps.missingKey = await outcome(() => state.apply(workspace, 1, "", upsert("T2"), ROOT));
+  steps.relativeRoot = await outcome(() => state.apply(workspace, 1, "a4", upsert("T2"), "relative/root"));
+  steps.unknownCommand = await outcome(() => state.apply(workspace, 1, "a5", { type: "noSuchCommand", taskId: "T1" }, ROOT));
+  steps.unknownTask = await outcome(() => state.apply(workspace, 1, "a6", { type: "transition", taskId: "missing", target: "plan" }, ROOT));
+  steps.fencedWithoutLead = await outcome(() => state.apply(workspace, 1, "a7", upsert("T2", { status: "active" }), ROOT, 1, "token"));
+  steps.principalFirst = await outcome(() => state.apply(workspace, 1, "a8", upsert("T3", { status: "active" }), ROOT, undefined, undefined, "alice"));
+  steps.principalReplay = await outcome(() => state.apply(workspace, 1, "a8", upsert("T3", { status: "active" }), ROOT, undefined, undefined, "alice"));
+  steps.principalMismatch = await outcome(() => state.apply(workspace, 1, "a8", upsert("T3", { status: "active" }), ROOT, undefined, undefined, "bob"));
+  steps.invalidWorkspace = await outcome(() => state.apply(badWorkspace(workspace), 0, "a9", upsert("T1"), ROOT));
+  return steps;
+});
+
+/** Known difference (see the todo test below): PostgreSQL returns stateRevision as a string, so the sweep compares it as a number. */
+const withNumericStateRevision = (items) => items.map((item) => ({ ...item, stateRevision: Number(item.stateRevision) }));
+
+sweep("state.gateInbox", async ({ state, workspace }) => {
+  const steps = {};
+  const inbox = () => state.gateInbox(workspace).then(withNumericStateRevision);
+  steps.empty = await outcome(inbox);
+  await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
+  const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent");
+  steps.withSnapshot = await outcome(inbox);
+  await state.approveGate(workspace, 1, "approve", "T1", snapshot.id, "human", ROOT);
+  steps.afterApproval = await outcome(inbox);
+  return steps;
+});
+
+scenario(
+  "KNOWN DIFFERENCE state.gateInbox returns stateRevision as a number on SQLite but as a string on PostgreSQL (postgres-state-tx.mjs listGateSnapshots, GATE_INBOX_SQL without Number())",
+  { todo: "parity: convert bigint state_revision to a number in the PostgreSQL gate inbox" },
+  async ({ state, workspace }) => {
+    await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
+    await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent");
+    const [item] = await state.gateInbox(workspace);
+    assert.equal(typeof item.stateRevision, "number");
+  },
+);
+
+sweep("state.putGateSnapshot", async ({ state, workspace }) => {
+  const steps = {};
+  await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
+  steps.first = await outcome(() => state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent"));
+  steps.replay = await outcome(() => state.putGateSnapshot(workspace, 0, "snap", "T1", "G0_confirm", "Changed retry"));
+  steps.conflict = await outcome(() => state.putGateSnapshot(workspace, 0, "snap2", "T1", "G0_confirm", "Review this intent"));
+  steps.missingKey = await outcome(() => state.putGateSnapshot(workspace, 1, "", "T1", "G0_confirm", "Review this intent"));
+  steps.unknownTask = await outcome(() => state.putGateSnapshot(workspace, 1, "snap3", "missing", "G0_confirm", "Review this intent"));
+  steps.wrongGate = await outcome(() => state.putGateSnapshot(workspace, 1, "snap4", "T1", "G9_nothing", "Review this intent"));
+  steps.checkpoint = await outcome(() => state.putGateSnapshot(workspace, 1, "snap5", "T1", "G0_confirm", "Review this intent", undefined, undefined, undefined, true));
+  steps.fencedWithoutLead = await outcome(() => state.putGateSnapshot(workspace, 1, "snap6", "T1", "G0_confirm", "Review this intent", 1, undefined, "token"));
+  return steps;
+});
+
+sweep("state.gateCheckpoint", async ({ state, workspace }) => {
+  const steps = {};
+  steps.beforeAnything = await outcome(() => state.gateCheckpoint(workspace, "T1"));
+  await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
+  const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent", undefined, undefined, undefined, true);
+  steps.pending = await outcome(() => state.gateCheckpoint(workspace, "T1"));
+  await state.approveGate(workspace, 1, "approve", "T1", snapshot.id, "human", ROOT);
+  steps.approved = await outcome(() => state.gateCheckpoint(workspace, "T1"));
+  steps.unknownTask = await outcome(() => state.gateCheckpoint(workspace, "missing"));
+  return steps;
+});
+
+const gateDecisionSweep = (decide, label) => async ({ state, workspace }) => {
+  const steps = {};
+  await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
+  const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent", undefined, undefined, undefined, true);
+  steps.conflict = await outcome(() => decide(state, workspace, 0, `${label}-c`, "T1", snapshot.id));
+  steps.unknownSnapshot = await outcome(() => decide(state, workspace, 1, `${label}-u`, "T1", "no-such-snapshot"));
+  steps.unknownTask = await outcome(() => decide(state, workspace, 1, `${label}-t`, "missing", snapshot.id));
+  steps.missingKey = await outcome(() => decide(state, workspace, 1, "", "T1", snapshot.id));
+  steps.decided = await outcome(() => decide(state, workspace, 1, `${label}-1`, "T1", snapshot.id));
+  steps.replay = await outcome(() => decide(state, workspace, 1, `${label}-1`, "T1", snapshot.id));
+  steps.decidedAgain = await outcome(() => decide(state, workspace, 2, `${label}-2`, "T1", snapshot.id));
+  return steps;
+};
+
+sweep(
+  "state.approveGate",
+  gateDecisionSweep((state, workspace, revision, key, taskId, snapshotId) => state.approveGate(workspace, revision, key, taskId, snapshotId, "human", ROOT), "approve"),
+);
+sweep(
+  "state.rejectGate",
+  gateDecisionSweep((state, workspace, revision, key, taskId, snapshotId) => state.rejectGate(workspace, revision, key, taskId, snapshotId, "needs changes", ROOT), "reject"),
+);
+
+const leadClaim = { type: "run_claim", taskId: "T1", leaseMs: 60000 };
+
+sweep("fleet.get", async ({ fleet, workspace }) => {
+  const steps = {};
+  steps.fresh = await outcome(() => fleet.get(workspace));
+  await fleet.apply(workspace, 0, "claim", "lead", "lead", leadClaim);
+  steps.afterClaim = await outcome(() => fleet.get(workspace));
+  steps.invalidWorkspace = await outcome(() => fleet.get(badWorkspace(workspace)));
+  return steps;
+});
+
+sweep("fleet.apply", async ({ fleet, workspace }) => {
+  const steps = {};
+  steps.claim = await outcome(() => fleet.apply(workspace, 0, "claim", "lead", "lead", leadClaim));
+  steps.replay = await outcome(() => fleet.apply(workspace, 0, "claim", "lead", "lead", leadClaim));
+  steps.replayOtherCommand = await outcome(() => fleet.apply(workspace, 0, "claim", "lead", "lead", { ...leadClaim, taskId: "T2" }));
+  steps.conflict = await outcome(() => fleet.apply(workspace, 0, "rival", "other", "lead", leadClaim));
+  steps.rivalClaim = await outcome(() => fleet.apply(workspace, 1, "rival", "other", "lead", leadClaim));
+  steps.negativeRevision = await outcome(() => fleet.apply(workspace, -1, "neg", "lead", "lead", leadClaim));
+  steps.badRole = await outcome(() => fleet.apply(workspace, 1, "role", "lead", "root", leadClaim));
+  steps.staleEpoch = await outcome(() => fleet.apply(workspace, 1, "stale", "lead", "lead", { type: "run_heartbeat", taskId: "T1", epoch: 9, leaseMs: 1000 }));
+  steps.heartbeat = await outcome(() => fleet.apply(workspace, 1, "beat", "lead", "lead", { type: "run_heartbeat", taskId: "T1", epoch: 1, leaseMs: 120000 }));
+  steps.unknownJob = await outcome(() => fleet.apply(workspace, 2, "job", "w1", "worker", { type: "job_claim", jobId: "nope", leaseMs: 1000 }));
+  steps.unknownCommand = await outcome(() => fleet.apply(workspace, 2, "cmd", "lead", "lead", { type: "no_such_command" }));
+  steps.invalidWorkspace = await outcome(() => fleet.apply(badWorkspace(workspace), 0, "ws", "lead", "lead", leadClaim));
+  steps.release = await outcome(() => fleet.apply(workspace, 2, "release", "lead", "lead", { type: "run_release", taskId: "T1", epoch: 1 }));
+  return steps;
+});
+
+/** Fleet record with a supervisor-bound lead on T1, written through the harness; returns the lead fence. */
+const seedSupervisedLead = async ({ fleet, workspace, setFleet }) => {
+  const supervisorToken = "s".repeat(64);
+  const leadToken = "l".repeat(64);
+  await fleet.get(workspace);
+  let record = applyFleetCommand(noClaim, { type: "supervisor_claim", taskId: "T1", leaseMs: 60000, ownerToken: supervisorToken }, "lead", "lead");
+  record = applyFleetCommand(
+    record,
+    { type: "run_claim", taskId: "T1", leaseMs: 60000, ownerToken: leadToken, supervisorEpoch: 1, supervisorOwnerToken: supervisorToken },
+    "lead",
+    "lead",
+  );
+  await setFleet(workspace, record);
+  return { workspace, taskId: "T1", epoch: 1, ownerToken: leadToken };
+};
+const gitIntentFor = (fence, overrides = {}) => ({ ...fence, operationId: "op-1", ref: "refs/heads/x", oldOid: SHA, newOid: "b".repeat(40), ...overrides });
+
+sweep("fleet.prepareGitOperation", async (harness) => {
+  const steps = {};
+  const fence = await seedSupervisedLead(harness);
+  const { fleet } = harness;
+  steps.first = await outcome(() => fleet.prepareGitOperation(gitIntentFor(fence)));
+  steps.repeat = await outcome(() => fleet.prepareGitOperation(gitIntentFor(fence)));
+  steps.changedIntent = await outcome(() => fleet.prepareGitOperation(gitIntentFor(fence, { newOid: "c".repeat(40) })));
+  steps.wrongToken = await outcome(() => fleet.prepareGitOperation(gitIntentFor(fence, { ownerToken: "x".repeat(64), operationId: "op-2" })));
+  steps.wrongEpoch = await outcome(() => fleet.prepareGitOperation(gitIntentFor(fence, { epoch: 9, operationId: "op-3" })));
+  steps.unknownWorkspace = await outcome(() => fleet.prepareGitOperation(gitIntentFor(fence, { workspace: `${harness.workspace}-none`, operationId: "op-4" })));
+  steps.badOid = await outcome(() => fleet.prepareGitOperation(gitIntentFor(fence, { oldOid: "short", operationId: "op-5" })));
+  return steps;
+});
+
+sweep("fleet.getGitOperation", async (harness) => {
+  const steps = {};
+  const fence = await seedSupervisedLead(harness);
+  const { fleet, workspace } = harness;
+  steps.unknown = await outcome(() => fleet.getGitOperation({ workspace, operationId: "op-1" }));
+  await fleet.prepareGitOperation(gitIntentFor(fence));
+  steps.pending = await outcome(() => fleet.getGitOperation({ workspace, operationId: "op-1" }));
+  steps.invalidLookup = await outcome(() => fleet.getGitOperation({ workspace: badWorkspace(workspace), operationId: "op-1" }));
+  steps.missingOperationId = await outcome(() => fleet.getGitOperation({ workspace }));
+  return steps;
+});
+
+sweep("fleet.withGitFence", async (harness) => {
+  const steps = {};
+  const fence = await seedSupervisedLead(harness);
+  const { fleet, workspace, setFleet } = harness;
+  await fleet.prepareGitOperation(gitIntentFor(fence));
+  const target = { ...fence, operationId: "op-1" };
+  steps.unknownOperation = await outcome(() => fleet.withGitFence({ ...target, operationId: "op-none" }, async () => "never"));
+  steps.neverCompleted = await outcome(() => fleet.withGitFence(target, async () => "never completed"));
+  steps.staleToken = await outcome(() => fleet.withGitFence({ ...target, ownerToken: "x".repeat(64) }, async () => "never"));
+  steps.missingCallback = await outcome(() => fleet.withGitFence(target));
+  steps.completed = await outcome(() =>
+    fleet.withGitFence(target, async ({ record, assertValid, complete }) => {
+      await assertValid();
+      await complete();
+      return record.ref;
+    }),
+  );
+  steps.alreadyComplete = await outcome(() => fleet.withGitFence(target, async () => "never"));
+  steps.operationAfter = await outcome(() => fleet.getGitOperation({ workspace, operationId: "op-1" }));
+  await fleet.get(workspace);
+  await setFleet(workspace, noClaim);
+  steps.noLead = await outcome(() => fleet.withGitFence(target, async () => "never"));
+  return steps;
+});
+
+const boardTask = (id, overrides = {}) => ({ type: "upsert_task", task: { id, title: id, status: "ready", assignees: ["agent-a"], ...overrides } });
+const boardComment = (taskId, body) => ({ type: "add_comment", taskId, authorType: "agent", intent: "status", mentions: ["human"], body });
+
+sweep("board.get", async ({ board, workspace }) => {
+  const steps = {};
+  steps.fresh = await outcome(() => board.get(workspace));
+  await board.apply(workspace, 0, "b1", "human", "writer", boardTask("K1"));
+  await board.apply(workspace, 1, "b2", "human", "writer", boardTask("K2", { assignees: ["agent-b"] }));
+  steps.all = await outcome(() => board.get(workspace));
+  steps.watch = await outcome(() => board.get(workspace, { watch: ["K2"] }));
+  steps.assignee = await outcome(() => board.get(workspace, { assignee: "agent-a" }));
+  steps.limit = await outcome(() => board.get(workspace, { limit: 1 }));
+  steps.invalidWorkspace = await outcome(() => board.get(badWorkspace(workspace)));
+  return steps;
+});
+
+sweep("board.thread", async ({ board, workspace }) => {
+  const steps = {};
+  steps.unknownTask = await outcome(() => board.thread(workspace, "nope"));
+  await board.apply(workspace, 0, "b1", "human", "writer", boardTask("K1"));
+  await board.apply(workspace, 1, "b2", "agent-a", "commenter", boardComment("K1", "First."));
+  await board.apply(workspace, 2, "b3", "agent-a", "commenter", boardComment("K1", "Second."));
+  steps.all = await outcome(() => board.thread(workspace, "K1"));
+  steps.afterCursor = await outcome(() => board.thread(workspace, "K1", 1));
+  steps.limited = await outcome(() => board.thread(workspace, "K1", 0, 1));
+  return steps;
+});
+
+sweep("board.eventsSince", async ({ board, workspace, rawBoardEvent }) => {
+  const steps = {};
+  steps.empty = await outcome(() => board.eventsSince(workspace, 0));
+  await board.apply(workspace, 0, "b1", "human", "writer", boardTask("K1"));
+  await board.apply(workspace, 1, "b2", "agent-a", "commenter", boardComment("K1", "Hi."));
+  await rawBoardEvent(workspace, { taskId: "K1", type: "claim_expired", revision: 2, actor: "system", digest: "claim_expired:K1:2" });
+  const events = await board.eventsSince(workspace, 0);
+  steps.all = await outcome(() => board.eventsSince(workspace, 0));
+  steps.actorFilter = await outcome(() => board.eventsSince(workspace, 0, { actor: "agent-a" }));
+  steps.afterFirst = await outcome(() => board.eventsSince(workspace, events[0].cursor));
+  steps.defaultCursor = await outcome(() => board.eventsSince(workspace));
+  return steps;
+});
+
+sweep("board.apply", async ({ board, workspace }) => {
+  const steps = {};
+  steps.first = await outcome(() => board.apply(workspace, 0, "b1", "human", "writer", boardTask("K1")));
+  steps.replay = await outcome(() => board.apply(workspace, 0, "b1", "human", "writer", boardTask("ignored")));
+  steps.conflict = await outcome(() => board.apply(workspace, 0, "b2", "human", "writer", boardTask("K2")));
+  steps.negativeRevision = await outcome(() => board.apply(workspace, -1, "b3", "human", "writer", boardTask("K2")));
+  steps.badRole = await outcome(() => board.apply(workspace, 1, "b4", "human", "root", boardTask("K2")));
+  steps.missingActor = await outcome(() => board.apply(workspace, 1, "b5", "", "writer", boardTask("K2")));
+  steps.commenterCannotUpsert = await outcome(() => board.apply(workspace, 1, "b6", "agent-a", "commenter", boardTask("K2")));
+  steps.commentUnknownTask = await outcome(() => board.apply(workspace, 1, "b7", "agent-a", "commenter", boardComment("nope", "Hi.")));
+  steps.unknownCommand = await outcome(() => board.apply(workspace, 1, "b8", "human", "writer", { type: "no_such_command" }));
+  steps.comment = await outcome(() => board.apply(workspace, 1, "b9", "agent-a", "commenter", boardComment("K1", "Hi.")));
+  steps.invalidWorkspace = await outcome(() => board.apply(badWorkspace(workspace), 0, "b10", "human", "writer", boardTask("K1")));
+  return steps;
 });

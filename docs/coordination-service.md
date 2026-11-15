@@ -37,6 +37,8 @@ Storage backends, with no implicit fallback or migration between them (never swi
 - **SQLite**: one service on one host, database on a local volume (`MCP_STATE_DATABASE=sqlite`, the default, plus `MCP_STATE_SQLITE_PATH`). Availability and write concurrency are limited to that host.
 - **PostgreSQL**: multiple hosts or service instances.
 
+Both backends run the same use cases and return the same results: state reads, revision conflict payloads, precondition errors, and lease and fence expiry behave identically. Fence and lease expiry is judged against the database clock on both (the board's claim expiry uses the service process clock on both). A client of the state read tool on PostgreSQL that read `task_index` or `updated_at` must read `index` or `updatedAt` instead; the state read returns `workspace`, `revision`, `state`, `index`, and `updatedAt` on both backends. Known remaining difference: the gate inbox reports `stateRevision` as a string on PostgreSQL and as a number on SQLite.
+
 Fleet mode is a separate compose profile. The source checkout keeps the template in `services/aidlc-coordination/`; human-run `mcp setup` copies it to `.agents/aidlc-coordination/`. Copy `.env.fleet.example` to a private `.env`, set the database and three distinct credential classes (`MCP_FLEET_LEAD_TOKEN`, `MCP_FLEET_REVIEWER_TOKEN`, and the worker-ID-to-token JSON map `MCP_FLEET_WORKER_TOKENS`), then start:
 
 ```sh
@@ -122,14 +124,14 @@ A small workspace-scoped Kanban board, separate from lifecycle state. Board task
 
 - Bounded MCP tools: `board_get`, `board_apply`, `task_thread_get`, `task_comment_add`, `task_claim`, `coordination_events_since`.
 - Status `backlog`, `ready`, `in_progress`, `blocked`, `done`, or `cancelled`, plus priority, labels, assignees, and renewable one-minute-to-one-hour claims.
-- Mutations require an expected board revision, idempotency key, actor ID, and role; a conflicting live claim is rejected.
+- Mutations require an expected board revision (a non-negative integer; anything else is an invalid mutation precondition), idempotency key, actor ID, and role; a conflicting live claim is rejected. A stale revision returns the current snapshot (`workspace`, `revision`, `board`, `updatedAt`) in the conflict payload.
 - Threads: short append-only comments with author type, optional mentions, and `question`, `status`, `handoff`, or `decision` intent; never credentials, hidden reasoning, chat, or gate approvals.
 - `board_get` applies its `watch` filter and returns the cursor of the newest event, and the event feed includes `claim_expired` events, identically on SQLite and PostgreSQL. Clients poll compact cursor events, coalesce them, and read details only for assignment, mention, watched-task, explicit-user, or claim-expiry activity, always after a fresh revision check.
 
 ### `state_apply` contract
 
 - Every write needs an `expectedRevision`, an `idempotencyKey`, and an absolute `clientProjectRoot`. The root only formats portable `nextActions` (absolute script paths, explicit `--root`); it grants no filesystem access or authority.
-- A stale revision returns the current projection for pull/rebase; a retry with the same idempotency key returns the original committed result.
+- `expectedRevision` must be a non-negative integer on every write tool; a stale revision returns the current projection (`workspace`, `revision`, `state`, `index`, `updatedAt`) for pull/rebase; a retry with the same idempotency key returns the original committed result.
 - Responses include `nextActions` for touched tasks, so remote callers follow the same item loop and stop classifications as the local CLI.
 - SQLite uses an immediate transaction and busy timeout for writes; PostgreSQL locks the workspace row in a transaction. Read-only requests use a read transaction and do not take the SQLite write lock, except the first read of a workspace that does not exist yet, which creates it.
 
