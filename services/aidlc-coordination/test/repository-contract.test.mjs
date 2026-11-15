@@ -488,12 +488,9 @@ sweep("state.apply", async ({ state, workspace }) => {
   return steps;
 });
 
-/** Known difference (see the todo test below): PostgreSQL returns stateRevision as a string, so the sweep compares it as a number. */
-const withNumericStateRevision = (items) => items.map((item) => ({ ...item, stateRevision: Number(item.stateRevision) }));
-
 sweep("state.gateInbox", async ({ state, workspace }) => {
   const steps = {};
-  const inbox = () => state.gateInbox(workspace).then(withNumericStateRevision);
+  const inbox = () => state.gateInbox(workspace);
   steps.empty = await outcome(inbox);
   await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
   const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent");
@@ -503,16 +500,12 @@ sweep("state.gateInbox", async ({ state, workspace }) => {
   return steps;
 });
 
-scenario(
-  "KNOWN DIFFERENCE state.gateInbox returns stateRevision as a number on SQLite but as a string on PostgreSQL (postgres-state-tx.mjs listGateSnapshots, GATE_INBOX_SQL without Number())",
-  { todo: "parity: convert bigint state_revision to a number in the PostgreSQL gate inbox" },
-  async ({ state, workspace }) => {
-    await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
-    await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent");
-    const [item] = await state.gateInbox(workspace);
-    assert.equal(typeof item.stateRevision, "number");
-  },
-);
+scenario("state.gateInbox returns stateRevision as a number", async ({ state, workspace }) => {
+  await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
+  await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent");
+  const [item] = await state.gateInbox(workspace);
+  assert.equal(typeof item.stateRevision, "number");
+});
 
 sweep("state.putGateSnapshot", async ({ state, workspace }) => {
   const steps = {};

@@ -98,7 +98,8 @@ export const createPostgresStateTx = (client) => ({
       : null;
   },
   readGateSnapshot: (workspace, snapshotId) => postgresGateSnapshotRow(client, workspace, snapshotId),
-  listGateSnapshots: async (workspace) => (await client.query(GATE_INBOX_SQL, [workspace])).rows,
+  listGateSnapshots: async (workspace) =>
+    (await client.query(GATE_INBOX_SQL, [workspace])).rows.map((row) => ({ ...row, stateRevision: Number(row.stateRevision) })),
   insertGateSnapshot: async (workspace, item) => {
     await client.query("INSERT INTO state_gate_snapshots VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING", [
       item.id,
