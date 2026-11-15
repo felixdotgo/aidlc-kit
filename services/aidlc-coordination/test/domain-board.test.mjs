@@ -58,6 +58,8 @@ test("isBoardPreconditionValid checks key, actor and role", () => {
   assert.equal(isBoardPreconditionValid(0, " ", "a", "writer"), false);
   assert.equal(isBoardPreconditionValid(0, "k", "a", "root"), false);
   assert.equal(isBoardPreconditionValid(1.5, "k", "a", "writer"), false);
+  assert.equal(isBoardPreconditionValid(-1, "k", "a", "writer"), false);
+  assert.equal(isBoardPreconditionValid("1", "k", "a", "writer"), false);
 });
 
 const SEQUENCE = [

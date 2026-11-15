@@ -14,6 +14,7 @@ import {
 } from "../constants/index.mjs";
 
 const DEFAULT_TASK_PRIORITY = "normal";
+const MIN_EXPECTED_REVISION = 0;
 const IDEMPOTENCY_KEY_MAX_CHARS = 256;
 const ACTOR_MAX_CHARS = 128;
 const TASK_ID_MAX_CHARS = 128;
@@ -48,9 +49,13 @@ export class CoordinationConflict extends Error {
 /** Empty board for a new workspace. */
 export const emptyBoard = () => ({ tasks: {}, comments: {} });
 
-/** True when the mutation preconditions other than the revision value hold (revision sign is checked by the adapter). */
+/** True when the mutation preconditions hold: a non-negative integer expected revision, an idempotency key, an actor and a known role. */
 export const isBoardPreconditionValid = (expectedRevision, idempotencyKey, actor, role) =>
-  Number.isInteger(expectedRevision) && text(idempotencyKey, IDEMPOTENCY_KEY_MAX_CHARS) && text(actor, ACTOR_MAX_CHARS) && roles.has(role);
+  Number.isInteger(expectedRevision) &&
+  expectedRevision >= MIN_EXPECTED_REVISION &&
+  text(idempotencyKey, IDEMPOTENCY_KEY_MAX_CHARS) &&
+  text(actor, ACTOR_MAX_CHARS) &&
+  roles.has(role);
 
 /** Error text used when a board mutation precondition fails. */
 export const BOARD_PRECONDITION_ERROR = "invalid coordination mutation precondition";

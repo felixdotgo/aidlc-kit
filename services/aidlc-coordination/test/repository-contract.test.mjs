@@ -319,3 +319,38 @@ scenario("board revision conflict carries the full current snapshot including up
   assert.equal(error.current.updatedAt, stored.updatedAt);
   assert.ok(Object.hasOwn(error.current.board.tasks, "K1"));
 });
+
+const INVALID_REVISIONS = [
+  ["a negative number", -1],
+  ["a non-integer", 1.5],
+  ["a string", "1"],
+];
+const STATE_REVISION_ERROR = /expectedRevision must be a non-negative integer/;
+const FLEET_PRECONDITION_ERROR = /invalid fleet mutation precondition/;
+const BOARD_PRECONDITION_ERROR_TEXT = /invalid coordination mutation precondition/;
+
+scenario("an invalid expectedRevision is one precondition error on state apply, fleet apply and board apply", async ({ state, fleet, board, workspace }) => {
+  for (const [label, revision] of INVALID_REVISIONS) {
+    await assert.rejects(() => state.apply(workspace, revision, `s-${label}`, upsert("T1"), ROOT), STATE_REVISION_ERROR, `state apply: ${label}`);
+    await assert.rejects(
+      () => fleet.apply(workspace, revision, `f-${label}`, "lead", "lead", { type: "run_claim", taskId: "T1", leaseMs: 60000 }),
+      FLEET_PRECONDITION_ERROR,
+      `fleet apply: ${label}`,
+    );
+    await assert.rejects(
+      () => board.apply(workspace, revision, `b-${label}`, "human", "writer", { type: "upsert_task", task: { id: "K1", title: "K1", status: "ready" } }),
+      BOARD_PRECONDITION_ERROR_TEXT,
+      `board apply: ${label}`,
+    );
+  }
+});
+
+scenario("gate snapshot, approve and reject treat an invalid expectedRevision as a revision conflict", async ({ state, workspace }) => {
+  await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
+  const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent");
+  for (const [label, revision] of INVALID_REVISIONS) {
+    await assert.rejects(() => state.putGateSnapshot(workspace, revision, `snap-${label}`, "T1", "G0_confirm", "Review"), RevisionConflict, `snapshot: ${label}`);
+    await assert.rejects(() => state.approveGate(workspace, revision, `ok-${label}`, "T1", snapshot.id, "human", ROOT), RevisionConflict, `approve: ${label}`);
+    await assert.rejects(() => state.rejectGate(workspace, revision, `no-${label}`, "T1", snapshot.id, "why", ROOT), RevisionConflict, `reject: ${label}`);
+  }
+});
