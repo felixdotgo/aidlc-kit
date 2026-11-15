@@ -16,7 +16,6 @@ export const createSqliteBoardTx = (db) => {
     hasBoard: async (workspace) => db.prepare("SELECT 1 FROM coordination_workspaces WHERE workspace = ?").get(workspace) !== undefined,
     readBoard,
     lockBoard: readBoard,
-    conflictSnapshot: (current) => current,
     getIdempotent: async (workspace, key) => {
       const cached = db.prepare("SELECT response FROM coordination_idempotency WHERE workspace = ? AND idempotency_key = ?").get(workspace, key);
       return cached ? parse(cached.response) : undefined;

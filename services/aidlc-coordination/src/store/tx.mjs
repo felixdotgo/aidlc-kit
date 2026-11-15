@@ -68,7 +68,6 @@
  * @property {(workspace: string) => Promise<boolean>} hasBoard Whether the board row exists (no write).
  * @property {(workspace: string) => Promise<{workspace: string, revision: number, board: object, updatedAt: string}>} readBoard
  * @property {(workspace: string) => Promise<{workspace: string, revision: number, board: object, updatedAt: string}>} lockBoard
- * @property {(current: object) => object} conflictSnapshot Snapshot carried by a revision conflict.
  * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
  * @property {(workspace: string, key: string, response: object) => Promise<void>} putIdempotent
  * @property {(workspace: string, next: {revision: number, board: object, updatedAt: string}) => Promise<void>} saveBoard

@@ -302,3 +302,20 @@ scenario("state get returns the snapshot shape: workspace, revision, state, inde
   assert.deepEqual(view.index.taskIds, ["T1"]);
   assert.ok(Number.isFinite(Date.parse(view.updatedAt)));
 });
+
+scenario("board revision conflict carries the full current snapshot including updatedAt", async ({ board, workspace }) => {
+  const CONFLICT_KEYS = ["board", "revision", "updatedAt", "workspace"];
+  const task = (id) => ({ type: "upsert_task", task: { id, title: id, status: "ready", assignees: ["agent-a"] } });
+  await board.apply(workspace, 0, "c1", "human", "writer", task("K1"));
+  const stored = await board.get(workspace);
+  const error = await board.apply(workspace, 0, "c2", "human", "writer", task("K2")).then(
+    () => assert.fail("expected a revision conflict"),
+    (caught) => caught,
+  );
+  assert.ok(error instanceof CoordinationConflict);
+  assert.deepEqual(Object.keys(error.current).sort(), CONFLICT_KEYS);
+  assert.equal(error.current.workspace, workspace);
+  assert.equal(error.current.revision, 1);
+  assert.equal(error.current.updatedAt, stored.updatedAt);
+  assert.ok(Object.hasOwn(error.current.board.tasks, "K1"));
+});

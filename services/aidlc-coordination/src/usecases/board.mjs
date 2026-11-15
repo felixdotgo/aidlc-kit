@@ -66,7 +66,7 @@ export const applyBoard = async (tx, { workspace, expectedRevision, idempotencyK
   const cached = await tx.getIdempotent(workspace, idempotencyKey);
   if (cached) return cached;
   const current = await tx.lockBoard(workspace);
-  if (current.revision !== expectedRevision) throw new CoordinationConflict(tx.conflictSnapshot(current));
+  if (current.revision !== expectedRevision) throw new CoordinationConflict(current);
   const { board, taskId, type, at } = applyBoardCommand(current.board, command, actor, role, await tx.now(), current);
   const revision = current.revision + 1;
   const response = boardResponse(workspace, revision, board, at);

@@ -5,12 +5,6 @@ const SELECT_BOARD_SQL = "SELECT * FROM coordination_workspaces WHERE workspace=
 
 const boardRow = (workspace, row) => ({ workspace, revision: Number(row.revision), board: row.board, updatedAt: row.updated_at });
 
-/**
- * Snapshot carried by a revision conflict on PostgreSQL: workspace, revision and board, without updatedAt.
- * Kept from before the transaction scripts were shared; SQLite includes updatedAt.
- */
-const conflictSnapshot = (current) => ({ workspace: current.workspace, revision: current.revision, board: current.board });
-
 /** Build the BoardTx port over a PostgreSQL client that is inside a transaction. */
 export const createPostgresBoardTx = (client) => ({
   now: async () => Date.now(),
@@ -20,7 +14,6 @@ export const createPostgresBoardTx = (client) => ({
   hasBoard: async (workspace) => (await client.query("SELECT 1 FROM coordination_workspaces WHERE workspace = $1", [workspace])).rows.length > 0,
   readBoard: async (workspace) => boardRow(workspace, (await client.query(SELECT_BOARD_SQL, [workspace])).rows[0]),
   lockBoard: async (workspace) => boardRow(workspace, (await client.query(`${SELECT_BOARD_SQL} FOR UPDATE`, [workspace])).rows[0]),
-  conflictSnapshot,
   getIdempotent: async (workspace, key) =>
     (await client.query("SELECT response FROM coordination_idempotency WHERE workspace=$1 AND idempotency_key=$2", [workspace, key])).rows[0]?.response,
   putIdempotent: async (workspace, key, response) => {
