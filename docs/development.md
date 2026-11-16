@@ -82,7 +82,7 @@ printf 'Local test project: %s\n' "$AIDLC_LOCAL_PROJECT"
 
 ```sh
 npm pack
-npx --package felixdotgo-aidlc-kit-0.5.0.tgz -- aidlc-kit init .
+npx --package felixdotgo-aidlc-kit-0.6.0.tgz -- aidlc-kit init .
 ```
 
 Run from the archive's directory; pass a disposable project instead of `.` to avoid writing into the current directory.
