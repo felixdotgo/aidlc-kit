@@ -147,14 +147,69 @@ test("stop guard picks the last-mentioned of two actionable tasks", () => {
   });
 });
 
-test("stop guard skips loop-owned tasks", () => {
-  withProject([actionableTask("alpha-task"), actionableTask("loop-task")], (root) => {
-    mkdirSync(join(root, ".agents/data/tasks/loop-task/runtime"), { recursive: true });
-    writeFileSync(join(root, ".agents/data/tasks/loop-task/runtime/intake.json"), "{}");
+/** Asserts the guard lets Claude stop silently. */
+const assertStops = (result: ReturnType<typeof runGuard>) => {
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+};
+
+test("stop guard does not block for a loop-owned task and never falls back to an earlier task", () => {
+  for (const intake of [".agents/data/tasks/loop-task/runtime/intake.json", ".agents/data/tasks/loop-task/loop-intake.json"]) {
+    withProject([actionableTask("alpha-task"), actionableTask("loop-task")], (root) => {
+      mkdirSync(join(root, intake, ".."), { recursive: true });
+      writeFileSync(join(root, intake), "{}");
+      const transcript = writeTranscript(root, [
+        bashLine("node .agents/aidlc/scripts/state.mjs task next alpha-task"),
+        bashLine("node .agents/aidlc/scripts/state.mjs task next loop-task")
+      ]);
+      assertStops(runGuard(root, hookInput(transcript)));
+    });
+  }
+});
+
+test("stop guard does not block for a task switched away from while the new task waits at a gate", () => {
+  withProject([actionableTask("old-task"), waitingTask("new-task")], (root) => {
+    const transcript = writeTranscript(root, [
+      bashLine("node .agents/aidlc/scripts/state.mjs task next old-task"),
+      bashLine("node .agents/aidlc/scripts/state.mjs task create new-task --title New --switch-from old-task"),
+      bashLine("node .agents/aidlc/scripts/gate-view.mjs new-task")
+    ]);
+    assertStops(runGuard(root, hookInput(transcript)));
+    // The subject of a switching create is the new task, even before any later command names it.
+    const created = writeTranscript(root, [
+      bashLine("node .agents/aidlc/scripts/state.mjs task next old-task"),
+      bashLine("node .agents/aidlc/scripts/state.mjs task create new-task --title New --switch-from old-task")
+    ]);
+    assertStops(runGuard(root, hookInput(created)));
+  });
+});
+
+test("stop guard ignores task IDs that appear in tool output without a node invocation", () => {
+  withProject([waitingTask("mine"), actionableTask("other-task")], (root) => {
+    const transcript = writeTranscript(root, [
+      bashLine("node .agents/aidlc/scripts/gate-view.mjs mine"),
+      JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "scripts: context.mjs other-task\nstate.mjs task next other-task" }] } })
+    ]);
+    assertStops(runGuard(root, hookInput(transcript)));
+  });
+});
+
+test("stop guard exits 0 when the latest-mentioned task is done", () => {
+  const closed = { ...waitingTask("closed-task"), phase: "done", gate: "none", status: "done" };
+  withProject([actionableTask("alpha-task"), closed], (root) => {
+    // Control: the state loads and alpha-task alone would block.
+    assert.equal(runGuard(root, hookInput(writeTranscript(root, [bashLine("node .agents/aidlc/scripts/state.mjs task next alpha-task")]))).status, 2);
     const transcript = writeTranscript(root, [
       bashLine("node .agents/aidlc/scripts/state.mjs task next alpha-task"),
-      bashLine("node .agents/aidlc/scripts/state.mjs task next loop-task")
+      bashLine("node .agents/aidlc/scripts/state.mjs task close closed-task --reason done")
     ]);
+    assertStops(runGuard(root, hookInput(transcript)));
+  });
+});
+
+test("stop guard recognizes a quoted absolute script path as an invocation", () => {
+  withProject([actionableTask("alpha-task")], (root) => {
+    const transcript = writeTranscript(root, [bashLine(`node "${join(root, ".agents/aidlc/scripts/context.mjs")}" alpha-task --phase build`)]);
     const result = runGuard(root, hookInput(transcript));
     assert.equal(result.status, 2);
     assert.match(result.stderr, /"taskId":"alpha-task"/);

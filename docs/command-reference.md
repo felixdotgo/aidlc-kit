@@ -387,8 +387,13 @@ The Claude Code adapter installs a `Stop` hook that runs the continuation guard 
 { "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "node .agents/aidlc/scripts/stop-guard.mjs" }] }] } }
 ```
 
-- `stop-guard.mjs` reads the hook input from stdin. It finds the conversation's task by a plain-text search of the transcript tail (at most 4 MiB): the last task ID that appears in the command text of `state.mjs`, `task-next.mjs`, `context.mjs`, `gate-check.mjs`, or `gate-view.mjs`. Only tasks whose next action is `run_phase` and that the local loop does not own are considered.
-- When such a task exists, it writes `CONTINUATION_REQUIRED: {taskId, command, reason}` to stderr and exits `2`. Claude Code then keeps the turn going and passes that message back to the model.
+- `stop-guard.mjs` reads the hook input from stdin. It finds the conversation's task by a plain-text search of the transcript tail (at most 4 MiB).
+  - It looks for invocations of `state.mjs`, `task-next.mjs`, `context.mjs`, `gate-check.mjs`, or `gate-view.mjs`: `node`, an optional path, then the script name.
+  - In each invocation, the first known task ID (active or archived, any status) is that command's subject.
+  - The conversation's task is the subject of the latest invocation. It is chosen before its status is checked.
+- The guard blocks only when that task's next action is `run_phase` and the task is not loop-owned. Loop-owned means the local loop owns it, or a pre-runtime `loop-intake.json` or loop run record still exists for it.
+  - When it blocks, it writes `CONTINUATION_REQUIRED: {taskId, command, reason}` to stderr and exits `2`. Claude Code then keeps the turn going and passes that message back to the model.
+  - In every other case it exits `0`, including when that task waits at a gate, is done, or belongs to the loop. It never falls back to a task mentioned earlier.
 - It forces at most one continuation per stop attempt: when `stop_hook_active` is true, it exits `0`.
 - It fails open. If no task matches, stdin or the transcript cannot be read, the state is corrupt, fleet authority is configured (`AIDLC_FLEET_URL`), or any error occurs, it exits `0` silently. The hook never traps the user.
 
