@@ -198,3 +198,41 @@ test("local dispatch marks only integrated results done when the batch is partia
     assert.deepEqual(done, ["a"], "only the integrated result is marked done");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+const workerOutcome = (itemId: string, usage: unknown) => ({ assignmentId: `asg-${itemId}`, itemId, workerId: "w1", agent: "codex", baseCommit: "base", branch: `branch-${itemId}`, commit: "c1", changedPaths: [`src/${itemId}.ts`], workspace: "/tmp/ws", integrationCommit: "i1", usage });
+
+test("local dispatch returns the summed worker usage of the integrated jobs", async () => {
+  const { root, taskId, readTask } = await buildFixture([{ id: "a", ownedPaths: ["src"] }, { id: "b", ownedPaths: ["docs"] }]);
+  try {
+    const { dispatchLocalBuild } = await load();
+    const outcomes = [
+      workerOutcome("a", { inputTokens: 100, outputTokens: 40, costUsd: null, turns: 2 }),
+      workerOutcome("b", { inputTokens: 20, outputTokens: 10, costUsd: 0.25, turns: 1 }),
+    ];
+    const result = await dispatchLocalBuild({ root, taskId, task: readTask(), workers: { w1: "codex", w2: "claude" }, ...dispatchHooks([]), runBatch: async () => outcomes, markDone: () => {} });
+    assert.deepEqual(result, { usage: { inputTokens: 120, outputTokens: 50, costUsd: 0.25, turns: 3 } });
+    const empty = await dispatchLocalBuild({ root, taskId, task: readTask(), workers: { w1: "codex" }, ...dispatchHooks([]) });
+    assert.deepEqual(empty, { usage: { inputTokens: 0, outputTokens: 0, costUsd: null, turns: 0 } });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("runLoop folds a build batch's worker usage into the run record and pauses at the token budget", async () => {
+  const { root, taskId, readTask, writeTask } = await buildFixture([{ id: "a", ownedPaths: ["src"] }]);
+  try {
+    const runtime: any = await import(pathToFileURL(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-runtime.mjs")).href);
+    let leadTurns = 0;
+    const dispatchBuild = async () => {
+      const task = readTask(); task.tasks[0].status = "done"; writeTask(task);
+      return { usage: { inputTokens: 90, outputTokens: 30, costUsd: 0.5, turns: 2 } };
+    };
+    const result = await runtime.runLoop({ root, taskId, agent: "codex", dispatchBuild, limits: { maxTotalTokens: 100 }, driver: async () => { leadTurns++; return {}; } });
+    assert.equal(leadTurns, 0, "the budget pauses the run before the next lead turn");
+    assert.equal(result.status, "paused");
+    assert.equal(result.stopReason, "token budget reached");
+    assert.deepEqual(result.usage, { inputTokens: 90, outputTokens: 30, costUsd: 0.5, turns: 2 });
+    const record = runtime.readLoopRecord(root, taskId);
+    assert.deepEqual(record.usage, result.usage);
+    assert.equal(record.limits.maxTotalTokens, 100);
+    assert.equal(readTask().status, "paused");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -12,7 +12,7 @@ import { acquireTaskLease, heldTaskLease, readLiveLease, readTaskLease } from ".
 import { resolveTaskRuntimeRead, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
 import { explainHolder } from "./loop-holder.mjs";
-import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
+import { addUsage, emptyTurnsUsage, isLoopProvider, LOOP_PROVIDER_LIST, totalTokens } from "./loop-drivers.mjs";
 import { isLoopOperationalPath } from "./loop-git.mjs";
 import { pendingFeedback, resolveLimitSet } from "./loop-shared.mjs";
 import {
@@ -60,10 +60,30 @@ export const loopRecordPath = (root, taskId) => taskRuntimePath(root, taskId, "r
 /** Read location: the runtime record, else the pre-runtime `.agents/data/loop/<task>.json`. */
 export const loopRecordReadPath = (root, taskId) => resolveTaskRuntimeRead(root, taskId, "run.json");
 
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+const isCost = (value) => value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0);
+/** True for an absent (legacy) usage or a well-formed `{ inputTokens, outputTokens, costUsd, turns }`. */
+function validUsage(usage) {
+  if (usage === undefined) return true;
+  return Boolean(usage) && typeof usage === "object" && !Array.isArray(usage)
+    && isCount(usage.inputTokens) && isCount(usage.outputTokens) && isCount(usage.turns) && isCost(usage.costUsd);
+}
+/** The record's cumulative usage; a record written before usage accounting reads as zero. */
+export const runUsage = (record) => record?.usage ?? emptyTurnsUsage();
+/** Fold the usage of `turns` agent turns into the record (not persisted here). */
+function accumulateUsage(record, usage, turns) {
+  record.usage = addUsage(runUsage(record), { ...(usage ?? {}), turns });
+}
+/** True when the run has an optional token budget and its cumulative input + output tokens reached it. */
+export function tokenBudgetReached(record, limits) {
+  return limits.maxTotalTokens !== undefined && totalTokens(runUsage(record)) >= limits.maxTotalTokens;
+}
+
 function validateRecord(value, taskId) {
   if (!value || value.schemaVersion !== 1 || value.taskId !== taskId || typeof value.runId !== "string" || !value.runId || !isLoopProvider(value.agent) || !states.has(value.status) || !Number.isSafeInteger(value.iteration) || value.iteration < 0 || !Number.isSafeInteger(value.stallTurns) || value.stallTurns < 0 || (value.sessionId !== null && (typeof value.sessionId !== "string" || !value.sessionId)) || !value.limits || !value.updatedAt || Number.isNaN(Date.parse(value.updatedAt))) throw new Error(`Corrupt loop run record for ${taskId}`);
   if (typeof value.pausedByLoop !== "boolean" || (value.stopReason !== null && typeof value.stopReason !== "string") || (value.checkpoint !== null && (typeof value.checkpoint !== "object" || Array.isArray(value.checkpoint))) || (value.status === LOOP_RUN_STATE.PAUSED && !value.stopReason)) throw new Error(`Corrupt loop run record for ${taskId}`);
   validateLimits(value.limits);
+  if (!validUsage(value.usage)) throw new Error(`Corrupt loop usage for ${taskId}`);
   if (value.lastFingerprint !== null && (typeof value.lastFingerprint !== "string" || !/^[a-f0-9]{64}$/.test(value.lastFingerprint))) throw new Error(`Corrupt loop fingerprint for ${taskId}`);
   return value;
 }
@@ -170,7 +190,7 @@ export const classifyAction = (action) => {
 };
 
 function approvalCount(task) { return task.evidence.filter((item) => item.kind === EVIDENCE_KIND.APPROVAL && item.result === EVIDENCE_RESULT.PASS).length; }
-function outputStop(record, action, gateView) { return { taskId: record.taskId, runId: record.runId, status: record.status, iteration: record.iteration, sessionId: record.sessionId, stopReason: record.stopReason, nextAction: action, ...(gateView ? { gateView } : {}) }; }
+function outputStop(record, action, gateView) { return { taskId: record.taskId, runId: record.runId, status: record.status, iteration: record.iteration, sessionId: record.sessionId, stopReason: record.stopReason, usage: runUsage(record), nextAction: action, ...(gateView ? { gateView } : {}) }; }
 
 /**
  * `signal` requests a graceful stop at the next turn boundary; `cancelSignal`
@@ -195,6 +215,10 @@ const LEAD_PROMPT_SUFFIX = "\n\nLoop supervisor: complete the current authorized
 const FEEDBACK_PROMPT_HEADER = "Human feedback (revise the current review artifact accordingly, then re-present the gate):";
 const CONTEXT_FAILED_REASON = "context packet generation or validation failed; inspect context.mjs and resume after repair";
 const APPROVALS_CHANGED_REASON = "Approval evidence changed during an agent turn";
+const TURN_LIMIT_REASON = "turn limit reached";
+const TOKEN_BUDGET_REASON = "token budget reached";
+/** Agent turns one lead turn accounts for in the run usage. */
+const LEAD_TURN_COUNT = 1;
 
 /** Persist the run record with a fresh `updatedAt`. */
 function saveRecord(root, record) {
@@ -284,14 +308,17 @@ function hasOpenBuildItems(task) {
   return task.phase === PHASE.BUILD && task.tasks.some((item) => item.status === ITEM_STATUS.TODO || item.status === ITEM_STATUS.IN_PROGRESS);
 }
 
-/** Dispatch the build batch and fold the result into the record. Returns a turn outcome. */
+/** Dispatch the build batch and fold the result (and the batch's worker usage, when reported) into the record. Returns a turn outcome. */
 async function runBuildDispatch(ctx, current, dispatchBuild) {
   const { root, taskId, record } = ctx;
+  let dispatched;
   try {
-    await dispatchBuild({ root, taskId, task: current.task, action: current.action, record });
+    dispatched = await dispatchBuild({ root, taskId, task: current.task, action: current.action, record });
   } catch (error) {
     return { type: TURN_OUTCOME.BUILD_FAILED, error };
   }
+  // The batch usage already counts its worker turns; recordTurn below persists it.
+  if (dispatched?.usage) record.usage = addUsage(runUsage(record), dispatched.usage);
   const refreshed = readCanonical(root, taskId);
   recordTurn(root, record, refreshed);
   return { type: TURN_OUTCOME.COMPLETED, current: refreshed };
@@ -324,7 +351,7 @@ function leadEventEmitter(taskId, action, onEvent) {
   return (event) => onEvent(event && typeof event === "object" && !Array.isArray(event) ? { ...turnContext, ...event } : event);
 }
 
-/** Run the agent driver for one lead turn, recording the session id it ran under; throws when none was captured. */
+/** Run the agent driver for one lead turn, recording the session id it ran under and the turn's usage; throws when no session id was captured. */
 async function driveLeadTurn(ctx, { driver, prompt, limits, cancelSignal, env, leadEvent }) {
   const { root, taskId, record } = ctx;
   let observedId = record.sessionId;
@@ -356,6 +383,8 @@ async function driveLeadTurn(ctx, { driver, prompt, limits, cancelSignal, env, l
     },
   });
   if (!observedId && result?.sessionId) adoptSession(result.sessionId);
+  accumulateUsage(record, result?.usage, LEAD_TURN_COUNT);
+  saveRecord(root, record);
   if (!observedId) throw new Error("Agent turn ended without a resumable session id");
 }
 
@@ -399,7 +428,7 @@ function openRunRecord({ root, taskId, agent, mode, limitInput, preflight, onEve
   if (!record) {
     record = {
       schemaVersion: 1, taskId, runId: randomUUID(), agent, status: LOOP_RUN_STATE.RUNNING, sessionId: null, iteration: 0, stallTurns: 0,
-      limits, lastFingerprint: null, checkpoint: null, stopReason: null, pausedByLoop: false, updatedAt: iso(),
+      limits, lastFingerprint: null, checkpoint: null, stopReason: null, pausedByLoop: false, usage: emptyTurnsUsage(), updatedAt: iso(),
     };
   } else {
     const prior = { iteration: record.iteration, status: record.status, stopReason: record.stopReason, limits: record.limits };
@@ -548,7 +577,8 @@ export async function runLoop({
       const kind = classifyAction(current.action);
       if (kind !== NEXT_ACTION.RUN_PHASE) return endAtAction(ctx, current, kind);
       if (stopState().stopping) return stopRun(ctx, stopState().cancelled ? "daemon cancelled the run" : "daemon shutdown");
-      if (runTurns >= limits.maxTurns) return pauseRun(ctx, "turn limit reached");
+      if (runTurns >= limits.maxTurns) return pauseRun(ctx, TURN_LIMIT_REASON);
+      if (tokenBudgetReached(record, limits)) return pauseRun(ctx, TOKEN_BUDGET_REASON);
       const outcome = dispatchBuild && hasOpenBuildItems(current.task)
         ? await runBuildDispatch(ctx, current, dispatchBuild)
         : await runLeadTurn(ctx, current, { driver, limits, cancelSignal, env });

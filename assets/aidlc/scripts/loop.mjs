@@ -10,9 +10,9 @@ import { LOOP_ACTION, LOOP_EVENT, LOOP_RUN_STATE } from "./lib/constants/index.m
 function parse(argv) {
   const [command, taskId, ...tail] = argv;
   const providers = LOOP_PROVIDERS.join("|");
-  if (![LOOP_ACTION.RUN, LOOP_ACTION.RESUME, LOOP_ACTION.STATUS].includes(command) || !taskId) throw new Error(`Usage: loop.mjs run <task-id> --agent ${providers} [--max-turns N] [--turn-timeout-ms N] [--max-stall-turns N] [--root PATH] | resume <task-id> [--max-turns N] [--turn-timeout-ms N] [--max-stall-turns N] [--root PATH] | status <task-id> [--root PATH]`);
+  if (![LOOP_ACTION.RUN, LOOP_ACTION.RESUME, LOOP_ACTION.STATUS].includes(command) || !taskId) throw new Error(`Usage: loop.mjs run <task-id> --agent ${providers} [--max-turns N] [--turn-timeout-ms N] [--max-stall-turns N] [--max-total-tokens N] [--root PATH] | resume <task-id> [--max-turns N] [--turn-timeout-ms N] [--max-stall-turns N] [--max-total-tokens N] [--root PATH] | status <task-id> [--root PATH]`);
   const options = {};
-  const supported = new Set(["--root", "--agent", "--max-turns", "--turn-timeout-ms", "--max-stall-turns"]);
+  const supported = new Set(["--root", "--agent", "--max-turns", "--turn-timeout-ms", "--max-stall-turns", "--max-total-tokens"]);
   for (let i = 0; i < tail.length; i += 2) {
     const name = tail[i], value = tail[i + 1];
     if (!supported.has(name) || !value || value.startsWith("--") || options[name] !== undefined) throw new Error(`Invalid option: ${name}`);
@@ -24,6 +24,7 @@ function parse(argv) {
   if (options["--max-turns"] !== undefined) limits.maxTurns = Number(options["--max-turns"]);
   if (options["--turn-timeout-ms"] !== undefined) limits.turnTimeoutMs = Number(options["--turn-timeout-ms"]);
   if (options["--max-stall-turns"] !== undefined) limits.maxStallTurns = Number(options["--max-stall-turns"]);
+  if (options["--max-total-tokens"] !== undefined) limits.maxTotalTokens = Number(options["--max-total-tokens"]);
   return { command, taskId, root: resolve(options["--root"] ?? process.cwd()), agent: options["--agent"], limits };
 }
 

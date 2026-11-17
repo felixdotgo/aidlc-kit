@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { createWorkerSnapshot, inspectWorkerSnapshot } from "./loop-worker-snapshot.mjs";
 import { workerDockerInvocation } from "./loop-worker-docker.mjs";
-import { runAgentTurn, summarize } from "./loop-drivers.mjs";
+import { addUsage, emptyTurnsUsage, runAgentTurn, summarize } from "./loop-drivers.mjs";
 import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { applySnapshotChanges, commitWorkerPaths, hasCompletionMarker, snapshotFingerprint, startHeartbeat, workerInstructionFooter } from "./loop-shared.mjs";
 import { claimLocalAssignment, heartbeatLocalAssignment, recordLocalIntegration, reportLocalAssignment, releaseLocalAssignment } from "./assignment-store.mjs";
@@ -41,6 +41,8 @@ const CONTAINER_WORKSPACE = "/workspace";
 const WORKFLOW_DATA_DIR = ".agents/data";
 const INTEGRATOR_IDENTITY = Object.freeze(["-c", "user.name=AI-DLC integrator", "-c", "user.email=aidlc-integrator@localhost"]);
 const CANCEL_MESSAGE = "Worker batch cancelled by daemon shutdown";
+/** Agent turns one worker container turn accounts for in the job usage. */
+const WORKER_TURN_COUNT = 1;
 /** Footer wording of the local worker prompt; the fleet path uses its own scope wording with the same shared commit instruction. */
 const workerFooter = (ownedPaths) => workerInstructionFooter({
   scope: `Only modify assigned paths: ${ownedPaths.join(", ")}.`,
@@ -282,7 +284,10 @@ async function runWorkerTurn({ entry, run, guard, workerEvent, workerLog, home, 
   }
 }
 
-/** Run the worker's turns until it reports completion, stalls, or runs out of turns. Returns the last turn result. */
+/**
+ * Run the worker's turns until it reports completion, stalls, or runs out of turns. Returns the last turn result.
+ * Every finished turn's usage is folded into `entry.usage` (`{ inputTokens, outputTokens, costUsd, turns }`).
+ */
 async function runWorkerTurns({ entry, run, guard, workerEvent, workerLog }) {
   const { job, snapshot, baseline } = entry;
   const home = mkdtempSync(join(tmpdir(), SESSION_HOME_PREFIX));
@@ -291,10 +296,12 @@ async function runWorkerTurns({ entry, run, guard, workerEvent, workerLog }) {
   let previousFingerprint;
   let stalls = 0;
   let result;
+  entry.usage = emptyTurnsUsage();
   try {
     for (let turn = 0; turn < run.maxTurns; turn++) {
       guard.assertHeld();
       result = await runWorkerTurn({ entry, run, guard, workerEvent, workerLog, home, sessionId, turn });
+      entry.usage = addUsage(entry.usage, { ...result.usage, turns: WORKER_TURN_COUNT });
       guard.assertHeld();
       sessionId = result.sessionId;
       const changed = inspectWorkerSnapshot(snapshot, baseline, job.ownedPaths);
@@ -313,7 +320,7 @@ async function runWorkerTurns({ entry, run, guard, workerEvent, workerLog }) {
 
 /**
  * Verify the worker's snapshot, copy it into its worktree, fold it into one scoped commit, and report it.
- * Returns the job outcome `{ assignmentId, itemId, workerId, agent, baseCommit, branch, commit, changedPaths, workspace }`.
+ * Returns the job outcome `{ assignmentId, itemId, workerId, agent, baseCommit, branch, commit, changedPaths, workspace, usage }`.
  */
 async function finalizeJob({ entry, run, guard, workerEvent, result }) {
   const { job, assignment, workspace, snapshot, baseline, branch } = entry;
@@ -351,6 +358,7 @@ async function finalizeJob({ entry, run, guard, workerEvent, result }) {
     commit,
     changedPaths: committed,
     workspace,
+    usage: entry.usage,
   };
 }
 

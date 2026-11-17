@@ -382,3 +382,51 @@ test("agent_text events never carry the provider credential value", { skip: proc
     assert.equal(texts[0], "token is [REDACTED]\nnext");
   });
 });
+
+test("each adapter reports turn usage, and absent usage reads as zero tokens with a null cost", { skip: process.platform === "win32" }, async () => {
+  // Built per call: the fixture puts the fake CLI on PATH only while it runs.
+  const opencodeEnv = () => ({ ...process.env, AIDLC_OPENCODE_MODEL: "opencode-go/gpt-6-luna" });
+  // Codex: tolerant parse of turn.completed.usage (shape not verified against a live codex stream).
+  await fixture("codex", `console.log(JSON.stringify({type:'thread.started',thread_id:'t-1'})); console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:120,cached_input_tokens:40,output_tokens:30}}));`, async (root) => {
+    const { runAgentTurn }: any = await load();
+    const result = await runAgentTurn({ agent: "codex", root, prompt: "x", timeoutMs: 2000 });
+    assert.deepEqual(result.usage, { inputTokens: 120, outputTokens: 30, costUsd: null });
+    assert.equal(result.sessionId, "t-1");
+  });
+  await fixture("codex", `console.log(JSON.stringify({type:'thread.started',thread_id:'t-1'})); console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:'many',output_tokens:-3}}));`, async (root) => {
+    const { runAgentTurn }: any = await load();
+    const result = await runAgentTurn({ agent: "codex", root, prompt: "x", timeoutMs: 2000 });
+    assert.deepEqual(result.usage, { inputTokens: 0, outputTokens: 0, costUsd: null });
+  });
+  // Claude: the result event's usage and total_cost_usd.
+  await fixture("claude", `console.log(JSON.stringify({type:'result',session_id:'s-1',result:'OK',usage:{input_tokens:2,output_tokens:1,cache_read_input_tokens:9},total_cost_usd:0.01}));`, async (root) => {
+    const { runAgentTurn }: any = await load();
+    const result = await runAgentTurn({ agent: "claude", root, prompt: "x", timeoutMs: 2000 });
+    assert.deepEqual(result.usage, { inputTokens: 2, outputTokens: 1, costUsd: 0.01 });
+  });
+  await fixture("claude", `console.log(JSON.stringify({type:'result',session_id:'s-1',result:'OK'}));`, async (root) => {
+    const { runAgentTurn }: any = await load();
+    const result = await runAgentTurn({ agent: "claude", root, prompt: "x", timeoutMs: 2000 });
+    assert.deepEqual(result.usage, { inputTokens: 0, outputTokens: 0, costUsd: null });
+  });
+  // OpenCode: every step_finish part adds its tokens and cost.
+  await fixture("opencode", `console.log(JSON.stringify({type:'step_finish',sessionID:'o-1',part:{reason:'tool-calls',cost:0.25,tokens:{input:10,output:4}}})); console.log(JSON.stringify({type:'step_finish',sessionID:'o-1',part:{reason:'stop',cost:0.5,tokens:{input:6,output:2,reasoning:1}}}));`, async (root) => {
+    const { runAgentTurn }: any = await load();
+    const result = await runAgentTurn({ agent: "opencode", root, prompt: "x", timeoutMs: 2000, env: opencodeEnv() });
+    assert.deepEqual(result.usage, { inputTokens: 16, outputTokens: 6, costUsd: 0.75 });
+  });
+  await fixture("opencode", `console.log(JSON.stringify({type:'step_finish',sessionID:'o-1',part:{reason:'stop'}}));`, async (root) => {
+    const { runAgentTurn }: any = await load();
+    const result = await runAgentTurn({ agent: "opencode", root, prompt: "x", timeoutMs: 2000, env: opencodeEnv() });
+    assert.deepEqual(result.usage, { inputTokens: 0, outputTokens: 0, costUsd: null });
+  });
+});
+
+test("addUsage sums tallies, keeps a null cost until one is reported, and ignores invalid fields", async () => {
+  const { addUsage, emptyTurnsUsage, totalTokens }: any = await import(modulePath);
+  assert.deepEqual(addUsage(emptyTurnsUsage(), { inputTokens: 3, outputTokens: 2, costUsd: null, turns: 1 }), { inputTokens: 3, outputTokens: 2, costUsd: null, turns: 1 });
+  assert.deepEqual(addUsage({ inputTokens: 3, outputTokens: 2, costUsd: null, turns: 1 }, { inputTokens: 1, outputTokens: 1, costUsd: 0.5, turns: 2 }), { inputTokens: 4, outputTokens: 3, costUsd: 0.5, turns: 3 });
+  assert.deepEqual(addUsage(undefined, { inputTokens: 1.5, outputTokens: "2", costUsd: -1 }), { inputTokens: 0, outputTokens: 0, costUsd: null });
+  assert.equal(totalTokens({ inputTokens: 7, outputTokens: 5 }), 12);
+  assert.equal(totalTokens(undefined), 0);
+});

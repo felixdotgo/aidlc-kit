@@ -65,6 +65,55 @@ test("two no-progress turns create an audited resumable pause", async () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("lead turns accumulate usage into the run record and the token budget pauses the run", async () => {
+  const { root, taskId } = fixture();
+  try {
+    let turns = 0;
+    const driver = async ({ onSessionId }: { onSessionId: (id: string) => void }) => {
+      turns++; onSessionId("session-usage");
+      return { sessionId: "session-usage", resultText: "", diagnostics: [], usage: { inputTokens: 400, outputTokens: 200, costUsd: turns === 1 ? null : 0.02 } };
+    };
+    const result = await runtime.runLoop({ root, taskId, agent: "claude", driver, limits: { maxTotalTokens: 1000, maxStallTurns: 5 } });
+    assert.equal(turns, 2, "the second turn reaches the budget, so no third turn starts");
+    assert.equal(result.status, "paused");
+    assert.equal(result.stopReason, "token budget reached");
+    assert.deepEqual(result.usage, { inputTokens: 800, outputTokens: 400, costUsd: 0.02, turns: 2 });
+    const record = runtime.readLoopRecord(root, taskId);
+    assert.deepEqual(record.usage, result.usage);
+    assert.equal(record.pausedByLoop, true);
+    const status = runtime.loopStatus(root, taskId);
+    assert.deepEqual(status.record.usage, result.usage);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a run without a token budget is unlimited, and a turn without reported usage still counts as a turn", async () => {
+  const { root, taskId } = fixture();
+  try {
+    const result = await runtime.runLoop({ root, taskId, agent: "codex", driver: async ({ onSessionId }: { onSessionId: (id: string) => void }) => { onSessionId("thread-u"); return { sessionId: "thread-u", resultText: "", diagnostics: [] }; } });
+    assert.match(result.stopReason, /without observable progress/);
+    assert.deepEqual(result.usage, { inputTokens: 0, outputTokens: 0, costUsd: null, turns: 2 });
+    assert.equal(runtime.readLoopRecord(root, taskId).limits.maxTotalTokens, undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a run record without usage stays valid and reads as zero; malformed usage fails closed", () => {
+  const { root, taskId } = fixture();
+  try {
+    const path = runtime.loopRecordPath(root, taskId);
+    mkdirSync(join(root, ".agents/data/tasks", taskId, "runtime"), { recursive: true });
+    const legacy = { schemaVersion: 1, taskId, runId: "run-legacy", agent: "codex", status: "stopped", sessionId: null, iteration: 3, stallTurns: 0, limits: { maxTurns: 12, turnTimeoutMs: 600000, maxStallTurns: 2 }, lastFingerprint: null, checkpoint: null, stopReason: "daemon shutdown", pausedByLoop: false, updatedAt: new Date().toISOString() };
+    writeFileSync(path, JSON.stringify(legacy));
+    const record = runtime.readLoopRecord(root, taskId);
+    assert.equal(record.usage, undefined);
+    assert.deepEqual(runtime.runUsage(record), { inputTokens: 0, outputTokens: 0, costUsd: null, turns: 0 });
+    assert.equal(runtime.tokenBudgetReached(record, { maxTotalTokens: 1 }), false);
+    writeFileSync(path, JSON.stringify({ ...legacy, usage: { inputTokens: -1, outputTokens: 0, costUsd: null, turns: 0 } }));
+    assert.throws(() => runtime.readLoopRecord(root, taskId), /Corrupt loop usage/);
+    writeFileSync(path, JSON.stringify({ ...legacy, limits: { ...legacy.limits, maxTotalTokens: 0 } }));
+    assert.throws(() => runtime.readLoopRecord(root, taskId), /maxTotalTokens must be an integer/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("live lease blocks a duplicate runner and dead owner can be reclaimed", () => {
   const { root, taskId } = fixture();
   try {
@@ -173,4 +222,24 @@ test("CLI validates the configurable stall threshold before starting an agent", 
     assert.match(result.stderr, /maxStallTurns must be an integer/);
     assert.equal(runtime.readLoopRecord(root, taskId), null);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("CLI validates the optional token budget before starting an agent", () => {
+  const { root, taskId } = fixture();
+  try {
+    for (const value of ["0", "1.5", "lots"]) {
+      const result = spawnSync(process.execPath, [join(root, ".agents/aidlc/scripts/loop.mjs"), "run", taskId, "--agent", "codex", "--max-total-tokens", value, "--root", root], { encoding: "utf8" });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /maxTotalTokens must be an integer/);
+    }
+    assert.equal(runtime.readLoopRecord(root, taskId), null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("validateLimits keeps maxTotalTokens optional: absent stays unlimited, set values are bounded", () => {
+  assert.deepEqual(runtime.validateLimits({}), { maxTurns: 12, turnTimeoutMs: 600000, maxStallTurns: 2 });
+  assert.equal(runtime.validateLimits({ maxTotalTokens: "5000" }).maxTotalTokens, 5000);
+  assert.equal(runtime.validateLimits({ maxTotalTokens: null }).maxTotalTokens, undefined);
+  assert.throws(() => runtime.validateLimits({ maxTotalTokens: 0 }), /maxTotalTokens must be an integer from 1 to 1000000000000/);
+  assert.throws(() => runtime.validateLimits({ maxTotalTokens: 1e13 }), /maxTotalTokens must be an integer/);
 });

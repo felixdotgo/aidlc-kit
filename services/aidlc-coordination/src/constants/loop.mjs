@@ -296,8 +296,10 @@ export const LOOP_LIMIT_DEFAULTS = Object.freeze({ maxTurns: 12, turnTimeoutMs: 
 export const FLEET_LIMIT_DEFAULTS = Object.freeze({ maxWorkers: 4, leaseMs: 300000, heartbeatMs: 60000 });
 /** Maximum allowed value per fleet-only limit; every limit is an integer from 1 to its maximum. */
 export const FLEET_LIMIT_BOUNDS = Object.freeze({ maxWorkers: 100, leaseMs: 3600000, heartbeatMs: 600000, pickupTimeoutMs: 3600000 });
-/** Maximum allowed value per loop limit; every limit is an integer from 1 to its maximum. */
-export const LOOP_LIMIT_BOUNDS = Object.freeze({ maxTurns: 1000, turnTimeoutMs: 3600000, maxStallTurns: 20 });
+/** Maximum allowed value per loop limit; every limit is an integer from 1 to its maximum. A bound without a
+ * default in LOOP_LIMIT_DEFAULTS is optional: absent means unlimited. `maxTotalTokens` caps the cumulative
+ * input + output tokens of a local run record. */
+export const LOOP_LIMIT_BOUNDS = Object.freeze({ maxTurns: 1000, turnTimeoutMs: 3600000, maxStallTurns: 20, maxTotalTokens: 1000000000000 });
 /** Local daemon poll interval bounds and default, in milliseconds. */
 export const LOOP_POLL_MS = Object.freeze({ MIN: 1000, MAX: 300000, DEFAULT: 5000 });
 /** Required shape of an opencode model: provider/model with an optional #variant. */

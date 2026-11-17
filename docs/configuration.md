@@ -88,7 +88,7 @@ The `loop` object selects the loop mode, agents, and limits, set through `init`,
     "lead": { "provider": "codex" },
     "workers": { "worker-a": { "provider": "codex" }, "worker-b": { "provider": "opencode" } },
     "pollMs": 5000,
-    "limits": { "maxTurns": 12, "turnTimeoutMs": 600000, "maxStallTurns": 2 }
+    "limits": { "maxTurns": 12, "turnTimeoutMs": 600000, "maxStallTurns": 2, "maxTotalTokens": 5000000 }
   }
 }
 ```
@@ -130,6 +130,9 @@ Give the lead or any named worker its own model with an optional `model` next to
 | `loop.limits.maxTurns` | `1`–`1000` | `12` | Turn budget of **one supervised lead run**; a resumed run starts a fresh budget. |
 | `loop.limits.turnTimeoutMs` | `1`–`3600000` | `600000` | Caps a single agent turn. |
 | `loop.limits.maxStallTurns` | `1`–`20` | `2` | Pauses after that many consecutive turns without observable progress. |
+| `loop.limits.maxTotalTokens` | `1`–`1000000000000` | none (unlimited) | Optional token budget, `local` mode only: pauses the run with `token budget reached` once the run record's cumulative input + output tokens reach it. |
+
+The `local` loop records token usage in the run record (`.agents/data/tasks/<id>/runtime/run.json`) as `usage: { inputTokens, outputTokens, costUsd, turns }`, summed over every lead turn and every worker turn of integrated build jobs. It is cumulative for the record (a resumed run keeps counting, so `maxTotalTokens` also counts earlier runs of the task), reported by the provider (`costUsd` stays `null` when the provider reports no cost, as codex does), and shown by `loop.mjs run|resume|status`. A record written before usage accounting reads as zero. `loop.mjs run|resume` also accept `--max-total-tokens N`. Fleet mode ignores `maxTotalTokens` and does not record usage yet.
 
 In `fleet` mode these become `AIDLC_FLEET_MAX_TURNS`, `AIDLC_FLEET_TURN_TIMEOUT_MS`, `AIDLC_FLEET_MAX_STALL_TURNS`, and `AIDLC_FLEET_POLL_MS`; an exported value overrides the config.
 

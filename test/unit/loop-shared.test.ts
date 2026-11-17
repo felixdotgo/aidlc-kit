@@ -27,6 +27,18 @@ test("limit helpers keep the strict and the coercing validation and their error 
   assert.equal(boundedInteger(5, "x", 5), 5);
 });
 
+test("resolveLimitSet keeps a bound without a default optional: omitted when unset, validated when set", async () => {
+  const { resolveLimitSet, assertLimitSet } = await load();
+  const withBudget = { ...bounds, maxTotalTokens: 1000 };
+  assert.deepEqual(resolveLimitSet({}, defaults, withBudget), defaults);
+  assert.deepEqual(resolveLimitSet({ maxTotalTokens: null }, defaults, withBudget), defaults);
+  assert.deepEqual(resolveLimitSet({ maxTotalTokens: "250" }, defaults, withBudget), { ...defaults, maxTotalTokens: 250 });
+  assert.throws(() => resolveLimitSet({ maxTotalTokens: 0 }, defaults, withBudget), /maxTotalTokens must be an integer from 1 to 1000/);
+  assert.throws(() => resolveLimitSet({ maxTotalTokens: 1001 }, defaults, withBudget), /maxTotalTokens must be an integer from 1 to 1000/);
+  // The strict fleet check still covers only the defaulted keys.
+  assert.equal(assertLimitSet({ maxTurns: 3, turnTimeoutMs: 50 }, defaults, withBudget).maxTurns, 3);
+});
+
 test("startHeartbeat records the first failure, aborts the signal and stops cleanly", async () => {
   const { startHeartbeat, runWithHeartbeat } = await load();
   const seen: unknown[] = [];

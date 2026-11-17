@@ -28,4 +28,6 @@ export interface LoopLimits {
   maxTurns?: number;
   turnTimeoutMs?: number;
   maxStallTurns?: number;
+  /** Optional token budget: cumulative input + output tokens of a local run record; absent means unlimited. */
+  maxTotalTokens?: number;
 }

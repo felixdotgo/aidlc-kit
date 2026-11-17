@@ -2,7 +2,7 @@ import { digestJson as digest } from "./util.mjs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { requireLocalAuthority } from "./authority.mjs";
-import { runAgentTurn, isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
+import { addUsage, emptyTurnsUsage, runAgentTurn, isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { readLoopRecord, runLoop, validateRoot } from "./loop-runtime.mjs";
 import { runSupervisor } from "./loop-supervisor.mjs";
 import { createLocalSupervisorAdapter } from "./loop-supervisor-local.mjs";
@@ -77,6 +77,7 @@ const markItemDone = (root, taskId, itemId) => {
 /** Fan dependency-ready build items out to Docker-isolated workers, then record
  * each integrated item as done. No worker ever marks canonical progress itself.
  * Overlapping or excess ready items are deferred to a later batch, not failed.
+ * Returns `{ usage }`, the summed worker usage of the integrated jobs (undefined when nothing was dispatched).
  * The trailing hooks exist for tests; production uses the defaults. */
 export async function dispatchLocalBuild({ root, taskId, task, workers, images = {}, credentials, models, worktreesRoot, onEvent = () => {}, cancelSignal, runBatch = runLocalWorkerBatch, ensureImage = ensureWorkerImage, prompt = itemPrompt, markDone = markItemDone }) {
   // Reconcile completed items first so their owned paths are released for the
@@ -96,6 +97,7 @@ export async function dispatchLocalBuild({ root, taskId, task, workers, images =
   }
   const completed = await runBatch({ root, taskId, jobs, worktreesRoot, docker: { images: resolvedImages, credentials }, onEvent, signal: cancelSignal });
   for (const result of completed) markDone(root, taskId, result.itemId);
+  return { usage: completed.reduce((total, result) => addUsage(total, result.usage), emptyTurnsUsage()) };
 }
 
 /**

@@ -59,6 +59,16 @@ test("loop config accepts the documented pollMs and per-run limits within runtim
   assert.throws(() => validateLoopConfig({ mode: "local", ...roster, limits: { toString: 5 } }), /config\.loop\.limits supports only/);
 });
 
+test("loop config treats maxTotalTokens as an optional bounded token budget", () => {
+  const roster = { lead: { provider: "codex" as const }, workers: { worker: { provider: "codex" as const } } };
+  assert.deepEqual(validateLoopConfig({ mode: "local", ...roster, limits: { maxTurns: 5 } }).limits, { maxTurns: 5 });
+  assert.deepEqual(validateLoopConfig({ mode: "local", ...roster, limits: { maxTotalTokens: 2000000 } }).limits, { maxTotalTokens: 2000000 });
+  assert.equal(validateLoopConfig({ mode: "local", ...roster, limits: { maxTotalTokens: 1000000000000 } }).limits?.maxTotalTokens, 1000000000000);
+  for (const maxTotalTokens of [0, 1.5, 1000000000001, "5000"]) {
+    assert.throws(() => validateLoopConfig({ mode: "local", ...roster, limits: { maxTotalTokens } }), /config\.loop\.limits\.maxTotalTokens must be an integer from 1 to 1000000000000/);
+  }
+});
+
 test("config and profiles are dependency-free, composable, and traversal-safe", () => {
   const root = mkdtempSync(join(tmpdir(), "aidlc-profile-"));
   try {

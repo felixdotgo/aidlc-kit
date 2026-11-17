@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, ut
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { applyPlan, planInit } from "../../src/installer.js";
 
 const lib = resolve("dist/assets/.agents/aidlc/scripts/lib");
 const loadImage = async (): Promise<any> => import(join(lib, "loop-worker-image.mjs"));
@@ -28,6 +29,22 @@ test("resolveWorkerImage: explicit > environment > config.json > derived default
   const derived = resolveWorkerImage({ provider: "claude", env: {}, workerImages });
   assert.equal(derived.source, "derived");
   assert.match(derived.image, /^aidlc-worker-claude:[0-9a-f]{12}$/);
+});
+
+test("loop.limits.maxTotalTokens is optional in the JS config validation: absent or valid accepted, invalid rejected", async () => {
+  const { createLoopAuthority } = await import(join(lib, "loop-authority.mjs")) as any;
+  const root = mkdtempSync(join(tmpdir(), "aidlc-lcfg-budget-"));
+  try {
+    applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false }));
+    const roster = { lead: { provider: "codex" }, workers: { w: { provider: "codex" } } };
+    const authority = (limits?: unknown) => createLoopAuthority({ root, config: { loop: { mode: "local", ...roster, ...(limits === undefined ? {} : { limits }) } } });
+    assert.equal((await authority()).mode, "local");
+    assert.equal((await authority({ maxTurns: 5 })).mode, "local");
+    assert.equal((await authority({ maxTotalTokens: 2000000 })).mode, "local");
+    for (const maxTotalTokens of [0, -5, 1.5, 1e13, "many"]) {
+      await assert.rejects(() => authority({ maxTotalTokens }), /maxTotalTokens must be an integer from 1 to 1000000000000/);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("resolveWorktreesRoot: explicit > environment > temp directory", async () => {

@@ -78,7 +78,7 @@ case "$1" in
     printf '%s\\n' '{"type":"thread.started","thread_id":"thread-1"}'
     printf 'fake docker stderr\\n' >&2
     printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Done.\\nAI-DLC-COMMIT: feat(a): isolate a.txt\\nAI-DLC-ITEM-COMPLETE"}}'
-    printf '%s\\n' '{"type":"turn.completed"}'
+    printf '%s\\n' '{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}'
     exit 0 ;;
 esac
 exit 0
@@ -98,6 +98,8 @@ test("local worker batch labels its container and records the container index an
   const result = await runLocalWorkerBatch({ root, worktreesRoot, taskId: "task", jobs, ...hooks, recordIntegration, onEvent: (event: any) => { events.push(event); }, docker: { image: "worker:test", credentials: { codex: ["OPENAI_API_KEY"] } } });
   assert.equal(result.length, 1); assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "isolated\n");
   assert.deepEqual(recorded, [["task", "assignment", result[0].integrationCommit]]);
+  // The job outcome carries the worker's usage summed over its turns (one turn here).
+  assert.deepEqual(result[0].usage, { inputTokens: 7, outputTokens: 3, costUsd: null, turns: 1 });
   const run = docker.lines().find((line) => line.startsWith("run ") && line.includes(" exec "));
   assert.ok(run, "worker turn ran through docker");
   const name = run!.match(/--name (aidlc-worker-[0-9a-f-]+)/)![1]!;
@@ -111,7 +113,7 @@ test("local worker batch labels its container and records the container index an
   assert.ok(typeof host === "string" && host && Date.parse(startedAt) <= Date.parse(endedAt));
   const text = readFileSync(join(workers, "assignment.log"), "utf8");
   assert.ok(text.startsWith(`--- turn 1 container ${name} `), text);
-  assert.ok(text.includes('{"type":"thread.started","thread_id":"thread-1"}\n') && text.includes("fake docker stderr\n") && text.includes('{"type":"turn.completed"}\n'), "raw stdout and stderr are teed");
+  assert.ok(text.includes('{"type":"thread.started","thread_id":"thread-1"}\n') && text.includes("fake docker stderr\n") && text.includes('{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}\n'), "raw stdout and stderr are teed");
   assert.match(text, new RegExp(`\\n--- end turn 1 container ${name} exit 0 [^ ]+ ---\\n$`));
   // Raw output never leaks into the live log: agent text stays a one-line summary and no diagnostic was needed.
   assert.ok(!events.some((event) => event.type === "diagnostic"), JSON.stringify(events.filter((event) => event.type === "diagnostic")));
