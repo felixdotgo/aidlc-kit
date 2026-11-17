@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -851,21 +851,46 @@ test("small track: Review implementation sees gitignored protected files modifie
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("small track: the ignored-file check covers only installed workflow files, config, and schemas", () => {
+test("small track: the ignored-file check covers every ignored workflow file except local data", async () => {
+  const { IGNORED_LISTING_PATHSPEC }: any = await import("../../assets/aidlc/scripts/lib/core/small-change.mjs");
+  assert.deepEqual(IGNORED_LISTING_PATHSPEC, [".agents/", "assets/aidlc/schemas/", ":(exclude).agents/data/", ":(exclude).agents/loop.env"]);
+  const managed = [".agents/skills/x/SKILL.md", ".agents/rules/aidlc.md", ".agents/.gitignore", ".agents/aidlc/scripts/state.mjs", ".agents/config.json"];
+  for (const path of managed) {
+    const { root, current, state } = ignoredAgentsFixture();
+    try {
+      mkdirSync(join(root, ".agents/skills/x"), { recursive: true });
+      mkdirSync(join(root, ".agents/rules"), { recursive: true });
+      for (const file of managed) if (!existsSync(join(root, file))) writeFileSync(join(root, file), "old\n");
+      const before = new Date(Date.now() - 120_000);
+      for (const file of managed) utimesSync(join(root, file), before, before);
+      writeFileSync(join(root, ".agents/loop.env"), "KEY=1\n");
+      mkdirSync(join(root, ".agents/data/runtime"), { recursive: true });
+      for (let index = 0; index < 300; index += 1) writeFileSync(join(root, `.agents/data/runtime/f${index}.json`), "{}\n");
+      assert.deepEqual(g2Exceeded(root, state, current.id), [], "loop.env and lifecycle data are not reported");
+      writeFileSync(join(root, path), "edited\n");
+      const [forbidden] = g2Exceeded(root, state, current.id);
+      assert.ok(forbidden?.message.includes(`protected paths changed: ${path}`), `${path}: ${forbidden?.message}`);
+      assert.ok(!forbidden?.message.includes("loop.env") && !forbidden?.message.includes(".agents/data/"), forbidden?.message);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test("small track: a re-pointed symlinked .agents/aidlc is reported", () => {
   const { root, current, state } = ignoredAgentsFixture();
   try {
-    writeFileSync(join(root, ".agents/loop.env"), "KEY=1\n");
-    mkdirSync(join(root, ".agents/data/runtime"), { recursive: true });
-    for (let index = 0; index < 300; index += 1) writeFileSync(join(root, `.agents/data/runtime/f${index}.json`), "{}\n");
-    assert.deepEqual(g2Exceeded(root, state, current.id), [], "loop.env and lifecycle data are not reported");
-    writeFileSync(join(root, ".agents/aidlc/scripts/state.mjs"), "// edited\n");
+    rmSync(join(root, ".agents/aidlc"), { recursive: true, force: true });
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), join(root, ".agents/aidlc"));
+    // re-point the link after creation
+    rmSync(join(root, ".agents/aidlc"));
+    mkdirSync(join(root, "other"));
+    symlinkSync(join(root, "other"), join(root, ".agents/aidlc"));
     const [forbidden] = g2Exceeded(root, state, current.id);
-    assert.ok(forbidden?.message.includes("protected paths changed: .agents/aidlc/scripts/state.mjs"), forbidden?.message);
-    assert.ok(!forbidden?.message.includes("loop.env") && !forbidden?.message.includes(".agents/data/"), forbidden?.message);
+    assert.ok(forbidden?.message.includes("protected paths changed: .agents/aidlc"), forbidden?.message);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("small track: absent mtime-checked paths do not make the ignored-file check throw", () => {
+test("small track: absent local and workflow paths do not make the ignored-file check throw", () => {
   const { root, current, state } = ignoredAgentsFixture();
   try {
     rmSync(join(root, ".agents/aidlc"), { recursive: true, force: true });
