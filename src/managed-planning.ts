@@ -8,7 +8,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { FILE_STRATEGIES, FILE_STRATEGY, INSTALL_FLOW, MANAGED_BY, MANIFEST_READ_STATUS, MANIFEST_SOURCE, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { FileSpec, LoopConfig, ManifestInventoryItem, PlannedWrite, WorkflowManifest } from "./model.js";
-import { legacyManagedMarker, managedBlock, mergeManagedBlock } from "./managed-content.js";
+import { resolvedAdapters } from "./adapters.js";
+import { EMPTY_JSON_PORTION, installedManagedContent, legacyManagedMarker, managedBlock, mergeManagedBlock, mergeManagedJson, removeManagedJson } from "./managed-content.js";
 import { validateLoopConfig } from "./profiles.js";
 import { contentHash } from "./workflow.js";
 
@@ -71,10 +72,33 @@ export const installedHashFor = (files: Record<string, ManifestInventoryItem> | 
   return legacy && (spec.strategy !== FILE_STRATEGY.MANAGED_BLOCK || legacy.owner === spec.owner) ? legacy.hash : undefined;
 };
 
-/** Hash of the managed slice of a file: the owned block for managed-block strategies, the whole file otherwise. */
-export const managedContentHash = (spec: Pick<FileSpec, "owner" | "strategy">, content: string): string | undefined => {
-  const managed = managedBlock(spec, content);
+/** The current adapter template of a json-merge path, for callers that know only the manifest record (doctor, obsolete removal). */
+export const jsonMergeTemplate = (path: string | undefined): string | undefined => path === undefined
+  ? undefined
+  : resolvedAdapters().flatMap((adapter) => adapter.files()).find((file) => file.path === path && file.strategy === FILE_STRATEGY.JSON_MERGE)?.content;
+
+/**
+ * Hash of the managed slice of a file: the owned block for managed-block strategies, the installer's entries for
+ * json-merge (template from the spec, else from the current adapter for `path`), the whole file otherwise.
+ */
+export const managedContentHash = (spec: Pick<FileSpec, "owner" | "strategy"> & { path?: string; content?: string }, content: string): string | undefined => {
+  const template = spec.strategy === FILE_STRATEGY.JSON_MERGE ? spec.content ?? jsonMergeTemplate(spec.path) : undefined;
+  const managed = managedBlock({ owner: spec.owner, strategy: spec.strategy, content: template }, content);
   return managed === undefined ? undefined : contentHash(managed);
+};
+
+/**
+ * Removal of the installer's entries from a json-merge file whose managed portion still matches `installedHash`:
+ * deletes the file when nothing else remains, otherwise rewrites it without those entries. Returns undefined when
+ * the entries were modified or the file is not a JSON object, so the caller reports a conflict or preserves it.
+ */
+export const planJsonMergeRemoval = (spec: FileSpec, current: string, installedHash: string | undefined): PlannedWrite | undefined => {
+  const removed = removeManagedJson(spec.content, current);
+  const currentHash = managedContentHash(spec, current);
+  if (!removed || currentHash !== (installedHash ?? contentHash(installedManagedContent(spec)))) return undefined;
+  return removed.remaining === undefined
+    ? { ...spec, content: "", action: PLAN_ACTION.DELETE, reason: "remove managed settings file" }
+    : { ...spec, content: removed.remaining, action: PLAN_ACTION.UPDATE, reason: "remove managed settings entries" };
 };
 
 /* --- Owned-file preservation ------------------------------------------------------ */
@@ -135,6 +159,23 @@ export type PlanPolicy = InitPlanPolicy | UpgradePlanPolicy;
  * - terminal conflict: init reports unprovable ownership; upgrade names the
  *   legacy-baseline or installed-hash mismatch.
  */
+/**
+ * Plans an existing json-merge file (same rungs for init and upgrade): only the installer's entries are written and
+ * the hash proof covers only those entries, so user keys never cause a conflict. A file that is not a JSON object,
+ * or whose installer entries were edited, is a conflict (init's --force may still merge).
+ */
+const planJsonMergeFile = (spec: FileSpec, current: string, policy: PlanPolicy): PlannedWrite => {
+  const next = mergeManagedJson(spec.content, current);
+  if (next === undefined) return { ...spec, content: current, action: PLAN_ACTION.CONFLICT, reason: "managed settings file is not a JSON object" };
+  const currentHash = managedContentHash(spec, current);
+  if (currentHash === contentHash(installedManagedContent(spec))) return { ...spec, content: current, action: PLAN_ACTION.SKIP, reason: "managed entries already current" };
+  const installedHash = installedHashFor(policy.installed?.files, spec);
+  if (installedHash && currentHash === installedHash) return { ...spec, content: next, action: PLAN_ACTION.UPDATE, reason: "unchanged managed entries" };
+  if (currentHash === contentHash(EMPTY_JSON_PORTION)) return { ...spec, content: next, action: PLAN_ACTION.UPDATE, reason: "add managed entries to user settings" };
+  if (policy.flow === INSTALL_FLOW.INIT && policy.force) return { ...spec, content: next, action: PLAN_ACTION.UPDATE, reason: "--force permits replacement of modified managed entries" };
+  return { ...spec, content: next, action: PLAN_ACTION.CONFLICT, reason: "managed settings entries differ from installed hash" };
+};
+
 const planManagedFile = (root: string, spec: FileSpec, policy: PlanPolicy): PlannedWrite => {
   const target = policy.resolvePath(root, spec.path);
   if (policy.flow === INSTALL_FLOW.INIT && (spec.ownershipClass === OWNERSHIP_CLASS.PROJECT || spec.ownershipClass === OWNERSHIP_CLASS.STATE)) return preserveOwnedFile(target, spec);
@@ -145,6 +186,7 @@ const planManagedFile = (root: string, spec: FileSpec, policy: PlanPolicy): Plan
   }
   if (!existsSync(target)) return { ...spec, action: PLAN_ACTION.CREATE, reason: "new managed file" };
   const current = readFileSync(target, "utf8");
+  if (spec.strategy === FILE_STRATEGY.JSON_MERGE) return planJsonMergeFile(spec, current, policy);
   if (policy.flow === INSTALL_FLOW.INIT) {
     if (current === spec.content) return { ...spec, action: PLAN_ACTION.SKIP, reason: "already current" };
     if (spec.path === ".agents/aidlc/manifest.json" && policy.installed) return { ...spec, action: PLAN_ACTION.UPDATE, reason: "refresh manifest inventory" };
@@ -155,7 +197,7 @@ const planManagedFile = (root: string, spec: FileSpec, policy: PlanPolicy): Plan
   }
   const next = spec.strategy === FILE_STRATEGY.MANAGED_BLOCK ? mergeManagedBlock(spec, current) : spec.content;
   const currentHash = managedContentHash(spec, current);
-  const nextHash = contentHash(spec.strategy === FILE_STRATEGY.MANAGED_BLOCK ? spec.content.trimEnd() : spec.content);
+  const nextHash = contentHash(installedManagedContent(spec));
   if (currentHash === nextHash) return { ...spec, content: next, action: next === current ? PLAN_ACTION.SKIP : PLAN_ACTION.UPDATE, reason: "managed content already current" };
   const installedHash = installedHashFor(policy.installed?.files, spec);
   if (installedHash && currentHash === installedHash) return { ...spec, content: next, action: PLAN_ACTION.UPDATE, reason: "unchanged managed file" };

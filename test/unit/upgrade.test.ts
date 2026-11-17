@@ -7,7 +7,8 @@ import { adapters } from "../../src/adapters.js";
 import { applyPlan, doctor, planInit, readManifest } from "../../src/installer.js";
 import { managedBlock } from "../../src/managed-content.js";
 import { legacyV021AdapterContents } from "../../src/legacy.js";
-import type { InitOptions, PlannedWrite } from "../../src/model.js";
+import type { InitOptions, PlannedWrite, WorkflowManifest } from "../../src/model.js";
+import { contentHash } from "../../src/workflow.js";
 import { defaultConfig, loadProjectConfig } from "../../src/profiles.js";
 import { applyUpgrade, planUpgrade } from "../../src/upgrade.js";
 import { migrateLegacyBoard } from "../../src/upgrade-board.js";
@@ -397,4 +398,102 @@ test("legacy BOARD migration refuses a malformed task row", () => {
     writeFileSync(join(root, ".agents/data/state/BOARD.md"), "# AI-DLC BOARD\n\n| broken | task | row |\n");
     assert.throws(() => migrateLegacyBoard(root), /malformed task row/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+/* --- .claude/settings.local.json json-merge upgrade --------------------------------- */
+
+const SETTINGS = ".claude/settings.local.json";
+/** The whole-file content (replace strategy) of releases before the Stop hook was installed. */
+const OLD_SETTINGS = `${JSON.stringify({ permissions: { allow: ["Bash(node .agents/aidlc/scripts/*)"] } }, null, 2)}\n`;
+const STOP_HOOK_GROUP = { hooks: [{ type: "command", command: "node .agents/aidlc/scripts/stop-guard.mjs" }] };
+const MANAGED_SETTINGS = { permissions: { allow: ["Bash(node .agents/aidlc/scripts/*)"] }, hooks: { Stop: [STOP_HOOK_GROUP] } };
+
+const rewriteManifest = (root: string, edit: (manifest: WorkflowManifest) => void): void => {
+  const manifestPath = join(root, ".agents/aidlc/manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as WorkflowManifest;
+  edit(manifest);
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+};
+
+/** Rewinds a fresh Claude install to the pre-hook release: the old settings file and its whole-file replace hash. */
+const installPreHookClaude = (root: string, settings: string | undefined): void => {
+  applyPlan(root, planInit({ ...options(root), agents: ["claude"] }));
+  rewriteManifest(root, (manifest) => { manifest.files[SETTINGS] = { hash: contentHash(OLD_SETTINGS), owner: "claude", strategy: "replace" }; });
+  if (settings === undefined) rmSync(join(root, SETTINGS));
+  else writeFileSync(join(root, SETTINGS), settings);
+};
+
+const readSettings = (root: string): unknown => JSON.parse(readFileSync(join(root, SETTINGS), "utf8"));
+
+/** Plans and applies an upgrade that must be conflict-free; returns the settings file's planned action. */
+const upgradeSettings = (root: string): string | undefined => {
+  const plan = planUpgrade(root);
+  assert.deepEqual(plan.filter((item) => item.action === "conflict").map((item) => item.path), []);
+  applyUpgrade(root, plan);
+  return plan.find((item) => item.path === SETTINGS)?.action;
+};
+
+test("upgrade adds the Stop hook to an unmodified pre-hook settings file", () => {
+  const root = makeRoot();
+  try {
+    installPreHookClaude(root, OLD_SETTINGS);
+    assert.equal(upgradeSettings(root), "update");
+    assert.deepEqual(readSettings(root), MANAGED_SETTINGS);
+    assert.equal(readManifest(root)?.files[SETTINGS]?.strategy, "json-merge");
+    assert.match(doctor(root, true), /^OK:/);
+    assert.equal(planUpgrade(root).find((item) => item.path === SETTINGS)?.action, "skip");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("upgrade keeps user env and permissions while adding the Stop hook", () => {
+  const root = makeRoot();
+  try {
+    const user = { env: { ANTHROPIC_API_KEY: "local" }, permissions: { allow: ["Bash(node .agents/aidlc/scripts/*)", "Bash(npm test)"] } };
+    installPreHookClaude(root, JSON.stringify(user, null, 2));
+    assert.equal(upgradeSettings(root), "update");
+    const settings = readSettings(root) as Record<string, unknown>;
+    assert.deepEqual(settings, { ...user, hooks: { Stop: [STOP_HOOK_GROUP] } });
+    // Later edits outside the managed entries stay conflict-free.
+    writeFileSync(join(root, SETTINGS), JSON.stringify({ ...settings, env: { ANTHROPIC_API_KEY: "rotated" } }));
+    assert.equal(planUpgrade(root).find((item) => item.path === SETTINGS)?.action, "skip");
+    assert.match(doctor(root, true), /^OK:/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("upgrade recreates a missing settings file with exactly the managed entries", () => {
+  const root = makeRoot();
+  try {
+    installPreHookClaude(root, undefined);
+    assert.equal(upgradeSettings(root), "create");
+    assert.deepEqual(readSettings(root), MANAGED_SETTINGS);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("upgrade conflicts on edited managed entries or a settings file that is not a JSON object", () => {
+  const root = makeRoot();
+  try {
+    applyPlan(root, planInit({ ...options(root), agents: ["claude"] }));
+    const edited = readSettings(root) as typeof MANAGED_SETTINGS;
+    (edited.hooks.Stop[0]!.hooks[0] as Record<string, unknown>).timeout = 5;
+    writeFileSync(join(root, SETTINGS), JSON.stringify(edited));
+    assert.equal(planUpgrade(root).find((item) => item.path === SETTINGS)?.action, "conflict");
+    writeFileSync(join(root, SETTINGS), "not json");
+    assert.equal(planUpgrade(root).find((item) => item.path === SETTINGS)?.action, "conflict");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("removing the Claude adapter strips only the managed settings entries", () => {
+  for (const userEnv of [true, false]) {
+    const root = makeRoot();
+    try {
+      applyPlan(root, planInit({ ...options(root), agents: ["codex", "claude"] }));
+      if (userEnv) writeFileSync(join(root, SETTINGS), JSON.stringify({ ...MANAGED_SETTINGS, env: { FOO: "1" } }));
+      rewriteManifest(root, (manifest) => { manifest.adapters = ["codex"]; });
+      const plan = planUpgrade(root);
+      assert.equal(plan.find((item) => item.path === SETTINGS)?.action, userEnv ? "update" : "delete");
+      applyUpgrade(root, plan);
+      if (userEnv) assert.deepEqual(readSettings(root), { env: { FOO: "1" } });
+      else assert.equal(existsSync(join(root, SETTINGS)), false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
 });

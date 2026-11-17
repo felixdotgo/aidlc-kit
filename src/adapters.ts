@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { legacyManagedMarker, managedEndMarker, managedStartMarker } from "./managed-content.js";
-import { FILE_STRATEGY, PROVIDER } from "./model.js";
+import { CLAUDE_STOP_HOOK, FILE_STRATEGY, PROVIDER } from "./model.js";
 import type { Adapter, AgentId, FileSpec } from "./model.js";
 
 const hasManagedBlock = (root: string, path: string, owner: string): boolean => {
@@ -65,8 +65,13 @@ const claudeSkill = (phase: string, gate: string) => [
   "Workflow install/upgrade operations are human-only. Never query npm for a newer workflow or run npm/npx to install, detect, preview, or upgrade it. Project-configured build, test, and lint commands remain allowed.", ""
 ].join("\n");
 
+/**
+ * The installer's entries in `.claude/settings.local.json` (json-merge strategy): the lifecycle-script permission and
+ * the Stop hook that runs the continuation guard. Every other key and entry in the file belongs to the user.
+ */
 const claudeLocalSettings = JSON.stringify({
-  permissions: { allow: ["Bash(node .agents/aidlc/scripts/*)"] }
+  permissions: { allow: ["Bash(node .agents/aidlc/scripts/*)"] },
+  hooks: { [CLAUDE_STOP_HOOK.EVENT]: [{ hooks: [{ type: CLAUDE_STOP_HOOK.TYPE, command: CLAUDE_STOP_HOOK.COMMAND }] }] }
 }, null, 2) + "\n";
 
 const codexExecPolicy = [
@@ -88,7 +93,7 @@ export const adapters: readonly Adapter[] = [
     detect: (root) => existsSync(join(root, "CLAUDE.md")) || existsSync(join(root, ".claude")),
     files: () => [
       { ...adapterFile(PROVIDER.CLAUDE, "CLAUDE.md", instruction("Claude Code", PROVIDER.CLAUDE)), strategy: FILE_STRATEGY.MANAGED_BLOCK },
-      { path: ".claude/settings.local.json", owner: PROVIDER.CLAUDE, content: claudeLocalSettings },
+      { path: ".claude/settings.local.json", owner: PROVIDER.CLAUDE, content: claudeLocalSettings, strategy: FILE_STRATEGY.JSON_MERGE },
       ...(["clarify:Confirm requirements", "plan:Approve plan", "build:Review implementation", "wrap:none", "index:none"] as const).map((entry) => {
         const [phase, gate] = entry.split(":") as [string, string];
         return adapterFile(PROVIDER.CLAUDE, `.claude/skills/aidlc-${phase}/SKILL.md`, claudeSkill(phase, gate));

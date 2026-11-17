@@ -4,7 +4,7 @@ import type { AgentId } from "./lifecycle-enums.js";
 export interface ManifestInventoryItem {
   hash: string;
   owner: string;
-  strategy: "replace" | "managed-block";
+  strategy: "replace" | "managed-block" | "json-merge";
 }
 
 export interface WorkflowManifest {

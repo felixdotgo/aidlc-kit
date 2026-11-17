@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { adapters } from "../../src/adapters.js";
-import { managedBlock, mergeManagedBlock } from "../../src/managed-content.js";
+import { EMPTY_JSON_PORTION, installedManagedContent, managedBlock, managedJsonPortion, mergeManagedBlock, mergeManagedJson, removeManagedJson } from "../../src/managed-content.js";
 
 const spec = { path: "AGENTS.md", owner: "aidlc-codex", strategy: "managed-block" as const, content: "<!-- aidlc-installer:aidlc-codex:start -->\nnew instruction\n<!-- aidlc-installer:aidlc-codex:end -->\n", ownershipClass: "managed" as const };
 
@@ -30,4 +30,36 @@ test("owner-scoped blocks keep Codex and OpenCode independent in one AGENTS.md",
   assert.equal(managedBlock(codex, merged), codex.content.trimEnd());
   assert.equal(managedBlock(opencode, merged), opencode.content.trimEnd());
   assert.equal(mergeManagedBlock(codex, merged), merged);
+});
+
+const template = `${JSON.stringify({ permissions: { allow: ["Bash(managed)"] }, hooks: { Stop: [{ hooks: [{ type: "command", command: "managed-hook" }] }] } }, null, 2)}\n`;
+
+test("json-merge helpers add, update in place, and remove only the installer's entries", () => {
+  const user = { env: { A: "1" }, permissions: { allow: ["Bash(user)"] }, hooks: { Stop: [{ hooks: [{ type: "command", command: "user-hook" }] }, { hooks: [{ type: "command", command: "managed-hook", timeout: 1 }] }] } };
+  const merged = JSON.parse(mergeManagedJson(template, JSON.stringify(user))!);
+  assert.deepEqual(merged, {
+    env: { A: "1" },
+    permissions: { allow: ["Bash(user)", "Bash(managed)"] },
+    hooks: { Stop: [{ hooks: [{ type: "command", command: "user-hook" }] }, { hooks: [{ type: "command", command: "managed-hook" }] }] }
+  });
+  assert.equal(mergeManagedJson(template, JSON.stringify(merged)), `${JSON.stringify(merged, null, 2)}\n`);
+  assert.equal(managedJsonPortion(template, JSON.stringify(merged)), template);
+  assert.equal(managedJsonPortion(template, JSON.stringify({ env: {} })), EMPTY_JSON_PORTION);
+  assert.deepEqual(JSON.parse(removeManagedJson(template, JSON.stringify(merged))!.remaining!), { env: { A: "1" }, permissions: { allow: ["Bash(user)"] }, hooks: { Stop: [{ hooks: [{ type: "command", command: "user-hook" }] }] } });
+  assert.deepEqual(removeManagedJson(template, template), {});
+});
+
+test("json-merge helpers reject files that are not JSON objects", () => {
+  for (const content of ["not json", "[]", "1", "null"]) {
+    assert.equal(mergeManagedJson(template, content), undefined);
+    assert.equal(managedJsonPortion(template, content), undefined);
+    assert.equal(removeManagedJson(template, content), undefined);
+  }
+});
+
+test("the managed slice of a json-merge spec is its entries, and the manifest hashes only those", () => {
+  const spec = { owner: "claude", strategy: "json-merge" as const, content: template };
+  assert.equal(managedBlock(spec, JSON.stringify({ env: { A: "1" }, ...JSON.parse(template) })), template);
+  assert.equal(managedBlock({ owner: "claude", strategy: "json-merge" }, template), undefined);
+  assert.equal(installedManagedContent({ ...spec, path: "x.json" }), template);
 });

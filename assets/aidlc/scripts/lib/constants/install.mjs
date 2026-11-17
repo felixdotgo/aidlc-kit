@@ -6,8 +6,27 @@
 export const FILE_STRATEGY = Object.freeze(/** @type {const} */ ({
   REPLACE: "replace",
   MANAGED_BLOCK: "managed-block",
+  /** A JSON object file shared with the user: only the installer's own entries are added, updated, or removed. */
+  JSON_MERGE: "json-merge",
 }));
 export const FILE_STRATEGIES = Object.freeze(Object.values(FILE_STRATEGY));
+
+/** The Claude Code Stop hook the installer merges into `.claude/settings.local.json`; it runs the continuation guard. */
+export const CLAUDE_STOP_HOOK = Object.freeze(/** @type {const} */ ({
+  EVENT: "Stop",
+  TYPE: "command",
+  COMMAND: "node .agents/aidlc/scripts/stop-guard.mjs",
+}));
+
+/** How the stop guard scans a conversation transcript for the task it is driving. */
+export const STOP_GUARD_SCAN = Object.freeze({
+  /** Only the transcript tail is read; the latest lifecycle command matters, not old history. */
+  TRANSCRIPT_TAIL_BYTES: 4 * 1024 * 1024,
+  /** Upper bound on the command text searched for a task ID after a lifecycle script name. */
+  COMMAND_SPAN_CHARS: 512,
+  /** Lifecycle scripts whose command text names the task the conversation is driving. */
+  LIFECYCLE_SCRIPTS: Object.freeze(["state.mjs", "task-next.mjs", "context.mjs", "gate-check.mjs", "gate-view.mjs"]),
+});
 
 /** Who owns an installed file. */
 export const OWNERSHIP_CLASS = Object.freeze(/** @type {const} */ ({

@@ -3,9 +3,9 @@ import { dirname, join, resolve } from "node:path";
 import { findAdapter, resolvedAdapters } from "./adapters.js";
 import { legacyV021AdapterContents, legacyV021Hashes } from "./legacy.js";
 import { FILE_OWNER, FILE_STRATEGY, INSTALL_FLOW, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
-import type { AgentId, FileSpec, LoopConfig, PlannedWrite, WorkflowManifest, WorkflowState } from "./model.js";
+import type { AgentId, FileSpec, LoopConfig, ManifestInventoryItem, PlannedWrite, WorkflowManifest, WorkflowState } from "./model.js";
 import { planProjectLayoutMigration } from "./project-migration.js";
-import { legacyManifest, managedContentHash, planLoopSelection, planManagedWrites, preserveOwnedFile, readManifest, splitInventoryKey } from "./managed-planning.js";
+import { jsonMergeTemplate, legacyManifest, managedContentHash, planJsonMergeRemoval, planLoopSelection, planManagedWrites, preserveOwnedFile, readManifest, splitInventoryKey } from "./managed-planning.js";
 import type { UpgradePlanPolicy } from "./managed-planning.js";
 import { resolveProjectPath, resolveProjectPathWithoutSymlinks } from "./project-path.js";
 import { prepareV4Migration, validateState } from "./state.js";
@@ -30,6 +30,13 @@ const upgradePlanPolicy = (installed: WorkflowManifest | undefined, legacy: bool
   }
 });
 
+/** Removes only the installer's entries from an obsolete json-merge file; the file goes only when nothing of the user's remains. */
+const obsoleteJsonMergeRemoval = (path: string, item: ManifestInventoryItem, current: string): PlannedWrite => {
+  const spec: FileSpec = { path, owner: item.owner, strategy: item.strategy, ownershipClass: OWNERSHIP_CLASS.MANAGED, content: jsonMergeTemplate(path) ?? "" };
+  const removal = planJsonMergeRemoval(spec, current, item.hash);
+  return removal ? { ...removal, reason: `obsolete ${removal.reason}` } : { ...spec, content: "", action: PLAN_ACTION.CONFLICT, reason: "obsolete managed settings entries were modified" };
+};
+
 /** Deletes obsolete managed files tracked by the installed manifest that no longer ship in this release. */
 const planObsoleteRemovals = (project: string, plan: PlannedWrite[], installed: WorkflowManifest, managed: FileSpec[]): void => {
   for (const [key, item] of Object.entries(installed.files)) {
@@ -40,6 +47,7 @@ const planObsoleteRemovals = (project: string, plan: PlannedWrite[], installed: 
     const target = safePath(project, path);
     if (!existsSync(target)) continue;
     const current = readFileSync(target, "utf8");
+    if (item.strategy === FILE_STRATEGY.JSON_MERGE) { plan.push(obsoleteJsonMergeRemoval(path, item, current)); continue; }
     const hash = managedContentHash({ owner: item.owner, strategy: item.strategy }, current);
     plan.push({ path, owner: item.owner, strategy: item.strategy, ownershipClass: OWNERSHIP_CLASS.MANAGED, content: "", action: hash === item.hash ? PLAN_ACTION.DELETE : PLAN_ACTION.CONFLICT, reason: hash === item.hash ? "obsolete unchanged managed file" : "obsolete managed file was modified" });
   }

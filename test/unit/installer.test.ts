@@ -12,6 +12,60 @@ import { loadProjectConfig } from "../../src/profiles.js";
 const makeRoot = () => mkdtempSync(join(tmpdir(), "aidlc-v1-"));
 const options = (root: string): InitOptions => ({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false });
 
+/** The installer's entries in .claude/settings.local.json: the lifecycle permission and the continuation-guard Stop hook. */
+const CLAUDE_MANAGED_SETTINGS = {
+  permissions: { allow: ["Bash(node .agents/aidlc/scripts/*)"] },
+  hooks: { Stop: [{ hooks: [{ type: "command", command: "node .agents/aidlc/scripts/stop-guard.mjs" }] }] }
+};
+
+test("init merges the Claude settings entries into an existing user settings file", () => {
+  const root = makeRoot();
+  try {
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    const user = { env: { FOO: "1" }, permissions: { allow: ["Bash(npm test)"], deny: ["Bash(rm *)"] }, hooks: { Stop: [{ hooks: [{ type: "command", command: "echo done" }] }], PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "true" }] }] } };
+    writeFileSync(join(root, ".claude/settings.local.json"), JSON.stringify(user));
+    const plan = planInit({ ...options(root), agents: ["claude"] });
+    assert.equal(plan.find((item) => item.path === ".claude/settings.local.json")?.action, "update");
+    applyPlan(root, plan);
+    const merged = JSON.parse(readFileSync(join(root, ".claude/settings.local.json"), "utf8"));
+    assert.deepEqual(merged, {
+      env: { FOO: "1" },
+      permissions: { allow: ["Bash(npm test)", "Bash(node .agents/aidlc/scripts/*)"], deny: ["Bash(rm *)"] },
+      hooks: { Stop: [user.hooks.Stop[0], CLAUDE_MANAGED_SETTINGS.hooks.Stop[0]], PreToolUse: user.hooks.PreToolUse }
+    });
+    assert.equal(readManifest(root)?.files[".claude/settings.local.json"]?.strategy, "json-merge");
+    assert.match(doctor(root, true), /^OK:/);
+    // User edits outside the managed entries never become a conflict or a doctor finding.
+    writeFileSync(join(root, ".claude/settings.local.json"), JSON.stringify({ ...merged, env: { FOO: "2" } }, null, 4));
+    assert.match(doctor(root, true), /^OK:/);
+    assert.equal(planInit({ ...options(root), agents: ["claude"] }).find((item) => item.path === ".claude/settings.local.json")?.action, "skip");
+    // Uninstall removes only the managed entries and keeps the user's file.
+    applyPlan(root, planUninstall(root));
+    assert.deepEqual(JSON.parse(readFileSync(join(root, ".claude/settings.local.json"), "utf8")), { ...user, env: { FOO: "2" } });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("init reports a conflict for a settings file that is not a JSON object", () => {
+  const root = makeRoot();
+  try {
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(join(root, ".claude/settings.local.json"), "{ not json");
+    const settings = planInit({ ...options(root), agents: ["claude"] }).find((item) => item.path === ".claude/settings.local.json");
+    assert.equal(settings?.action, "conflict");
+    writeFileSync(join(root, ".claude/settings.local.json"), "[1]");
+    assert.equal(planInit({ ...options(root), agents: ["claude"] }).find((item) => item.path === ".claude/settings.local.json")?.action, "conflict");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("uninstall deletes a settings file that holds only the managed entries", () => {
+  const root = makeRoot();
+  try {
+    applyPlan(root, planInit({ ...options(root), agents: ["claude"] }));
+    const settings = planUninstall(root).find((item) => item.path === ".claude/settings.local.json");
+    assert.equal(settings?.action, "delete");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("formatPlan summarizes the plan by group with per-action counts and verbose lists every file", () => {
   const root = makeRoot();
   try {
@@ -126,9 +180,7 @@ test("installs Claude Code local lifecycle permission settings", () => {
   const root = makeRoot();
   try {
     applyPlan(root, planInit({ ...options(root), agents: ["claude"] }));
-    assert.deepEqual(JSON.parse(readFileSync(join(root, ".claude/settings.local.json"), "utf8")), {
-      permissions: { allow: ["Bash(node .agents/aidlc/scripts/*)"] }
-    });
+    assert.deepEqual(JSON.parse(readFileSync(join(root, ".claude/settings.local.json"), "utf8")), CLAUDE_MANAGED_SETTINGS);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -253,7 +305,8 @@ test("official adapters carry the human-only upgrade boundary", () => {
       continue;
     }
     if (file.path === ".claude/settings.local.json") {
-      assert.deepEqual(JSON.parse(file.content), { permissions: { allow: ["Bash(node .agents/aidlc/scripts/*)"] } });
+      assert.deepEqual(JSON.parse(file.content), CLAUDE_MANAGED_SETTINGS);
+      assert.equal(file.strategy, "json-merge");
       continue;
     }
     assert.match(file.content, /Never query npm/);

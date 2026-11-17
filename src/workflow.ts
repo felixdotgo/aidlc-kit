@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CORE_OWNER, FILE_OWNER, FILE_STRATEGY, MANAGED_BY, MANIFEST_SOURCE, OWNERSHIP_CLASS } from "./model.js";
 import type { AgentId, FileSpec, WorkflowManifest } from "./model.js";
+import { installedManagedContent } from "./managed-content.js";
 import { defaultConfig } from "./profiles.js";
 import { createLessonIndex, digest, emptyMemoryRegistry, emptyState, lessonStateDigest } from "./state.js";
 
@@ -85,7 +86,7 @@ export const manifestFor = (files: FileSpec[], adapters: AgentId[]): WorkflowMan
   managedBy: MANAGED_BY.AIDLC_KIT,
   adapters,
   files: Object.fromEntries(files.filter((file) => file.ownershipClass === OWNERSHIP_CLASS.MANAGED || !file.ownershipClass).map((file) => [manifestKey(file), {
-    hash: contentHash(file.strategy === FILE_STRATEGY.MANAGED_BLOCK ? file.content.trimEnd() : file.content),
+    hash: contentHash(installedManagedContent(file)),
     owner: file.owner,
     strategy: file.strategy ?? FILE_STRATEGY.REPLACE
   }]))

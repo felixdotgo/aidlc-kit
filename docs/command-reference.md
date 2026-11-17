@@ -379,6 +379,23 @@ Every `state.mjs` and `task-next.mjs` command prints one JSON envelope: `{ok: tr
 - The guard detects at the package boundary and cannot intercept an already-emitted message; hosts recover by running `task next <task-id>` in the next turn and executing its command.
 - `task status ... --status blocked_on_user` fails instead of persisting when the current gate is not ready; `gate-view.mjs` renders only tasks already in that validated status.
 
+### Claude Code Stop hook
+
+The Claude Code adapter installs a `Stop` hook that runs the continuation guard automatically when the model tries to end its turn:
+
+```json
+{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "node .agents/aidlc/scripts/stop-guard.mjs" }] }] } }
+```
+
+- `stop-guard.mjs` reads the hook input from stdin. It finds the conversation's task by a plain-text search of the transcript tail (at most 4 MiB): the last task ID that appears in the command text of `state.mjs`, `task-next.mjs`, `context.mjs`, `gate-check.mjs`, or `gate-view.mjs`. Only tasks whose next action is `run_phase` and that the local loop does not own are considered.
+- When such a task exists, it writes `CONTINUATION_REQUIRED: {taskId, command, reason}` to stderr and exits `2`. Claude Code then keeps the turn going and passes that message back to the model.
+- It forces at most one continuation per stop attempt: when `stop_hook_active` is true, it exits `0`.
+- It fails open. If no task matches, stdin or the transcript cannot be read, the state is corrupt, fleet authority is configured (`AIDLC_FLEET_URL`), or any error occurs, it exits `0` silently. The hook never traps the user.
+
+`.claude/settings.local.json` uses the `json-merge` install strategy. The installer manages only two entries: the `Bash(node .agents/aidlc/scripts/*)` permission and the Stop hook entry with exactly the command above. On init and upgrade it adds or updates those two entries and keeps every other key (`env`, other permissions, other hooks). The manifest hash covers only the managed entries, so editing anything else never causes a conflict.
+
+A file that is not a JSON object, or a managed entry the user changed, is a conflict. A missing file is created with exactly the managed entries. Uninstall, or removing the adapter during an upgrade, removes only the managed entries. The file is deleted only when nothing else is left in it.
+
 ### Gate approval
 
 Human approval is a dedicated atomic operation. Review steps map to stable `--gate` values: **Confirm requirements** → `G0_confirm`, **Approve plan** → `G1_review`, **Review implementation** → `G2_codereview`. Display labels are always English; task prose may follow the task language.

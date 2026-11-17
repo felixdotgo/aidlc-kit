@@ -6,7 +6,7 @@ export interface FileSpec {
   path: string;
   content: string;
   owner: string;
-  strategy?: "replace" | "managed-block";
+  strategy?: "replace" | "managed-block" | "json-merge";
   ownershipClass?: "managed" | "project" | "state";
 }
 

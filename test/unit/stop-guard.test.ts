@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+
+const store: any = await import(pathToFileURL(resolve("dist/assets/.agents/aidlc/scripts/lib/store.mjs")).href);
+const SCRIPT = resolve("dist/assets/.agents/aidlc/scripts/stop-guard.mjs");
+
+/** A build task with an open item: its next action is run_phase. */
+const actionableTask = (id: string) => ({
+  id, title: id, type: "infra", phase: "build", gate: "G2_codereview", status: "active", language: "en", risk: "normal", areas: ["root"], branch: "—",
+  artifacts: {}, decisions: [], tasks: [{ id: "T1", label: "First", status: "todo" }], evidence: [] as Array<Record<string, string>>,
+  createdAt: "2026-08-14T00:00:00.000Z", updatedAt: "2026-08-14T00:00:00.000Z"
+});
+
+/** A build task with every item done, verified, and waiting at the review gate: its next action is await_user. */
+const waitingTask = (id: string) => ({
+  ...actionableTask(id), status: "blocked_on_user", tasks: [{ id: "T1", label: "First", status: "done" }],
+  evidence: [
+    { kind: "approval", gate: "G1_review", source: "human", result: "pass", recordedAt: "2026-08-14T00:00:01.000Z" },
+    { kind: "test", area: "root", source: "test", result: "pass", recordedAt: "2026-08-14T00:00:02.000Z" },
+    { kind: "review", source: "review", result: "pass", recordedAt: "2026-08-14T00:00:03.000Z" }
+  ]
+});
+
+/** One JSONL transcript line holding a Bash tool call, the way Claude Code records it (the guard does not depend on this shape). */
+const bashLine = (command: string) => JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", input: { command } }] } });
+
+const withProject = (tasks: Array<{ id: string }>, body: (root: string) => void) => {
+  const root = mkdtempSync(join(tmpdir(), "aidlc-stop-guard-"));
+  try {
+    mkdirSync(join(root, ".agents/data/state"), { recursive: true });
+    mkdirSync(join(root, ".agents/aidlc"), { recursive: true });
+    store.saveState(root, { schemaVersion: 3, tasks: Object.fromEntries(tasks.map((task) => [task.id, task])), archive: {} });
+    body(root);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+};
+
+const writeTranscript = (root: string, lines: string[]): string => {
+  const path = join(root, "transcript.jsonl");
+  writeFileSync(path, `${lines.join("\n")}\n`);
+  return path;
+};
+
+const { AIDLC_FLEET_URL: _fleet, ...localEnv } = process.env;
+const runGuard = (root: string, input: string, env: NodeJS.ProcessEnv = localEnv) =>
+  spawnSync(process.execPath, [SCRIPT, "--root", root], { input, encoding: "utf8", env });
+const hookInput = (transcriptPath: string, stopHookActive = false) =>
+  JSON.stringify({ session_id: "s1", transcript_path: transcriptPath, cwd: "/tmp", hook_event_name: "Stop", stop_hook_active: stopHookActive });
+
+test("stop guard blocks with exit 2 and the continuation command for the task named in the transcript", () => {
+  withProject([actionableTask("alpha-task")], (root) => {
+    const transcript = writeTranscript(root, [bashLine("node .agents/aidlc/scripts/state.mjs task next alpha-task")]);
+    const result = runGuard(root, hookInput(transcript));
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    const record = JSON.parse((result.stderr.split("\n")[0] ?? "").replace(/^CONTINUATION_REQUIRED: /, ""));
+    assert.equal(record.taskId, "alpha-task");
+    assert.match(record.command, /context\.mjs/);
+    assert.match(record.command, /--item T1/);
+    assert.match(result.stderr, /not at a stop point/);
+  });
+});
+
+test("stop guard lets Claude stop when a stop hook already forced a continuation", () => {
+  withProject([actionableTask("alpha-task")], (root) => {
+    const transcript = writeTranscript(root, [bashLine("node .agents/aidlc/scripts/task-next.mjs alpha-task --require-stop")]);
+    const result = runGuard(root, hookInput(transcript, true));
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+  });
+});
+
+test("stop guard exits 0 when the transcript names no actionable task", () => {
+  withProject([actionableTask("alpha-task")], (root) => {
+    const transcript = writeTranscript(root, [
+      bashLine("node .agents/aidlc/scripts/state.mjs task list"),
+      bashLine("git log alpha-task"),
+      JSON.stringify({ type: "user", message: { content: "please look at alpha-task" } })
+    ]);
+    const result = runGuard(root, hookInput(transcript));
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+  });
+});
+
+test("stop guard exits 0 when the named task waits at a human gate", () => {
+  withProject([waitingTask("gate-task")], (root) => {
+    assert.equal(store.nextAction(waitingTask("gate-task"), root).classification, "await_user");
+    const transcript = writeTranscript(root, [bashLine("node .agents/aidlc/scripts/gate-view.mjs gate-task")]);
+    const result = runGuard(root, hookInput(transcript));
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+  });
+});
+
+test("stop guard fails open on a missing transcript, garbage stdin, or fleet authority", () => {
+  withProject([actionableTask("alpha-task")], (root) => {
+    const missing = runGuard(root, hookInput(join(root, "absent.jsonl")));
+    assert.equal(missing.status, 0);
+    assert.equal(missing.stderr, "");
+    for (const garbage of ["not json", "", "[1,2]", "null"]) {
+      const result = runGuard(root, garbage);
+      assert.equal(result.status, 0, garbage);
+      assert.equal(result.stderr, "", garbage);
+    }
+    const transcript = writeTranscript(root, [bashLine("node .agents/aidlc/scripts/state.mjs task next alpha-task")]);
+    const fleet = runGuard(root, hookInput(transcript), { ...localEnv, AIDLC_FLEET_URL: "http://127.0.0.1:1" });
+    assert.equal(fleet.status, 0);
+    assert.equal(fleet.stderr, "");
+  });
+});
+
+test("stop guard fails open on corrupt state", () => {
+  withProject([actionableTask("alpha-task")], (root) => {
+    rmSync(join(root, ".agents/data/state"), { recursive: true, force: true });
+    mkdirSync(join(root, ".agents/data/state"), { recursive: true });
+    writeFileSync(join(root, ".agents/data/state/aidlc-state.json"), "{ corrupt");
+    const transcript = writeTranscript(root, [bashLine("node .agents/aidlc/scripts/state.mjs task next alpha-task")]);
+    const result = runGuard(root, hookInput(transcript));
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+  });
+});
+
+test("stop guard picks the last-mentioned of two actionable tasks", () => {
+  withProject([actionableTask("alpha-task"), actionableTask("beta-task")], (root) => {
+    const first = writeTranscript(root, [
+      bashLine("node .agents/aidlc/scripts/state.mjs task next alpha-task"),
+      bashLine("node .agents/aidlc/scripts/context.mjs beta-task --phase build"),
+      bashLine("node .agents/aidlc/scripts/task-next.mjs alpha-task --require-stop")
+    ]);
+    const taskOf = (result: ReturnType<typeof runGuard>) => JSON.parse((result.stderr.split("\n")[0] ?? "").replace(/^CONTINUATION_REQUIRED: /, "")).taskId;
+    const alpha = runGuard(root, hookInput(first));
+    assert.equal(alpha.status, 2);
+    assert.equal(taskOf(alpha), "alpha-task");
+    const second = writeTranscript(root, [
+      bashLine("node .agents/aidlc/scripts/state.mjs task next alpha-task"),
+      bashLine("node .agents/aidlc/scripts/gate-check.mjs \"beta-task\"")
+    ]);
+    const beta = runGuard(root, hookInput(second));
+    assert.equal(beta.status, 2);
+    assert.equal(taskOf(beta), "beta-task");
+  });
+});
+
+test("stop guard skips loop-owned tasks", () => {
+  withProject([actionableTask("alpha-task"), actionableTask("loop-task")], (root) => {
+    mkdirSync(join(root, ".agents/data/tasks/loop-task/runtime"), { recursive: true });
+    writeFileSync(join(root, ".agents/data/tasks/loop-task/runtime/intake.json"), "{}");
+    const transcript = writeTranscript(root, [
+      bashLine("node .agents/aidlc/scripts/state.mjs task next alpha-task"),
+      bashLine("node .agents/aidlc/scripts/state.mjs task next loop-task")
+    ]);
+    const result = runGuard(root, hookInput(transcript));
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /"taskId":"alpha-task"/);
+  });
+});
+
+test("stop guard reads only the transcript tail", () => {
+  withProject([actionableTask("alpha-task")], (root) => {
+    const padding = JSON.stringify({ type: "user", message: { content: "x".repeat(5 * 1024 * 1024) } });
+    const transcript = writeTranscript(root, [bashLine("node .agents/aidlc/scripts/state.mjs task next alpha-task"), padding]);
+    const result = runGuard(root, hookInput(transcript));
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+  });
+});

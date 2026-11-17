@@ -7,7 +7,7 @@ import { loadProjectConfig } from "./profiles.js";
 import { loadState } from "./state.js";
 import { planProjectLayoutMigration } from "./project-migration.js";
 import { legacyManagedMarker, managedBlock, removeManagedBlock } from "./managed-content.js";
-import { hasOwnedManifest, managedContentHash, planLoopSelection, planManagedWrites, readManifest, readManifestFile, splitInventoryKey } from "./managed-planning.js";
+import { hasOwnedManifest, managedContentHash, planJsonMergeRemoval, planLoopSelection, planManagedWrites, readManifest, readManifestFile, splitInventoryKey } from "./managed-planning.js";
 import { resolveProjectPathWithoutSymlinks } from "./project-path.js";
 import { contentHash, coreWorkflowFiles, initialProjectFiles, isExecutableAsset, manifestSpec, packageVersion } from "./workflow.js";
 
@@ -118,6 +118,10 @@ const stripManagedBlocks = (group: Array<InstalledEntry>, current: string): { ne
 /** Decides the plan entry for a whole-file (non shared-block) path. */
 const uninstallWholeFile = (group: Array<InstalledEntry>, exists: boolean, current: string): PlannedWrite => {
   if (!exists) return { ...group[0]!.spec, action: PLAN_ACTION.SKIP, reason: "not installed" };
+  if (group[0]!.spec.strategy === FILE_STRATEGY.JSON_MERGE) {
+    const { spec, hash } = group[0]!;
+    return planJsonMergeRemoval(spec, current, hash) ?? { ...spec, action: PLAN_ACTION.PRESERVE, reason: "managed settings entries were modified" };
+  }
   if (!group.some((entry) => entry.spec.strategy === FILE_STRATEGY.MANAGED_BLOCK)) {
     const { spec, hash } = group[0]!;
     const installedHash = hash ?? contentHash(spec.content);
@@ -182,7 +186,7 @@ const modifiedManagedPaths = (root: string, manifest: WorkflowManifest): string[
   const modified = Object.entries(manifest.files).filter(([key, item]) => {
     const target = safeTarget(root, splitInventoryKey(key).path);
     if (!existsSync(target)) return true;
-    const spec = { owner: item.owner, strategy: item.strategy };
+    const spec = { path: splitInventoryKey(key).path, owner: item.owner, strategy: item.strategy };
     return managedContentHash(spec, readFileSync(target, "utf8")) !== item.hash;
   });
   return [...new Set(modified.map(([key]) => splitInventoryKey(key).path))];
