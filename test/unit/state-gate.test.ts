@@ -520,7 +520,35 @@ test("assignWorkers pairs items with the least-loaded unused worker carrying eve
   }, "implicit provider and ID tags count; an unknown tag has no eligible worker");
   assert.deepEqual(core.assignWorkers([{ id: "a", requires: ["gpu"] }], workers, { w2: 2, w3: 1 }).assigned, [{ itemId: "a", workerId: "w3" }], "the least-loaded eligible worker wins");
   assert.deepEqual(core.assignWorkers([{ id: "a", requires: ["gpu"] }], workers, { w2: 1, w3: 1 }).assigned, [{ itemId: "a", workerId: "w2" }], "ties keep roster order");
+  assert.deepEqual(core.assignWorkers([{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }], workers, { w1: 1, w2: 0, w3: 0 }), {
+    assigned: [{ itemId: "a", workerId: "w2" }, { itemId: "b", workerId: "w3" }, { itemId: "c", workerId: "w1" }],
+    deferred: [{ id: "d", reason: "capacity" }]
+  }, "no requirements: exactly the load then roster order result");
   assert.match(core.noEligibleWorkerError("t", [{ id: "d", requires: ["tpu", "gpu"] }]).message, /build item d \(requires tpu, gpu\)/);
+});
+
+test("assignWorkers keeps workers that later tagged items need free for them", async () => {
+  const core = await loadCore();
+  const gpuBox = { id: "a", tags: ["a", "gpu"] };
+  const plain = { id: "b", tags: ["b"] };
+  const other = { id: "c", tags: ["c", "gpu"] };
+  assert.deepEqual(core.assignWorkers([{ id: "x" }, { id: "y", requires: ["gpu"] }], [gpuBox, plain]), {
+    assigned: [{ itemId: "x", workerId: "b" }, { itemId: "y", workerId: "a" }],
+    deferred: []
+  }, "an item without requires leaves the only gpu worker to the later gpu item");
+  assert.deepEqual(core.assignWorkers([{ id: "x" }, { id: "y", requires: ["gpu"] }, { id: "z", requires: ["gpu"] }], [gpuBox, plain, other]), {
+    assigned: [{ itemId: "x", workerId: "b" }, { itemId: "y", workerId: "a" }, { itemId: "z", workerId: "c" }],
+    deferred: []
+  }, "two later items needing the same tag keep both tagged workers free");
+  assert.deepEqual(core.assignWorkers([{ id: "x" }, { id: "y", requires: ["gpu"] }], [gpuBox, plain], { b: 5 }).assigned, [{ itemId: "x", workerId: "b" }, { itemId: "y", workerId: "a" }], "later demand outranks load");
+  const d = { id: "d", tags: ["d"] };
+  assert.deepEqual(core.assignWorkers([{ id: "x" }, { id: "y", requires: ["gpu"] }], [gpuBox, plain, d], { b: 2, d: 1 }).assigned, [{ itemId: "x", workerId: "d" }, { itemId: "y", workerId: "a" }], "load decides among equal later demand");
+  assert.deepEqual(core.assignWorkers([{ id: "x" }, { id: "y", requires: ["gpu"] }], [gpuBox, plain, d], { b: 1, d: 1 }).assigned, [{ itemId: "x", workerId: "b" }, { itemId: "y", workerId: "a" }], "roster order breaks remaining ties");
+  assert.deepEqual(core.assignWorkers([{ id: "x" }, { id: "y", requires: ["gpu"] }], [gpuBox]), {
+    assigned: [{ itemId: "x", workerId: "a" }],
+    deferred: [{ id: "y", reason: "capacity" }]
+  }, "capacity defer unchanged when no other worker exists");
+  assert.deepEqual(core.assignWorkers([{ id: "x", requires: ["tpu"] }], [gpuBox]).deferred, [{ id: "x", reason: "no eligible worker" }]);
 });
 
 /* Small-change track: one human confirmation at Confirm requirements also records Approve plan. */
