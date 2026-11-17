@@ -7,6 +7,7 @@ import { lstatSync, readdirSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ASSIGNMENT_STATE_LABELS, assignmentReadPath, assignmentRemedy, showLocalAssignments } from "./assignment-store.mjs";
 import { CLAIM_SOURCE, formatLeaseDuration, toClaim } from "./claims.mjs";
+import { WORKER_INDEX_LOCK_FILE, workerLogDirectory } from "./loop-worker-log.mjs";
 import { isRegularFile, legacyTaskRuntimePath, taskRuntimePath } from "./task-runtime.mjs";
 import { CLEAR_STALE_COMMAND, clearStaleHolder, explainHolder, formatAge, GUARD_STALE_MS, LEASE_TTL_MS, LOCK_TTL_MS, pidAlive, readGuard, readHolder } from "./loop-holder.mjs";
 import { CLAIM_EFFECTIVE_STATE, CLAIM_STATUS, HOLDER_ACTIVITY, ID_PATTERN, LEASE_ENTRY_CATEGORY, LEASE_ENTRY_KIND, LEASE_STATE, REMOTE_LEASE_MS } from "./constants/index.mjs";
@@ -163,6 +164,10 @@ export function collectLocalLeases(rootInput, { taskId } = {}) {
     const entry = readHolder(path, { ttlMs: LOCK_TTL_MS });
     entries.push(holderEntry({ category: LEASE_ENTRY_CATEGORY.ASSIGNMENT_LOCK, kind: LEASE_ENTRY_KIND.LOCK, scope: `assignments:${id}`, entry, blocks: `assignment claim/report/reconcile/release for ${id} (they wait up to 5s)`, liveRemedy: "Short-lived; wait for the assignment command to finish", ttlMs: LOCK_TTL_MS }));
   };
+  const workerIndexLock = (path, id) => {
+    const entry = readHolder(path, { ttlMs: LOCK_TTL_MS });
+    entries.push(holderEntry({ category: LEASE_ENTRY_CATEGORY.ASSIGNMENT_LOCK, kind: LEASE_ENTRY_KIND.LOCK, scope: `workers:${id}`, entry, blocks: `worker container index updates for ${id} (they wait up to 5s)`, liveRemedy: "Short-lived; wait for the worker log update to finish", ttlMs: LOCK_TTL_MS }));
+  };
   // Current layout: .agents/data/tasks/<id>/runtime/{assignments.json,assignments.lock}.
   for (const id of listDir(tasksDir(root))) {
     if (!ID_PATTERN.test(id) || !wanted(id) || !isDirectory(join(tasksDir(root), id))) continue;
@@ -172,6 +177,12 @@ export function collectLocalLeases(rootInput, { taskId } = {}) {
     const guardFound = isFile(guard) ? guardEntry(guard, `assignments:${id}`) : null;
     if (guardFound) entries.push(guardFound);
     if (isFile(record)) taskIds.add(id);
+    let indexLock;
+    try { indexLock = join(workerLogDirectory(root, id), WORKER_INDEX_LOCK_FILE); } catch { continue; }
+    if (isFile(indexLock)) workerIndexLock(indexLock, id);
+    const indexGuard = `${indexLock}.guard`;
+    const indexGuardFound = isFile(indexGuard) ? guardEntry(indexGuard, `workers:${id}`) : null;
+    if (indexGuardFound) entries.push(indexGuardFound);
   }
   // Pre-runtime layout (.agents/data/loop/assignments/<id>.*): a record still
   // here is read as that task's claims until it is migrated; its lock files

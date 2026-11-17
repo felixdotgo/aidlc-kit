@@ -113,7 +113,7 @@ aidlc-kit loop leases --clear-stale                    # remove stale holders on
 
 | Word | Meaning | Local files under `.agents/data/` | Fleet (coordination service) |
 | --- | --- | --- | --- |
-| **lock** | Short mutex held only while a file is read-modified-written | `state/.aidlc-state.lock` (lifecycle state), `tasks/<task>/runtime/assignments.lock` | — |
+| **lock** | Short mutex held only while a file is read-modified-written | `state/.aidlc-state.lock` (lifecycle state), `tasks/<task>/runtime/assignments.lock`, `tasks/<task>/runtime/workers/index.lock` (worker container index) | — |
 | **lease** | A process owns something: the loop daemon, or a task's loop run | `loop/daemon.lock`, `loop/<task>.lease` | supervisor lease, lead lease (`run_claim`) |
 | **claim** | A worker owns an item and its paths | `tasks/<task>/runtime/assignments.json` (assignment records; a `loop/assignments/<task>.json` left by an older version is read until migrated) | job claim (`job_*`) |
 

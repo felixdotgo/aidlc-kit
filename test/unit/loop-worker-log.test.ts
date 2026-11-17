@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
@@ -94,7 +95,7 @@ test("worker log rejects invalid ids, bad modes, and symlinked paths; write erro
   mkdirSync(join(root, "elsewhere"));
   symlinkSync(join(root, "elsewhere"), join(root, ".agents/data/tasks/task-a/runtime"));
   const errors: Error[] = [];
-  const log = openWorkerLog({ root, ...ids, onError: (error: Error) => errors.push(error) });
+  const log = openWorkerLog({ root, ...ids, indexLockWaitMs: 300, onError: (error: Error) => errors.push(error) });
   log.turnStart("aidlc-worker-one", 1);
   const child = fakeChild(); log.tee(child); child.stdout.write("x\n"); child.stderr.write("y\n");
   log.turnEnd(0); log.close();
@@ -146,4 +147,43 @@ test("worker log redacts secret values, also when split across chunks, and flush
   assert.ok(text.includes("key is [REDACTED] done\n"), text);
   assert.ok(text.includes("also [REDACTED]\nAPI_KEY=[REDACTED]\n"), text);
   assert.ok(text.includes(`dangling ${secret.slice(0, 6)}--- end turn 1`), "a partial secret is written, never lost, when the turn ends");
+});
+
+test("worker index updates release the lock file and a held lock skips the update, reporting once without throwing", async (t) => {
+  const root = fixture(t), { openWorkerLog } = await load();
+  const holder = await import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-holder.mjs"));
+  const errors: Error[] = [];
+  const log = openWorkerLog({ root, ...ids, indexLockWaitMs: 300, onError: (error: Error) => errors.push(error) });
+  log.turnStart("aidlc-worker-one", 1);
+  assert.equal(existsSync(join(workersDir(root), "index.lock")), false, "released after the update");
+  assert.equal(readIndex(root).length, 1);
+  // Another process holds the lock (this one is live, so it is not reclaimed); the wait is shortened by faking a busy holder.
+  const dir = workersDir(root);
+  writeFileSync(join(dir, "index.lock"), JSON.stringify({ schemaVersion: 2, kind: "lock", scope: `workers:task-a`, pid: process.ppid, host: hostname(), command: "x", purpose: "test", activity: "waiting", token: "other", startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 30000).toISOString() }));
+  const started = Date.now();
+  assert.doesNotThrow(() => log.turnStart("aidlc-worker-two", 2));
+  assert.ok(Date.now() - started >= 250, "waits for the holder");
+  assert.doesNotThrow(() => log.turnEnd(0));
+  log.close();
+  assert.equal(errors.length, 1); assert.match(errors[0]!.message, /worker index lock/);
+  assert.equal(readIndex(root).length, 1, "skipped updates leave the index untouched");
+  assert.match(readFileSync(join(dir, "assignment-1.log"), "utf8"), /--- turn 2 container aidlc-worker-two/);
+  assert.ok(holder.acquireHolder);
+});
+
+test("two processes appending to the same task index lose no entries", async (t) => {
+  const root = fixture(t);
+  const module = resolve("dist/assets/.agents/aidlc/scripts/lib/loop-worker-log.mjs");
+  const run = (assignmentId: string) => new Promise<number | null>((done) => {
+    const code = `
+      const { openWorkerLog } = await import(${JSON.stringify(module)});
+      const log = openWorkerLog({ root: ${JSON.stringify(root)}, taskId: "task-a", assignmentId: ${JSON.stringify(assignmentId)}, itemId: "T1", workerId: "worker-a", agent: "codex", mode: "local", onError: (e) => { console.error(e.message); process.exitCode = 1; } });
+      for (let i = 1; i <= 25; i++) log.turnStart("aidlc-" + ${JSON.stringify(assignmentId)} + "-" + i, i);
+      log.close();
+    `;
+    spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: "inherit" }).on("close", done);
+  });
+  const codes = await Promise.all([run("assignment-1"), run("assignment-2")]);
+  assert.deepEqual(codes, [0, 0]);
+  assert.equal(readIndex(root).length, 50);
 });

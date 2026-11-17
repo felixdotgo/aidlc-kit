@@ -176,3 +176,22 @@ test("loop-entry leases and aidlc-kit loop leases print the report; JSON keeps a
     assert.notEqual(badCli.status, 0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("collectLocalLeases lists a live and a stale worker index lock and --clear-stale removes only the stale one", async () => {
+  const { root } = fixture();
+  try {
+    const { collectLocalLeases, clearStaleLeases } = await leases();
+    const dir = join(root, ".agents/data/tasks/build-task/runtime/workers");
+    const other = join(root, ".agents/data/tasks/other-task/runtime/workers");
+    mkdirSync(dir, { recursive: true }); mkdirSync(other, { recursive: true });
+    writeFileSync(join(dir, "index.lock"), JSON.stringify(v2({ kind: "lock", scope: "workers:build-task", pid: process.pid, expiresAt: new Date(Date.now() + 30000).toISOString() })));
+    writeFileSync(join(other, "index.lock"), JSON.stringify(v2({ kind: "lock", scope: "workers:other-task" })));
+    const entries = collectLocalLeases(root);
+    const live = entries.find((entry: any) => entry.scope === "workers:build-task");
+    const stale = entries.find((entry: any) => entry.scope === "workers:other-task");
+    assert.equal(live.state, "live"); assert.equal(live.kind, "lock"); assert.match(live.blocks, /worker container index updates for build-task/);
+    assert.equal(stale.state, "stale"); assert.equal(stale.clearable, true);
+    assert.deepEqual(clearStaleLeases(entries), [join(other, "index.lock")]);
+    assert.ok(existsSync(join(dir, "index.lock")));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

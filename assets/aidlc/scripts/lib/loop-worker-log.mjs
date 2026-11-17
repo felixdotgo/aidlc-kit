@@ -17,15 +17,19 @@ import { closeSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readF
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { assertNoSymlinkPath, writeAtomic } from "./fs-safe.mjs";
+import { acquireHolder, describeHolder } from "./loop-holder.mjs";
 import { createStreamRedactor } from "./loop-redact.mjs";
 import { taskRuntimeDir } from "./task-runtime.mjs";
-import { ID_PATTERN, LOOP_MODE } from "./constants/index.mjs";
+import { HOLDER_KIND, ID_PATTERN, LOOP_MODE } from "./constants/index.mjs";
 
 export const WORKER_LOG_MAX_BYTES = 5 * 1024 * 1024;
 export const WORKER_INDEX_MAX_ENTRIES = 500;
 /** Logs and the index are private to the user: worker output can echo secrets. */
 const WORKER_LOG_FILE_MODE = 0o600;
 const GROUP_OTHER_BITS = 0o077;
+/** Short mutex around one read-modify-write of `index.json`; waits like the assignment lock. */
+export const WORKER_INDEX_LOCK_FILE = "index.lock";
+export const WORKER_INDEX_LOCK_WAIT_MS = 5000;
 const MODES = new Set([LOOP_MODE.LOCAL, LOOP_MODE.FLEET]);
 const safeId = (value, label) => { if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`); return value; };
 const iso = () => new Date().toISOString();
@@ -74,7 +78,7 @@ function writeWorkerIndex(directory, entries) {
  * Files are created with mode 0o600 (an existing wider log is tightened when opened). Every teed chunk is redacted of the
  * `secrets` values (and secret-looking text), also across chunk boundaries; the held-back tail is flushed at turn end and close.
  */
-export function openWorkerLog({ root, taskId, assignmentId, itemId, workerId, agent, mode, onError, maxBytes = WORKER_LOG_MAX_BYTES, secrets = [] } = {}) {
+export function openWorkerLog({ root, taskId, assignmentId, itemId, workerId, agent, mode, onError, maxBytes = WORKER_LOG_MAX_BYTES, secrets = [], indexLockWaitMs = WORKER_INDEX_LOCK_WAIT_MS } = {}) {
   if (typeof root !== "string" || !root) throw new Error("Worker log root is required");
   safeId(taskId, "task id"); safeId(assignmentId, "assignment id"); safeId(itemId, "item id"); safeId(workerId, "worker id"); safeId(agent, "agent");
   if (!MODES.has(mode)) throw new Error("Worker log mode must be local or fleet");
@@ -112,11 +116,19 @@ export function openWorkerLog({ root, taskId, assignmentId, itemId, workerId, ag
     while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
     size += bytes.length;
   };
-  const updateIndex = (mutate) => {
+  /** Serialized read-modify-write; a failure (lock busy or corrupt) is reported and this update is skipped. */
+  const updateIndex = (mutate) => guard(() => {
     const dir = directory();
-    const entries = readWorkerIndex(base, taskId);
-    writeWorkerIndex(dir, mutate(entries));
-  };
+    const handle = acquireHolder({
+      path: join(dir, WORKER_INDEX_LOCK_FILE), kind: HOLDER_KIND.LOCK, scope: `workers:${taskId}`, purpose: "worker index read-modify-write", waitMs: indexLockWaitMs,
+      busyMessage: (entry) => `Timed out waiting for worker index lock: ${taskId}: ${describeHolder(entry)}`,
+    });
+    try { writeWorkerIndex(dir, mutate(readWorkerIndex(base, taskId))); }
+    finally {
+      // A release failure must not mask the committed write; the lock expires via its TTL.
+      try { handle.release(); } catch { /* expires via TTL */ }
+    }
+  });
   const redactors = new Set();
   const flushRedactors = () => {
     for (const redactor of redactors) guard(() => write(redactor.flush()));
