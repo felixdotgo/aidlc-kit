@@ -165,7 +165,7 @@ export const compileContext = (root, task, phase = task.phase, options = {}) => 
   const phaseContract = readFileSync(phasePath, "utf8");
   let intake = "";
   if (phase === PHASE.CLARIFY) {
-    // The intake requirement (runtime/requirement.md, or the pre-runtime task-root copy); symlinked components are refused by the resolver.
+    // The intake requirement (runtime/requirement.md; a pre-runtime task-root copy is read only after it is migrated); symlinked components are refused by the resolver.
     let cursor;
     try { cursor = resolveTaskRuntimeRead(root, task.id, "requirement.md"); } catch { throw new Error("Unsafe requirement path"); }
     if (existsSync(cursor)) { const requirement = readFileSync(cursor, "utf8"); if (Buffer.byteLength(requirement) > REQUIREMENT_MAX_BYTES) throw new Error("Requirement exceeds intake limit"); intake = `## User requirement\n${requirement}`; }

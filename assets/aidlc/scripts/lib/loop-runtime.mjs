@@ -57,7 +57,7 @@ export function validateRoot(root) {
 
 /** Write location of the loop run record (`.agents/data/tasks/<task>/runtime/run.json`). */
 export const loopRecordPath = (root, taskId) => taskRuntimePath(root, taskId, "run.json");
-/** Read location: the runtime record, else the pre-runtime `.agents/data/loop/<task>.json`. */
+/** Read location: the runtime record (a pre-runtime record is read only after it is migrated). */
 export const loopRecordReadPath = (root, taskId) => resolveTaskRuntimeRead(root, taskId, "run.json");
 
 const isCount = (value) => Number.isSafeInteger(value) && value >= 0;

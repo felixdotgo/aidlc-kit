@@ -20,8 +20,8 @@
  * Older versions kept these files under `.agents/data/loop/` (assignments,
  * events, `<task>.json` run record) and at the task directory root
  * (`loop-intake.json`, `requirement.md`). `legacyTaskRuntimePath` names those
- * locations so readers fall back to them and `task-runtime-migrate.mjs` moves
- * them once.
+ * locations so `task-runtime-migrate.mjs` can move them once; readers never
+ * consult them.
  */
 import { lstatSync, mkdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";

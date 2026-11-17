@@ -23,8 +23,8 @@ export function assignmentPath(root, taskId, suffix = ".json") {
   return taskRuntimePath(root, taskId, suffix === ".lock" ? "assignments.lock" : "assignments.json");
 }
 
-/** Read location: the runtime file, else the pre-runtime
- * `.agents/data/loop/assignments/<task>.json` until it has been migrated. */
+/** Read location: the runtime file (a pre-runtime
+ * `.agents/data/loop/assignments/<task>.json` is read only after it is migrated). */
 export const assignmentReadPath = (root, taskId) => resolveTaskRuntimeRead(root, safeId(taskId, "task id"), "assignments.json");
 
 function read(root, taskId) {
