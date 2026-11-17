@@ -38,8 +38,21 @@ export const MCP_TOOL = Object.freeze(/** @type {const} */ ({
   GATE_CHECKPOINT_GET: "gate_checkpoint_get",
   GATE_APPROVE: "gate_approve",
   GATE_REJECT: "gate_reject",
+  WORKSPACE_WAIT: "workspace_wait",
 }));
 export const MCP_TOOLS = Object.freeze(Object.values(MCP_TOOL));
+
+/** Revision scopes a workspace_wait call can wait on: canonical lifecycle state or the fleet lease/job document. */
+export const WAIT_SCOPE = Object.freeze(/** @type {const} */ ({
+  STATE: "state",
+  FLEET: "fleet",
+}));
+export const WAIT_SCOPES = Object.freeze(Object.values(WAIT_SCOPE));
+/**
+ * Bounds of one workspace_wait call: the shortest and longest wait (the longest stays below the client MCP HTTP timeout)
+ * and the interval at which a pending wait re-reads the revision to catch writes made by another service instance.
+ */
+export const WORKSPACE_WAIT_MS = Object.freeze({ MIN: 1, MAX: 15000, RECHECK: 1000 });
 
 /** Lifecycle state commands sent through state_apply (and the gate commands the repository also applies). */
 export const STATE_COMMAND = Object.freeze(/** @type {const} */ ({

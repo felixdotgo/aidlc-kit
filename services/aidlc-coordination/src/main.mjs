@@ -10,6 +10,7 @@ import { createFleetRepository } from "./fleet.mjs";
 import { createApp } from "./server.mjs";
 import { ConfigError, loadConfig } from "./config.mjs";
 import { createShutdownHandler } from "./shutdown.mjs";
+import { createChangeNotifier } from "./change-notifier.mjs";
 
 const SIGNALS = Object.freeze(["SIGINT", "SIGTERM"]);
 const STARTUP_FAILURE_EXIT_CODE = 1;
@@ -53,7 +54,8 @@ const run = async () => {
     await closeAll(repositories).catch(() => {});
     throw error;
   }
-  const app = createApp(config, { repository, coordination, fleet });
+  const notifier = createChangeNotifier();
+  const app = createApp(config, { repository, coordination, fleet, notifier });
   const listener = app.listen(config.port, config.host, () => {
     const actual = typeof listener.address === "function" && listener.address() ? listener.address().port : config.port;
     console.error(`aidlc MCP state service listening at http://${config.host}:${actual}/mcp`);
@@ -64,6 +66,7 @@ const run = async () => {
   });
   const shutdown = createShutdownHandler({
     listener,
+    releasers: [notifier.close],
     closers: repositories.map((entry) => () => entry?.close()),
     exit: (code) => process.exit(code),
     log: logLine,

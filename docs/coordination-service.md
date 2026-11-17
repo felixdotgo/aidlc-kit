@@ -28,7 +28,10 @@ docker compose --env-file .agents/aidlc-coordination/.env -f .agents/aidlc-coord
 ## State and synchronization contract
 
 - When enabled, the remote workspace is canonical. Import/export is an explicit recovery or migration action; there is no background dual-write or local fallback during an outage.
-- Clients pull a revision or poll `state_events_since`; there are no realtime subscriptions or push notifications.
+- Clients pull a revision or read `state_events_since` after a cursor; there are no subscriptions or push notifications.
+- To learn about the next change without a fixed sleep, a client calls `workspace_wait { workspace, scope, sinceRevision, waitMs }`, a bounded long-poll. `scope` is `state` (canonical lifecycle state) or `fleet` (the lease and job document); `waitMs` is 1 to 15000 ms, below the client's 20 s HTTP timeout. The call returns `{ revision, changed }` at once when the scope's revision already exceeds `sinceRevision`, as soon as a write to that workspace and scope commits, or with `changed: false` and the current revision when `waitMs` elapses. It reports a revision only; read the scope afterwards. Every credential role may call it; the `fleet` scope exists only in fleet mode.
+- The service wakes waiters in the same process right after a write commits (a rolled-back write wakes nobody) and re-reads the revision every second, so a write made by another service instance on the same PostgreSQL database is seen within about a second. Shutdown releases pending waits with `changed: false` before it drains connections.
+- Fleet processes use `workspace_wait` where they used to sleep `pollMs`: an idle worker waiting for a job, a coordinator waiting on active jobs (both on `fleet`), and a supervisor waiting at a pending gate (`state`). The wait never exceeds `pollMs`. Against an older service without the tool, or when a call fails, they sleep the remaining `pollMs` exactly as before.
 
 ## Multi-machine loop deployment
 
@@ -106,7 +109,7 @@ node dist/services/aidlc-coordination/src/fleet-run.mjs worker
 # installed project: node .agents/aidlc-coordination/src/fleet-run.mjs …
 ```
 
-- `coordinator <task-id>` runs one task; `--once` runs a bounded polling pass.
+- `coordinator <task-id>` runs one task; `--once` runs a bounded polling pass. Between passes the processes wait on `workspace_wait` for at most `AIDLC_FLEET_POLL_MS` and wake early on a change (see the [synchronization contract](#state-and-synchronization-contract)).
 - Defaults: four worker jobs per feature, five-minute leases with one-minute heartbeat, 12 turns per phase or assignment, 10 minutes per turn, two consecutive stalls. Override: `AIDLC_FLEET_MAX_WORKERS`, `AIDLC_FLEET_LEASE_MS`, `AIDLC_FLEET_HEARTBEAT_MS`, `AIDLC_FLEET_MAX_TURNS`, `AIDLC_FLEET_TURN_TIMEOUT_MS`, `AIDLC_FLEET_MAX_STALL_TURNS`.
 - Feature mode dispatches dependency-ready tasks in order from one integration checkout; independent items of the active task can run on several machines.
 - The coordinator never dispatches two items whose owned paths overlap by path segment (`src` overlaps `src/a.ts`, not `srcx`); the later item waits. With `MCP_FLEET_ENABLED=1` the service also refuses to approve the Approve plan gate for such overlaps or unscoped open items (`PARTITION_OVERLAP`, `PARTITION_SCOPE`).

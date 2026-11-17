@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { explainFleetConflict } from "./loop-holder.mjs";
 import { completeItem } from "./store.mjs";
-import { ENV, FLEET_ERROR_CODE, GATE_CHECKPOINT_STATUS, JOB_STATUS, MCP_TOOL, STATE_COMMAND } from "./constants/index.mjs";
+import { sleep } from "./util.mjs";
+import { ENV, FLEET_ERROR_CODE, GATE_CHECKPOINT_STATUS, JOB_STATUS, MCP_TOOL, STATE_COMMAND, WAIT_SCOPE, WORKSPACE_WAIT_MS } from "./constants/index.mjs";
 
 /** Retries (after the first attempt) of a revision-conflicted mutation when retrying is enabled: 3 attempts in total. */
 export const DEFAULT_REVISION_RETRIES = 2;
@@ -29,6 +30,58 @@ const ABANDON_REASON_MAX_LENGTH = 2000;
 
 const idempotency = () => randomUUID();
 
+/** An MCP service older than workspace_wait answers a call to it with this JSON-RPC message. */
+const UNKNOWN_WAIT_TOOL = `Tool ${MCP_TOOL.WORKSPACE_WAIT} not found`;
+const WAIT_ABORTED = Symbol("wait aborted");
+const ignoreRejection = () => {};
+
+/** Settle with the call, or with WAIT_ABORTED as soon as `signal` aborts (the call is then left to finish unobserved). */
+const unlessAborted = (pending, signal) => new Promise((resolve, reject) => {
+  const onAbort = () => { pending.catch(ignoreRejection); resolve(WAIT_ABORTED); };
+  if (signal.aborted) return onAbort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  pending.then(
+    (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+    (error) => { signal.removeEventListener("abort", onAbort); reject(error); }
+  );
+});
+
+/**
+ * Wait until the revision of a scope passes `sinceRevision` or `timeoutMs` is used up, without ever exceeding it.
+ * Calls workspace_wait in slices of at most WORKSPACE_WAIT_MS.MAX; when the service lacks the tool (marked through
+ * `markUnsupported`), the call fails, or no revision is known, it sleeps for the remaining time exactly as before.
+ * Any aborted signal ends the wait at once. Resolves `{ changed, revision? }`.
+ */
+async function waitForRevision({ call, supported, markUnsupported, scope, sinceRevision, timeoutMs, signals = [] }) {
+  const live = signals.filter(Boolean);
+  const stop = AbortSignal.any(live);
+  const deadline = Date.now() + timeoutMs;
+  if (supported() && Number.isSafeInteger(sinceRevision) && sinceRevision >= 0) {
+    for (let remaining = timeoutMs; remaining >= WORKSPACE_WAIT_MS.MIN && !stop.aborted; remaining = deadline - Date.now()) {
+      let outcome;
+      try { outcome = await unlessAborted(call(MCP_TOOL.WORKSPACE_WAIT, { scope, sinceRevision, waitMs: Math.min(remaining, WORKSPACE_WAIT_MS.MAX) }), stop); }
+      catch (error) {
+        if (String(error?.message ?? "").includes(UNKNOWN_WAIT_TOOL)) markUnsupported();
+        break;
+      }
+      if (outcome === WAIT_ABORTED) return { changed: false };
+      if (outcome?.changed === true) return { changed: true, revision: outcome.revision };
+    }
+  }
+  const left = deadline - Date.now();
+  if (left > 0 && !stop.aborted) await sleep(left, ...live);
+  return { changed: false };
+}
+
+/**
+ * Wait for a change through `repository.waitForChange` when the adapter has it, otherwise sleep `timeoutMs`.
+ * Loops use this instead of a plain poll sleep; `signals` stop either form at once.
+ */
+export function waitForChangeOrSleep(repository, { scope, sinceRevision, timeoutMs, signals = [] }) {
+  if (typeof repository?.waitForChange === "function") return repository.waitForChange({ scope, sinceRevision, timeoutMs, signals });
+  return sleep(timeoutMs, ...signals);
+}
+
 /** Map the coordination service's versioned MCP tools to the headless runner. */
 export function createFleetRemoteRepository({
   callTool,
@@ -52,7 +105,16 @@ export function createFleetRemoteRepository({
   };
   let ownerToken;
   let supervisorToken, supervisorEpoch, supervisorTask;
+  let waitSupported = true;
+  // Last revision per scope seen by the loop-facing reads (not by mutations or heartbeats, which run concurrently):
+  // the default `sinceRevision` of waitForChange, so a change made after the loop's last read always wakes it.
+  const observed = {};
+  const observe = (scope, value) => {
+    if (Number.isSafeInteger(value?.revision)) observed[scope] = value.revision;
+    return value;
+  };
   const fleet = () => call(MCP_TOOL.FLEET_GET, {});
+  const observedFleet = async () => observe(WAIT_SCOPE.FLEET, await fleet());
   const owner = () => { if (!ownerToken) throw new Error("Lead owner token unavailable"); return ownerToken; };
   const mutation = async (name, args, key, retryRevision = false) => {
     const mutationKey = key ?? idempotency();
@@ -69,6 +131,19 @@ export function createFleetRemoteRepository({
   const normalizeJob = (job) => job && ({ ...job, assignmentId: job.id, expiresAt: job.expiresAt });
   return {
     leadOwnerToken: owner,
+    /**
+     * Wait up to `timeoutMs` for the `scope` revision (WAIT_SCOPE) to pass `sinceRevision` (default: the last revision
+     * this adapter's reads observed) using the service's workspace_wait long-poll; sleeps instead on an older service.
+     */
+    waitForChange: async ({ scope, sinceRevision = observed[scope], timeoutMs, signals }) => waitForRevision({
+      call,
+      supported: () => waitSupported,
+      markUnsupported: () => { waitSupported = false; },
+      scope,
+      sinceRevision,
+      timeoutMs,
+      signals
+    }),
     claimSupervisor: async ({ taskId, leaseMs, idempotencyKey }) => {
       if (supervisorToken) throw new Error("Supervisor already claimed by this adapter");
       const token = randomUUID() + randomUUID();
@@ -91,16 +166,16 @@ export function createFleetRemoteRepository({
     readGateCheckpoint: async ({ taskId }) => call(MCP_TOOL.GATE_CHECKPOINT_GET, { taskId }),
     getFeature: async ({ featureId }) => (await fleet()).fleet.features[featureId] ?? null,
     featureReady: async ({ featureId }) => call(MCP_TOOL.FEATURE_READY, { featureId }),
-    listAllJobs: async () => Object.values((await fleet()).fleet.jobs).map(normalizeJob),
+    listAllJobs: async () => Object.values((await observedFleet()).fleet.jobs).map(normalizeJob),
     /** Every canonical task in the workspace (unordered), for daemon task discovery. */
     listTasks: async () => {
-      const value = await call(MCP_TOOL.STATE_GET, {});
+      const value = observe(WAIT_SCOPE.STATE, await call(MCP_TOOL.STATE_GET, {}));
       const tasks = value?.state?.tasks;
       if (!tasks || typeof tasks !== "object" || Array.isArray(tasks)) throw new Error("Invalid remote workspace state");
       return Object.values(tasks);
     },
     readTask: async ({ taskId }) => {
-      const value = await call(MCP_TOOL.TASK_GET, { taskId, clientProjectRoot: root });
+      const value = observe(WAIT_SCOPE.STATE, await call(MCP_TOOL.TASK_GET, { taskId, clientProjectRoot: root }));
       return { task: value.task, nextAction: value.nextAction, revision: value.revision };
     },
     claimLead: async ({ taskId, leaseMs, idempotencyKey, expectedStateRevision, expectedTaskDigest, checkpoint }) => {
@@ -112,7 +187,7 @@ export function createFleetRemoteRepository({
     },
     renewLead: async ({ taskId, epoch, leaseMs }) => mutation(MCP_TOOL.RUN_HEARTBEAT, { taskId, epoch, leaseMs, ownerToken: owner() }, undefined, true),
     releaseLead: async ({ taskId, epoch }) => mutation(MCP_TOOL.RUN_RELEASE, { taskId, epoch, ownerToken: owner() }),
-    listJobs: async ({ taskId }) => Object.values((await fleet()).fleet.jobs).filter((job) => job.taskId === taskId).map(normalizeJob),
+    listJobs: async ({ taskId }) => Object.values((await observedFleet()).fleet.jobs).filter((job) => job.taskId === taskId).map(normalizeJob),
     scheduleJob: async ({ taskId, itemId, workerId: assignedWorker, leadEpoch, baseCommit, branch, ownedPaths, agent, idempotencyKey }) => {
       const before = await fleet();
       const prior = Object.values(before.fleet.jobs).filter((job) => job.taskId === taskId && job.itemId === itemId);
@@ -123,7 +198,7 @@ export function createFleetRemoteRepository({
     },
     claimJob: async ({ workerId: claimingWorker, leaseMs, idempotencyKey }) => {
       if (workerId && workerId !== claimingWorker) throw new Error("Worker identity does not match configured credential");
-      const before = await fleet();
+      const before = await observedFleet();
       const ready = Object.values(before.fleet.jobs).find((job) => job.workerId === claimingWorker && job.state === JOB_STATUS.READY);
       if (!ready) return null;
       const value = await call(MCP_TOOL.JOB_CLAIM, { expectedRevision: before.revision, idempotencyKey, jobId: ready.id, leaseMs });

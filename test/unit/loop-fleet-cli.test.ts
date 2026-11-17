@@ -97,6 +97,28 @@ test("OpenCode fleet worker uses the configured worker image and its model's cre
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("an idle fleet worker waits for a fleet change since its last read instead of sleeping pollMs", { skip: process.platform === "win32" || !process.getuid?.() }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "aidlc-fleet-idle-wait-"));
+  try {
+    const docker = fakeDocker(root);
+    docker.mark("custom-opencode:tag");
+    mkdirSync(join(root, ".agents"), { recursive: true });
+    writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ loop: { workerImage: { opencode: "custom-opencode:tag" } } }));
+    const env = { PATH: `${docker.bin}:/usr/bin:/bin`, AIDLC_FLEET_PROJECT_ROOT: root, AIDLC_FLEET_URL: "https://example.invalid", AIDLC_FLEET_TOKEN: "token", AIDLC_FLEET_WORKSPACE: "workspace", AIDLC_FLEET_WORKER_ID: "worker-a", AIDLC_FLEET_WORKER_AGENT: "opencode", AIDLC_OPENCODE_MODEL: "anthropic/claude-sonnet", ANTHROPIC_API_KEY: "anthropic-secret", AIDLC_FLEET_WORKTREES_ROOT: `${root}-worktrees`, AIDLC_FLEET_POLL_MS: "300000" };
+    const stop = new AbortController();
+    const waits: any[] = [];
+    const callTool = async ({ name, args }: { name: string; args: any }) => {
+      if (name === "fleet_get") return { revision: 4, fleet: { jobs: {} } };
+      if (name === "workspace_wait") { waits.push(args); stop.abort(); return { revision: 5, changed: true }; }
+      throw new Error(`Unexpected call ${name}`);
+    };
+    const { runFleetCli } = await load();
+    const result = await runFleetCli(["worker"], { callTool, env, out: () => {}, signal: stop.signal });
+    assert.equal(result.status, "stopped");
+    assert.deepEqual(waits, [{ workspace: "workspace", scope: "fleet", sinceRevision: 4, waitMs: 15000 }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("fleet worker resolves its provider from the worker mapping and builds the missing default image", { skip: process.platform === "win32" || !process.getuid?.() }, async () => {
   const root = mkdtempSync(join(tmpdir(), "aidlc-fleet-default-image-"));
   try {

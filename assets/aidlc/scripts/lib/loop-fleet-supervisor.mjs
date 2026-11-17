@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { digestJson as taskDigest } from "./util.mjs";
-import { setTimeout as sleep } from "node:timers/promises";
+import { waitForChangeOrSleep } from "./loop-fleet-remote.mjs";
 import { explainFleetConflict } from "./loop-holder.mjs";
 import { runFleetCoordinator, validateFleetLimits } from "./loop-fleet.mjs";
 import { startHeartbeat } from "./loop-shared.mjs";
-import { GATE, GATE_CHECKPOINT_STATUS, ID_PATTERN, LOOP_EVENT, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS } from "./constants/index.mjs";
+import { GATE, GATE_CHECKPOINT_STATUS, ID_PATTERN, LOOP_EVENT, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS, WAIT_SCOPE } from "./constants/index.mjs";
 
 const targets = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP };
 
@@ -39,7 +39,7 @@ export async function runFleetSupervisor({ repository, taskId, limits: inputLimi
         if (task.status !== TASK_STATUS.BLOCKED_ON_USER || task.gate !== checkpoint.gate || taskDigest(task) !== checkpoint.taskDigest || snapshot.nextAction?.classification !== NEXT_ACTION.AWAIT_USER) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: "Pending checkpoint does not match canonical gate" };
         await onEvent({ type: LOOP_EVENT.WAITING, taskId, gate: checkpoint.gate, snapshotId: checkpoint.snapshotId });
         if (untilStop) return { status: LOOP_RESULT_STATUS.WAITING, taskId, gate: checkpoint.gate, snapshotId: checkpoint.snapshotId };
-        try { await sleep(pollMs, undefined, { signal: combined }); } catch (error) { if (error?.name !== "AbortError") throw error; }
+        await waitForChangeOrSleep(repository, { scope: WAIT_SCOPE.STATE, sinceRevision: snapshot.revision, timeoutMs: pollMs, signals: [combined] });
         continue;
       }
       if (checkpoint?.status === GATE_CHECKPOINT_STATUS.CONSUMED) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: "Consumed checkpoint requires reconciliation before restart" };

@@ -1,6 +1,8 @@
 /**
  * Backend-independent repository facades: positional method signatures that run one use case per call in one transaction.
  * A SQLite or PostgreSQL repository extends one of these with its connection handling and its withTransaction.
+ * The state and fleet facades report each committed write to `onCommit(workspace)` when the app has set it
+ * (the workspace_wait notifier); a failed or rolled-back transaction reports nothing.
  */
 import { applyState, gateCheckpoint, gateInbox, getState, stateEventsSince } from "./state.mjs";
 import { approveGate, putGateSnapshot, rejectGate } from "./state-gates.mjs";
@@ -9,11 +11,20 @@ import { applyBoard, boardEventsSince, getBoard, getThread } from "./board.mjs";
 import { runRead } from "./read-transaction.mjs";
 import { PAGE_LIMIT } from "../constants/index.mjs";
 
+/** Run one write use case in a transaction and, only once it has committed, report the workspace to `facade.onCommit`. */
+const committedWrite = async (facade, workspace, useCase) => {
+  const outcome = await facade.withTransaction(useCase);
+  facade.onCommit?.(workspace);
+  return outcome;
+};
+
 /** Canonical lifecycle state repository over any WithTransaction (see store/tx.mjs). */
 export class StateRepository {
   constructor(withTransaction) {
     this.withTransaction = withTransaction;
     this.withReadTransaction = withTransaction.read ?? withTransaction;
+    /** Called with the workspace after each committed write; set by the app, null when nobody listens. */
+    this.onCommit = null;
   }
 
   read(useCase) {
@@ -30,7 +41,7 @@ export class StateRepository {
 
   async apply(workspace, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, principal) {
     const input = { workspace, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, principal };
-    return this.withTransaction((tx) => applyState(tx, input));
+    return committedWrite(this, workspace, (tx) => applyState(tx, input));
   }
 
   async gateInbox(workspace) {
@@ -63,7 +74,7 @@ export class StateRepository {
       checkpoint,
       principal,
     };
-    return this.withTransaction((tx) => putGateSnapshot(tx, input));
+    return committedWrite(this, workspace, (tx) => putGateSnapshot(tx, input));
   }
 
   async gateCheckpoint(workspace, taskId) {
@@ -72,12 +83,12 @@ export class StateRepository {
 
   async approveGate(workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit, principal) {
     const input = { workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit, principal };
-    return this.withTransaction((tx) => approveGate(tx, input));
+    return committedWrite(this, workspace, (tx) => approveGate(tx, input));
   }
 
   async rejectGate(workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, feedback, clientProjectRoot, principal) {
     const input = { workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, feedback, clientProjectRoot, principal };
-    return this.withTransaction((tx) => rejectGate(tx, input));
+    return committedWrite(this, workspace, (tx) => rejectGate(tx, input));
   }
 }
 
@@ -86,6 +97,8 @@ export class FleetRepository {
   constructor(withTransaction) {
     this.withTransaction = withTransaction;
     this.withReadTransaction = withTransaction.read ?? withTransaction;
+    /** Called with the workspace after each committed fleet write; set by the app, null when nobody listens. */
+    this.onCommit = null;
   }
 
   read(useCase) {
@@ -98,7 +111,7 @@ export class FleetRepository {
 
   async apply(workspace, expectedRevision, idempotencyKey, actor, role, command) {
     const input = { workspace, expectedRevision, idempotencyKey, actor, role, command };
-    return this.withTransaction((tx) => applyFleet(tx, input));
+    return committedWrite(this, workspace, (tx) => applyFleet(tx, input));
   }
 
   async prepareGitOperation(input) {

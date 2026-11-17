@@ -116,6 +116,32 @@ test("untilStop returns waiting for a pending checkpoint without claiming the ru
   assert.equal(claimed, false); assert.equal(released, true);
 });
 
+test("a supervisor at a pending gate waits for a state change since its snapshot, bounded by pollMs", async () => {
+  const { runFleetSupervisor } = await load();
+  const blocked = { ...gateTask, status: "blocked_on_user" };
+  const checkpoint = { status: "pending", gate: "G0_confirm", snapshotId: "snap-1", taskDigest: await digestOf(blocked) };
+  const stop = new AbortController();
+  const waits: any[] = [];
+  const repository = {
+    claimSupervisor: async () => {}, renewSupervisor: async () => {}, releaseSupervisor: async () => {},
+    readGateCheckpoint: async () => checkpoint,
+    readTask: async () => ({ task: blocked, revision: 4 + waits.length, nextAction: { classification: "await_user", gate: "G0_confirm" } }),
+    claimLead: async () => { throw new Error("must not claim at a pending gate"); },
+    waitForChange: async (options: any) => {
+      waits.push(options);
+      if (waits.length === 2) stop.abort();
+      return { changed: true };
+    }
+  };
+  const result = await runFleetSupervisor({ repository, taskId: "T1", pollMs: 2500, signal: stop.signal });
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(waits.map(({ scope, sinceRevision, timeoutMs }) => ({ scope, sinceRevision, timeoutMs })), [
+    { scope: "state", sinceRevision: 4, timeoutMs: 2500 },
+    { scope: "state", sinceRevision: 5, timeoutMs: 2500 }
+  ]);
+  assert.ok(waits.every((options) => options.signals.length === 1 && options.signals[0] instanceof AbortSignal));
+});
+
 test("a fresh untilStop supervisor resumes an approved checkpoint through claimLead", async () => {
   const { runFleetSupervisor } = await load(); let claimArgs: any = null;
   const checkpoint = { status: "approved", gate: "G0_confirm", snapshotId: "snap-1", approvalRevision: 3 };

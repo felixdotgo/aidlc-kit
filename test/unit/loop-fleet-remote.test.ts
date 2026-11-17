@@ -159,3 +159,77 @@ test("resolveRevisionRetries reads AIDLC_FLEET_REVISION_RETRIES with a clear err
     assert.throws(() => resolveRevisionRetries({ AIDLC_FLEET_REVISION_RETRIES: bad }), /AIDLC_FLEET_REVISION_RETRIES must be an integer from 0 to 10/, bad);
   }
 });
+
+type ToolCall = { name: string; args: any };
+const waitRepo = async (handler: (name: string, args: any) => Promise<any>): Promise<{ repo: any; calls: ToolCall[] }> => {
+  const { createFleetRemoteRepository } = await load();
+  const calls: ToolCall[] = [];
+  const callTool = async ({ name, args }: any) => {
+    calls.push({ name, args });
+    if (name === "fleet_get") return { revision: 7, fleet: { features: {}, leads: {}, jobs: {} } };
+    return handler(name, args);
+  };
+  const repo = createFleetRemoteRepository({ callTool, url: "http://service/mcp", token: "token", workspace: "demo", root: "/tmp/project", workerId: "worker-a" });
+  return { repo, calls };
+};
+const waitCalls = (calls: ToolCall[]) => calls.filter((call) => call.name === "workspace_wait");
+
+test("waitForChange wakes on a reported change and defaults sinceRevision to the last observed read", async () => {
+  const { repo, calls } = await waitRepo(async (_name, args) => ({ revision: args.sinceRevision + 1, changed: true }));
+  await repo.listAllJobs();
+  const started = Date.now();
+  assert.deepEqual(await repo.waitForChange({ scope: "fleet", timeoutMs: 60000 }), { changed: true, revision: 8 });
+  assert.ok(Date.now() - started < 1000);
+  assert.deepEqual(waitCalls(calls).map((call) => call.args), [{ workspace: "demo", scope: "fleet", sinceRevision: 7, waitMs: 15000 }]);
+});
+
+test("waitForChange bounds each call by the remaining time and reports no change once it is used up", async () => {
+  const { repo, calls } = await waitRepo(async (_name, args) => {
+    await new Promise((done) => setTimeout(done, args.waitMs));
+    return { revision: 3, changed: false };
+  });
+  const started = Date.now();
+  assert.deepEqual(await repo.waitForChange({ scope: "state", sinceRevision: 3, timeoutMs: 120 }), { changed: false });
+  assert.ok(Date.now() - started >= 110);
+  const sent = waitCalls(calls);
+  assert.ok(sent.length >= 1);
+  assert.equal(sent[0]?.args.waitMs, 120);
+  assert.ok(sent.every((call) => call.args.waitMs <= 120 && call.args.scope === "state" && call.args.sinceRevision === 3));
+});
+
+test("waitForChange falls back to sleeping on a service without workspace_wait, and stops asking", async () => {
+  const { repo, calls } = await waitRepo(async (name) => { throw new Error(`Remote coordination RPC -32602: Tool ${name} not found`); });
+  for (let round = 0; round < 2; round++) {
+    const started = Date.now();
+    assert.deepEqual(await repo.waitForChange({ scope: "state", sinceRevision: 1, timeoutMs: 80 }), { changed: false });
+    assert.ok(Date.now() - started >= 70, "the remaining time is slept");
+  }
+  assert.equal(waitCalls(calls).length, 1);
+});
+
+test("waitForChange sleeps when the call fails or no revision is known, and keeps trying on the next wait", async () => {
+  const { repo, calls } = await waitRepo(async () => { throw new Error("MCP HTTP 503: unavailable"); });
+  const started = Date.now();
+  assert.deepEqual(await repo.waitForChange({ scope: "fleet", timeoutMs: 60 }), { changed: false });
+  assert.equal(waitCalls(calls).length, 0, "no revision observed yet: plain sleep");
+  await repo.waitForChange({ scope: "fleet", sinceRevision: 2, timeoutMs: 60 });
+  await repo.waitForChange({ scope: "fleet", sinceRevision: 2, timeoutMs: 60 });
+  assert.equal(waitCalls(calls).length, 2);
+  assert.ok(Date.now() - started >= 170);
+});
+
+test("an aborted signal ends waitForChange at once, during a pending call and during the fallback sleep", async () => {
+  const { repo } = await waitRepo(() => new Promise(() => {}));
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = repo.waitForChange({ scope: "fleet", sinceRevision: 1, timeoutMs: 60000, signals: [undefined, controller.signal] });
+  setTimeout(() => controller.abort(), 30);
+  assert.deepEqual(await pending, { changed: false });
+  assert.ok(Date.now() - started < 1000);
+  const { waitForChangeOrSleep } = await load();
+  const sleeping = new AbortController();
+  setTimeout(() => sleeping.abort(), 30);
+  const plain = Date.now();
+  await waitForChangeOrSleep({}, { scope: "fleet", timeoutMs: 60000, signals: [sleeping.signal] });
+  assert.ok(Date.now() - plain < 1000);
+});

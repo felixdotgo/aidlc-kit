@@ -23,11 +23,13 @@ export const closeListener = (listener) =>
   });
 
 /**
- * Build the signal handler. `closers` are async functions run in order after the listener has drained.
+ * Build the signal handler. `releasers` run first, before draining, to end long-held requests (pending workspace_wait calls);
+ * `closers` are async functions run in order after the listener has drained.
  * `exit(code)` terminates the process; `log(entry)` writes one structured line; `setTimer`/`clearTimer` default to the global timers.
  */
 export const createShutdownHandler = ({
   listener,
+  releasers = [],
   closers,
   exit,
   log,
@@ -49,6 +51,7 @@ export const createShutdownHandler = ({
       exit(SHUTDOWN_FAILURE_EXIT_CODE);
     }, timeoutMs);
     try {
+      for (const release of releasers) release();
       await closeListener(listener);
       for (const close of closers) await close();
       clearTimer(timer);

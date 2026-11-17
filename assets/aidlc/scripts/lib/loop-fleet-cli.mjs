@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { runAgentTurn } from "./loop-drivers.mjs";
 import { runFleetCoordinator, runFleetWorker } from "./loop-fleet.mjs";
 import { runFleetSupervisor } from "./loop-fleet-supervisor.mjs";
-import { createFleetRemoteRepository } from "./loop-fleet-remote.mjs";
+import { createFleetRemoteRepository, waitForChangeOrSleep } from "./loop-fleet-remote.mjs";
 import { fleetConfigFromEnv, requireConfigValue } from "./loop-fleet-config.mjs";
 import {
   assertDockerImageReady, createDockerRunner, nameContainerArgs, removeContainer, resolveImmutableImageId
@@ -23,7 +23,7 @@ import { sleep } from "./util.mjs";
 import { pendingFeedback } from "./loop-shared.mjs";
 import { defaultWorkerImageTag, ensureWorkerImage, validWorkerImageTag } from "./loop-worker-image.mjs";
 import {
-  COMMAND_TIMEOUT_MS, ENV, FLEET_PROCESS_ROLE, LOOP_EVENT, LOOP_MODE, LOOP_RESULT_STATUS, LOOP_RUN_STATE
+  COMMAND_TIMEOUT_MS, ENV, FLEET_PROCESS_ROLE, LOOP_EVENT, LOOP_MODE, LOOP_RESULT_STATUS, LOOP_RUN_STATE, WAIT_SCOPE
 } from "./constants/index.mjs";
 
 /** Output cap, in bytes, of the remote phase context subprocess. */
@@ -385,7 +385,7 @@ async function runWorkerRole(config, deps) {
     }
     deps.emit(result);
     if (config.once || result.status === LOOP_RUN_STATE.STOPPED) return result;
-    await sleep(config.pollMs, deps.signal, deps.cancelSignal);
+    await waitForChangeOrSleep(deps.repository, { scope: WAIT_SCOPE.FLEET, timeoutMs: config.pollMs, signals: [deps.signal, deps.cancelSignal] });
   }
 }
 

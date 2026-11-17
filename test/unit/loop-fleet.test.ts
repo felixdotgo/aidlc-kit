@@ -227,6 +227,24 @@ test("offline worker pickup is bounded and leaves an uncertain assignment", asyn
   assert.equal(result.status, "blocked"); assert.match(result.reason, /did not claim/); assert.equal(uncertain, true);
 });
 
+test("a coordinator with active jobs waits for a fleet change, bounded by pollMs, instead of sleeping", async () => {
+  const { runFleetCoordinator } = await load();
+  const waits: any[] = [];
+  const repository = {
+    readTask: async () => ({ task: task(), nextAction: action, revision: 1 }),
+    claimLead: async () => ({ epoch: 1 }), renewLead: async () => {}, releaseLead: async () => {},
+    listJobs: async () => [{ taskId: "task-a", itemId: "T1", assignmentId: "job-a", state: "ready", workerId: "worker-a", ownedPaths: ["src/a.ts"] }],
+    scheduleJob: async () => { throw new Error("duplicate schedule"); },
+    reconcileJob: async () => {}, saveGateSnapshot: async () => {},
+    waitForChange: async (options: any) => { waits.push(options); await new Promise((done) => setTimeout(done, 5)); return { changed: true }; }
+  };
+  const result = await runFleetCoordinator({ repository, taskId: "task-a", workerIds: ["worker-a"], pollMs: 60000, pickupTimeoutMs: 3 });
+  assert.equal(result.status, "blocked");
+  assert.equal(waits.length, 1);
+  assert.equal(waits[0].scope, "fleet"); assert.equal(waits[0].timeoutMs, 60000); assert.equal(waits[0].sinceRevision, undefined);
+  assert.equal(waits[0].signals.length, 2);
+});
+
 test("code-only retry requires quiescence and a confirmed absent pushed branch", async () => {
   const { reconcileFleetJobs } = await load();
   const now = Date.parse("2026-01-01T00:10:00Z");

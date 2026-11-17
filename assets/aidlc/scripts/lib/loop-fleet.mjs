@@ -8,7 +8,8 @@ import { digestJson, sleep } from "./util.mjs";
 import { assertLimitSet, boundedInteger, runWithHeartbeat, workerInstructionFooter } from "./loop-shared.mjs";
 import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { explainFleetConflict, LEASES_COMMAND } from "./loop-holder.mjs";
-import { FLEET_LIMIT_BOUNDS, FLEET_LIMIT_DEFAULTS, GATE, ID_PATTERN, ITEM_STATUS, JOB_STATUS, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, OUTPUT_FORMAT, PHASE } from "./constants/index.mjs";
+import { waitForChangeOrSleep } from "./loop-fleet-remote.mjs";
+import { FLEET_LIMIT_BOUNDS, FLEET_LIMIT_DEFAULTS, GATE, ID_PATTERN, ITEM_STATUS, JOB_STATUS, LOOP_EVENT, LOOP_LIMIT_BOUNDS, LOOP_LIMIT_DEFAULTS, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, OUTPUT_FORMAT, PHASE, WAIT_SCOPE } from "./constants/index.mjs";
 
 /** Extra milliseconds a stale worker turn gets to quiesce beyond its turn timeout and heartbeat. */
 const QUIESCE_MARGIN_MS = 1000;
@@ -217,7 +218,7 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
               }
             }
             onEvent({ type: LOOP_EVENT.JOBS_ACTIVE, taskId, assignments: active.map((job) => job.assignmentId) });
-            await sleep(pollMs, signal, stopSignal);
+            await waitForChangeOrSleep(repository, { scope: WAIT_SCOPE.FLEET, timeoutMs: pollMs, signals: [signal, stopSignal] });
             continue;
           }
         }

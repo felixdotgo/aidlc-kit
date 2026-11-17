@@ -16,6 +16,7 @@ import { providerPreflight } from "./providers.mjs";
 import { CoordinationConflict } from "./coordination.mjs";
 import { FleetConflict, featureReady, validateCanonicalFeature } from "./fleet.mjs";
 import { nextAction } from "./lifecycle-core.mjs";
+import { createChangeNotifier } from "./change-notifier.mjs";
 import {
   COORDINATION_ROLE,
   COORDINATION_ROLES,
@@ -37,8 +38,11 @@ import {
   SERVICE_ERROR_CODE,
   STATE_COMMAND,
   TASK_STATUS,
+  WAIT_SCOPE,
+  WAIT_SCOPES,
   WORK_ITEM_OPERATION,
   WORK_ITEM_PROVIDER,
+  WORKSPACE_WAIT_MS,
 } from "./constants/index.mjs";
 
 const SERVICE_NAME = "aidlc-coordination";
@@ -132,10 +136,11 @@ const FLEET_TASK_SCOPED_COMMANDS = [STATE_COMMAND.UPSERT_TASK, STATE_COMMAND.REM
 /**
  * Build one MCP server whose tools delegate to the injected repositories.
  * `fleet` and the fleet tools exist only when an authenticated `identity` is given.
- * `options` is { providers, version, requestId, log }: provider credentials, reported version, request id for logs, log-line sink.
+ * `options` is { providers, version, requestId, log, notifier, signal }: provider credentials, reported version, request id for logs,
+ * log-line sink, the app-level change notifier behind workspace_wait (a private one when absent) and the request's abort signal.
  */
 export const buildServer = (repository, coordination, fleet, identity = null, options = {}) => {
-  const { providers = {}, version, requestId, log = writeStderrLine } = options;
+  const { providers = {}, version, requestId, log = writeStderrLine, notifier = createChangeNotifier(), signal } = options;
   // The config reports an unset version as null, so fall back for null as well as undefined.
   const server = new McpServer({ name: SERVICE_NAME, version: version ?? readServiceVersion() });
   const requireRole = (...allowed) => {
@@ -155,8 +160,9 @@ export const buildServer = (repository, coordination, fleet, identity = null, op
       }
     });
 
-  const context = { tool, repository, coordination, fleet, identity, requireRole, actorFor, providers };
+  const context = { tool, repository, coordination, fleet, identity, requireRole, actorFor, providers, notifier, signal };
   registerStateTools(context);
+  registerWaitTool(context);
   registerBoardTools(context);
   if (identity) registerFleetTools(context);
   return server;
@@ -186,7 +192,10 @@ const registerStateTools = ({ tool, repository, identity, providers }) => {
   );
   tool(
     MCP_TOOL.STATE_EVENTS_SINCE,
-    { description: "Poll committed state events after a cursor; no realtime transport is used.", inputSchema: z.object({ workspace, cursor }) },
+    {
+      description: "Read committed state events after a cursor. To wait for the next change, use workspace_wait (a bounded long-poll), then read.",
+      inputSchema: z.object({ workspace, cursor }),
+    },
     null,
     async ({ workspace: id, cursor }) => repository.eventsSince(id, cursor),
   );
@@ -232,6 +241,38 @@ const registerStateTools = ({ tool, repository, identity, providers }) => {
     },
     null,
     async ({ provider, reference, operation, payload }) => providerPreflight(provider, reference, operation, payload, providers),
+  );
+};
+
+/** Revision reader per wait scope; the fleet scope exists only where the fleet repository does. */
+const revisionReader = ({ repository, fleet }, scope, id) => {
+  if (scope === WAIT_SCOPE.STATE) return async () => Number((await repository.get(id)).revision);
+  if (!fleet) throw new Error("the fleet scope requires the fleet mode of the service");
+  return async () => Number((await fleet.get(id)).revision);
+};
+
+/**
+ * Register workspace_wait: a bounded long-poll that returns as soon as the revision of one scope passes `sinceRevision`.
+ * Every role may call it, as every role may read both scopes; it reports revisions only, never content.
+ */
+const registerWaitTool = (context) => {
+  const { tool, notifier, signal } = context;
+  tool(
+    MCP_TOOL.WORKSPACE_WAIT,
+    {
+      description:
+        "Wait up to waitMs for the state or fleet revision of a workspace to exceed sinceRevision. Returns { revision, changed } " +
+        "at once when it already has, after a committed write, or with changed=false when waitMs elapses. Read the scope afterwards.",
+      inputSchema: z.object({
+        workspace,
+        scope: z.enum(WAIT_SCOPES),
+        sinceRevision: z.number().int().nonnegative(),
+        waitMs: z.number().int().min(WORKSPACE_WAIT_MS.MIN).max(WORKSPACE_WAIT_MS.MAX),
+      }),
+    },
+    null,
+    async ({ workspace: id, scope, sinceRevision, waitMs }) =>
+      notifier.waitForRevision({ scope, workspace: id, sinceRevision, waitMs, signal, readRevision: revisionReader(context, scope, id) }),
   );
 };
 
@@ -610,11 +651,15 @@ const equalToken = (left, right) => {
 
 /**
  * Build the express app: access log, public health check, bearer authentication and the MCP endpoint.
- * `config` is { host, fleetEnabled, token, fleetCredentials, providers, version, log }; repositories are injected.
- * Nothing is opened or listened on. /healthz is liveness (no database); /readyz pings every configured repository.
+ * `config` is { host, fleetEnabled, token, fleetCredentials, providers, version, log }; repositories are injected, and so may be
+ * the change `notifier` (main.mjs passes one so that shutdown can release pending waits). The state and fleet repositories
+ * report their committed writes to it. Nothing is opened or listened on. /healthz is liveness (no database); /readyz pings
+ * every configured repository.
  */
-export const createApp = (config, { repository, coordination, fleet }) => {
+export const createApp = (config, { repository, coordination, fleet, notifier = createChangeNotifier() }) => {
   const { host, fleetEnabled, token, fleetCredentials = [], providers, version, log } = config;
+  repository.onCommit = (id) => notifier.notify(WAIT_SCOPE.STATE, id);
+  if (fleet) fleet.onCommit = (id) => notifier.notify(WAIT_SCOPE.FLEET, id);
   const principalFor = (authorization) => fleetCredentials.find((entry) => equalToken(authorization, `Bearer ${entry.token}`));
   const app = createMcpExpressApp({ host });
   app.use((req, res, next) => {
@@ -652,7 +697,11 @@ export const createApp = (config, { repository, coordination, fleet }) => {
     const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     const header = req.headers[REQUEST_ID_HEADER];
     const requestId = typeof header === "string" && REQUEST_ID_PATTERN.test(header) ? header : undefined;
-    const server = buildServer(repository, coordination, fleet, req.fleetPrincipal ?? null, { providers, version, requestId, log });
+    // A client that disconnects ends its pending workspace_wait instead of holding it until waitMs.
+    const disconnected = new AbortController();
+    res.once("close", () => disconnected.abort());
+    const options = { providers, version, requestId, log, notifier, signal: disconnected.signal };
+    const server = buildServer(repository, coordination, fleet, req.fleetPrincipal ?? null, options);
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   });
