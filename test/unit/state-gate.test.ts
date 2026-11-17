@@ -551,6 +551,43 @@ test("assignWorkers keeps workers that later tagged items need free for them", a
   assert.deepEqual(core.assignWorkers([{ id: "x", requires: ["tpu"] }], [gpuBox]).deferred, [{ id: "x", reason: "no eligible worker" }]);
 });
 
+test("assignWorkers weights later demand by scarcity and never assigns fewer items than least-loaded-first", async () => {
+  const core = await loadCore();
+  const roster = [{ id: "Q", tags: ["Q", "q"] }, { id: "P", tags: ["P", "p"] }, { id: "R", tags: ["R", "q"] }, { id: "S", tags: ["S", "q"] }];
+  assert.deepEqual(core.assignWorkers([{ id: "X" }, { id: "Y", requires: ["p"] }, { id: "W1", requires: ["q"] }, { id: "W2", requires: ["q"] }], roster), {
+    assigned: [{ itemId: "X", workerId: "Q" }, { itemId: "Y", workerId: "P" }, { itemId: "W1", workerId: "R" }, { itemId: "W2", workerId: "S" }],
+    deferred: []
+  }, "the q items have three candidates, the p item only one");
+  assert.deepEqual(core.assignWorkers([{ id: "X" }, { id: "Y", requires: ["gpu"] }], [{ id: "A", tags: ["A", "gpu"] }, { id: "B", tags: ["B"] }]).assigned, [{ itemId: "X", workerId: "B" }, { itemId: "Y", workerId: "A" }]);
+  const previousRule = (items: any[], workers: any[], load: Record<string, number>) => {
+    const used = new Set<string>();
+    const assigned: any[] = [];
+    for (const item of items) {
+      const eligible = workers.filter((w) => (item.requires ?? []).every((t: string) => w.tags.includes(t)));
+      let best: any;
+      for (const w of eligible.filter((e) => !used.has(e.id))) if (!best || (load[w.id] ?? 0) < (load[best.id] ?? 0)) best = w;
+      if (best) { used.add(best.id); assigned.push({ itemId: item.id, workerId: best.id }); }
+    }
+    return assigned;
+  };
+  let seed = 12345;
+  const rand = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed % n; };
+  const tags = ["t0", "t1", "t2"];
+  for (let round = 0; round < 3000; round += 1) {
+    const workers = Array.from({ length: 1 + rand(5) }, (_, index) => ({ id: `w${index}`, tags: [`w${index}`, ...tags.filter(() => rand(2) === 1)] }));
+    const load: Record<string, number> = {};
+    for (const w of workers) load[w.id] = rand(3);
+    const tagged = round % 2 === 0;
+    const items = Array.from({ length: 1 + rand(6) }, (_, index) => ({ id: `i${index}`, ...(tagged && rand(2) ? { requires: tags.filter(() => rand(3) === 0).slice(0, 2) } : {}) }));
+    const result = core.assignWorkers(items, workers, load);
+    const previous = previousRule(items, workers, load);
+    assert.ok(result.assigned.length >= previous.length, `never fewer assignments (round ${round})`);
+    assert.equal(result.assigned.length + result.deferred.length, items.length);
+    assert.equal(new Set(result.assigned.map((a: any) => a.workerId)).size, result.assigned.length, "one item per worker");
+    if (!items.some((item: any) => item.requires?.length)) assert.deepEqual(result.assigned, previous, `no requires: identical (round ${round})`);
+  }
+});
+
 /* Small-change track: one human confirmation at Confirm requirements also records Approve plan. */
 const { buildBoundary, formatGateView, setTaskTrackStandard }: any = smallCore;
 const INTENT_TEXT = "## 📋 Problem\nx\n## 🗺️ Affected areas\nx\n## 💭 Assumptions\nx\n## ❓ Open questions\nnone\n## 🎯 Scope\nx\n";

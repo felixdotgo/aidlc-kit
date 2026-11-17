@@ -283,16 +283,44 @@ export const effectiveWorkers = (providers = {}, configuredTags = {}) => {
 /** True when `worker` (`{ id, tags }`) carries every tag in `requires`. */
 export const workerSatisfies = (worker, requires = []) => requires.every((tag) => worker.tags.includes(tag));
 
-/** Number of `laterItems` with a non-empty `requires` that `worker` satisfies: how much the later items need it. */
-const laterDemand = (worker, laterItems) =>
-  laterItems.filter((item) => item.requires?.length && workerSatisfies(worker, item.requires)).length;
+const gcd = (a, b) => (b === 0n ? a : gcd(b, a % b));
 
-/** The best worker among `candidates`: lowest later demand, then lowest load; ties keep roster order. */
-const pickWorker = (candidates, laterItems, load) => {
+/** Least common multiple of 1..`count`, the exact scale that makes every `1 / k` (k <= count) an integer. */
+const scaleFor = (count) => {
+  let scale = 1n;
+  for (let k = 2n; k <= BigInt(count); k += 1n) scale = (scale / gcd(scale, k)) * k;
+  return scale;
+};
+
+/** Scarcity-weighted later demand of `worker`: the sum over `laterItems` with a non-empty `requires` that it
+ * satisfies of `1 / (roster workers eligible for that item)`, as an exact integer scaled by `scale`. */
+const laterDemand = (worker, laterItems, workers, scale) => {
+  let demand = 0n;
+  for (const item of laterItems) {
+    if (!item.requires?.length || !workerSatisfies(worker, item.requires)) continue;
+    const eligible = workers.filter((entry) => workerSatisfies(entry, item.requires)).length;
+    demand += scale / BigInt(eligible);
+  }
+  return demand;
+};
+
+/** The worker with the lowest load among `candidates`; ties keep roster order (the previous rule). */
+const leastLoaded = (candidates, load) => {
   let best;
-  let bestDemand = 0;
   for (const worker of candidates) {
-    const demand = laterDemand(worker, laterItems);
+    if (!best || (load[worker.id] ?? 0) < (load[best.id] ?? 0)) best = worker;
+  }
+  return best;
+};
+
+/** The best worker among `candidates`: lowest scarcity-weighted later demand, then lowest load; ties keep
+ * roster order. */
+const pickConstrainedLast = (candidates, laterItems, load, workers) => {
+  const scale = scaleFor(workers.length);
+  let best;
+  let bestDemand = 0n;
+  for (const worker of candidates) {
+    const demand = laterDemand(worker, laterItems, workers, scale);
     if (!best || demand < bestDemand || (demand === bestDemand && (load[worker.id] ?? 0) < (load[best.id] ?? 0))) {
       best = worker;
       bestDemand = demand;
@@ -301,14 +329,8 @@ const pickWorker = (candidates, laterItems, load) => {
   return best;
 };
 
-/** Pair items (`{ id, requires? }`, priority order) with workers (`{ id, tags }`, effective tags) for one
- * dispatch pass; `load` maps worker ID -> active jobs. Items are assigned in order and each worker takes at most
- * one item per call. Among the unused workers carrying every required tag the choice is: (1) the lowest later
- * demand, the number of later items with `requires` the worker satisfies, so a worker that later constrained
- * items need stays free for them; (2) the lowest load; (3) roster order. Without any `requires` the later
- * demand is 0 for everyone, so load and roster order decide. An item whose eligible workers are all taken is
- * deferred for capacity; an item no worker of the roster can take is deferred as `no eligible worker`. Pure. */
-export const assignWorkers = (items, workers, load = {}) => {
+/** One greedy pass in item order; `choose(candidates, laterItems)` picks the worker among the unused eligible ones. */
+const greedyAssign = (items, workers, choose) => {
   const used = new Set();
   const assigned = [];
   const deferred = [];
@@ -318,7 +340,7 @@ export const assignWorkers = (items, workers, load = {}) => {
       deferred.push({ id: item.id, reason: DEFER_REASON.NO_ELIGIBLE_WORKER });
       return;
     }
-    const worker = pickWorker(eligible.filter((entry) => !used.has(entry.id)), items.slice(index + 1), load);
+    const worker = choose(eligible.filter((entry) => !used.has(entry.id)), items.slice(index + 1));
     if (!worker) {
       deferred.push({ id: item.id, reason: DEFER_REASON.CAPACITY });
       return;
@@ -327,6 +349,21 @@ export const assignWorkers = (items, workers, load = {}) => {
     assigned.push({ itemId: item.id, workerId: worker.id });
   });
   return { assigned, deferred };
+};
+
+/** Pair items (`{ id, requires? }`, priority order) with workers (`{ id, tags }`, effective tags) for one
+ * dispatch pass; `load` maps worker ID -> active jobs. Items are assigned in order and each worker takes at most
+ * one item per call. Among the unused workers carrying every required tag the choice is: (1) the lowest
+ * scarcity-weighted later demand (each later item with `requires` that the worker satisfies counts
+ * 1 / the number of roster workers eligible for it, compared exactly), so a worker that scarce later items need
+ * stays free for them; (2) the lowest load; (3) roster order. The result is never worse than the previous rule
+ * (least loaded, roster order): if that rule assigns strictly more items its result is returned. Without any
+ * `requires` both rules coincide. An item whose eligible workers are all taken is deferred for capacity; an
+ * item no worker of the roster can take is deferred as `no eligible worker`. Pure. */
+export const assignWorkers = (items, workers, load = {}) => {
+  const constrained = greedyAssign(items, workers, (candidates, later) => pickConstrainedLast(candidates, later, load, workers));
+  const previous = greedyAssign(items, workers, (candidates) => leastLoaded(candidates, load));
+  return previous.assigned.length > constrained.assigned.length ? previous : constrained;
 };
 
 /** Dispatch error for items no worker of the roster can take, naming each item and its required tags. */
