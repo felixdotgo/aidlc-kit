@@ -115,6 +115,8 @@ export const SMALL_CHANGE_MAX_FILES = Object.freeze({ MIN: 1, DEFAULT: 3, MAX: 2
 export const SMALL_CHANGE_COMBINED_SOURCE_SUFFIX = " (small change: combined confirmation)";
 /** Project-relative path prefixes a small change may never touch (workflow installation and shipped schemas). */
 export const SMALL_CHANGE_FORBIDDEN_PREFIXES = Object.freeze([".agents/", "assets/aidlc/schemas/"]);
+/** Protected paths git may not see because they are ignored (installed workflow files, config, shipped schemas); checked by mtime. */
+export const SMALL_CHANGE_MTIME_PATHS = Object.freeze([".agents/aidlc/", ".agents/config.json", "assets/aidlc/schemas/"]);
 /** Directory names that mark a migration path; a small change may not touch a path containing one. */
 export const SMALL_CHANGE_MIGRATION_SEGMENTS = Object.freeze(["migrations", "migration", "migrate"]);
 /** Lifecycle data the workflow writes for the task itself; never counted in the small-change diff. */

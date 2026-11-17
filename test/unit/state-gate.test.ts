@@ -823,6 +823,29 @@ test("small track: Review implementation sees gitignored protected files modifie
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("small track: the ignored-file check covers only installed workflow files, config, and schemas", () => {
+  const { root, current, state } = ignoredAgentsFixture();
+  try {
+    writeFileSync(join(root, ".agents/loop.env"), "KEY=1\n");
+    mkdirSync(join(root, ".agents/data/runtime"), { recursive: true });
+    for (let index = 0; index < 300; index += 1) writeFileSync(join(root, `.agents/data/runtime/f${index}.json`), "{}\n");
+    assert.deepEqual(g2Exceeded(root, state, current.id), [], "loop.env and lifecycle data are not reported");
+    writeFileSync(join(root, ".agents/aidlc/scripts/state.mjs"), "// edited\n");
+    const [forbidden] = g2Exceeded(root, state, current.id);
+    assert.ok(forbidden?.message.includes("protected paths changed: .agents/aidlc/scripts/state.mjs"), forbidden?.message);
+    assert.ok(!forbidden?.message.includes("loop.env") && !forbidden?.message.includes(".agents/data/"), forbidden?.message);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("small track: absent mtime-checked paths do not make the ignored-file check throw", () => {
+  const { root, current, state } = ignoredAgentsFixture();
+  try {
+    rmSync(join(root, ".agents/aidlc"), { recursive: true, force: true });
+    rmSync(join(root, ".agents/config.json"), { force: true });
+    assert.deepEqual(g2Exceeded(root, state, current.id), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("small track: a failure inside the combined confirmation leaves the task byte-identical", () => {
   const { root, current, state } = smallFixture();
   try {

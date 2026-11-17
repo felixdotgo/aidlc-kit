@@ -9,7 +9,7 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, FLEET_ENABLED_FLAG, GATE, SMALL_CHANGE_FORBIDDEN_PREFIXES, SMALL_CHANGE_IGNORED_PREFIXES,
-  SMALL_CHANGE_MAX_FILES, SMALL_CHANGE_MIGRATION_SEGMENTS, SMALL_TRACK_RISK_LEVELS, TASK_TRACK
+  SMALL_CHANGE_MAX_FILES, SMALL_CHANGE_MIGRATION_SEGMENTS, SMALL_CHANGE_MTIME_PATHS, SMALL_TRACK_RISK_LEVELS, TASK_TRACK
 } from "../constants/index.mjs";
 import { projectConfigPath, taskRuntimeFilePath } from "./paths.mjs";
 import { COMMIT_PATTERN } from "./shared.mjs";
@@ -154,14 +154,15 @@ export const smallChangePaths = (root, baseCommit) => {
 const modifiedAfter = (root, path, since) => lstatSync(join(resolve(root), path)).mtimeMs > since;
 
 /**
- * Gitignored files under the protected prefixes (outside lifecycle data) modified after `since` (an ISO timestamp).
+ * Gitignored files under the mtime-checked protected paths (installed workflow files, config, schemas; never lifecycle
+ * data or other local files such as `.agents/loop.env`) modified after `since` (an ISO timestamp).
  * git cannot diff ignored files, so this is an mtime heuristic: a file counts as changed when its own mtime (lstat,
  * symlinks not followed) is later than `since`. Throws on any error, so callers fail closed.
  */
 export const changedIgnoredProtectedPaths = (root, since) => {
   const sinceMs = Date.parse(since);
   if (!Number.isFinite(sinceMs)) throw new Error("the task has no valid createdAt");
-  const ignored = nulList(git(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ...SMALL_CHANGE_FORBIDDEN_PREFIXES]));
+  const ignored = nulList(git(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ...SMALL_CHANGE_MTIME_PATHS]));
   return ignored.filter((path) => !isIgnoredPath(path) && modifiedAfter(root, path, sinceMs)).sort();
 };
 
