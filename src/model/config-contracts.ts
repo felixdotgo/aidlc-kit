@@ -31,6 +31,13 @@ export interface ProjectConfig {
   tracker?: TrackerConfig;
   mcp: McpConfig;
   loop?: LoopConfig;
+  /** Opt-in small-change track; absent means disabled. */
+  smallChange?: SmallChangeConfig;
+}
+
+export interface SmallChangeConfig {
+  enabled: boolean;
+  maxFiles: number;
 }
 
 export interface McpConfig {

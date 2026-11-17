@@ -4,13 +4,14 @@
  */
 import {
   ARTIFACTS, DECISION_STATUSES, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_KINDS, EVIDENCE_RESULT, EVIDENCE_RESULTS, GATE, ITEM_STATUS,
-  ITEM_STATUSES, LANGUAGE, NEXT_ACTION, PHASE, RISK_LEVEL, TASK_COMMIT_FIELD, TASK_COMMIT_FIELDS, TASK_STATUS, TASK_TYPE,
+  ITEM_STATUSES, LANGUAGE, NEXT_ACTION, PHASE, RISK_LEVEL, TASK_COMMIT_FIELD, TASK_COMMIT_FIELDS, TASK_STATUS, TASK_TRACK, TASK_TYPE,
   TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS
 } from "../constants/index.mjs";
 import { checkGate } from "./gates.mjs";
 import { readyTaskItems } from "./items.mjs";
 import { nextAction } from "./next-action.mjs";
-import { COMMIT_PATTERN, ownEntry, setOwnEntry, text } from "./shared.mjs";
+import { COMMIT_PATTERN, ownEntry, setOwnEntry, terminal, text } from "./shared.mjs";
+import { isSmallTrack, smallTrackIneligibility } from "./small-change.mjs";
 
 /** Title used when a requirement reduces to nothing usable. */
 const FALLBACK_TITLE = "Loop task";
@@ -40,7 +41,7 @@ export const normalizeTitle = (text, limit = TITLE_LIMIT) => {
   return boundary > 0 ? cut.slice(0, boundary) : cut;
 };
 
-/** Record a git SHA on a task. Wrappers resolve the SHA (lib/repo-head.mjs); the core never runs git. */
+/** Record a git SHA on a task. Wrappers resolve the SHA (lib/repo-head.mjs); this function never runs git. */
 export const recordTaskCommit = (task, field, sha) => {
   if (!task || typeof task !== "object") throw new Error("recordTaskCommit requires a task");
   if (!TASK_COMMIT_FIELDS.includes(field)) throw new Error(`Unknown task commit field: ${field}`);
@@ -81,7 +82,7 @@ export const acknowledgeSwitch = (state, tokens = []) => {
 
 /** Create a task in `state`: normalises the title, rejects duplicate and case-colliding ids, validates the switch acknowledgement.
  * input: id, title, type, language, risk, areas[], featureId, featureExists (false rejects; may be a function, called only after the id and switch checks),
- * baseCommit, switchFrom[].
+ * baseCommit, switchFrom[], small (true requests the small track; `root` is the project root its eligibility is read from).
  * Returns { task, acknowledged } where `acknowledged` are the prior tasks that received the resume diagnostic. */
 export const createTask = (state, input, recordedAt = new Date().toISOString()) => {
   const { id, featureId } = input;
@@ -93,6 +94,8 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
   const acknowledgedIds = acknowledgeSwitch(state, input.switchFrom);
   const featureExists = typeof input.featureExists === "function" ? input.featureExists() : input.featureExists;
   if (featureId && featureExists === false) throw new Error(`Unknown feature: ${featureId}`);
+  const risk = input.risk ?? RISK_LEVEL.NORMAL;
+  if (input.small === true) assertSmallTrackAllowed(input.root, risk);
   const task = {
     id,
     title,
@@ -102,7 +105,8 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
     gate: GATE.G0_CONFIRM,
     status: TASK_STATUS.ACTIVE,
     language: input.language === LANGUAGE.EN ? LANGUAGE.EN : LANGUAGE.VI,
-    risk: input.risk ?? RISK_LEVEL.NORMAL,
+    risk,
+    ...(input.small === true ? { track: TASK_TRACK.SMALL } : {}),
     areas: input.areas ?? [DEFAULT_TASK_AREA],
     branch: DEFAULT_TASK_BRANCH,
     artifacts: Object.fromEntries(ARTIFACTS.map((name) => [name, taskArtifactPath(id, name)])),
@@ -121,6 +125,24 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
   }
   setOwnEntry(state.tasks, id, task);
   return { task, acknowledged };
+};
+
+const assertSmallTrackAllowed = (root, risk) => {
+  const reasons = smallTrackIneligibility(root, risk);
+  if (reasons.length) throw new Error(`task create --small is not allowed: ${reasons.join("; ")}`);
+};
+
+/** Move a small-track task to the standard track (separate Confirm requirements and Approve plan); only while in clarify.
+ * Records a diagnostic evidence entry; a task already on the standard track is returned unchanged. */
+export const setTaskTrackStandard = (state, id, source, recordedAt = new Date().toISOString()) => {
+  const task = ownEntry(state.tasks, id);
+  if (!task || terminal(task) || task.handoff) throw new Error(`task track requires an active task without a handoff: ${id}`);
+  if (!isSmallTrack(task)) return task;
+  if (task.phase !== PHASE.CLARIFY) throw new Error(`task track --standard is allowed only in ${PHASE.CLARIFY}; ${id} is in ${task.phase}`);
+  delete task.track;
+  task.evidence.push(diagnosticEvidence(source, `Converted to the ${TASK_TRACK.STANDARD} track`, recordedAt));
+  task.updatedAt = recordedAt;
+  return task;
 };
 
 /** Set an active task's status (active | blocked_on_user | paused) with the audit, gate and pause rules.

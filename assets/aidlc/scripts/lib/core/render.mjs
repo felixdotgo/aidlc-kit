@@ -2,7 +2,7 @@
  * Responsibility: presentation of lifecycle state: the generated workplan markdown, gate views (JSON/markdown/plain) and diagnostics text.
  */
 import { join, resolve } from "node:path";
-import { DECISION_STATUS, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, GATE, ITEM_STATUS, OUTPUT_FORMAT } from "../constants/index.mjs";
+import { DECISION_STATUS, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, GATE, ITEM_STATUS, OUTPUT_FORMAT, TASK_TRACK } from "../constants/index.mjs";
 import { assertNoSymlinkPath, writeProjection } from "../fs-safe.mjs";
 import { loadState } from "./persist.mjs";
 
@@ -28,6 +28,15 @@ const GATE_META = Object.freeze({
     action: "Approve the implementation to complete the task, or point out what to fix."
   }
 });
+/** Confirm requirements of a small-track task: one human confirmation also approves the plan. */
+const COMBINED_CONFIRMATION_META = Object.freeze({
+  icon: "🟢",
+  title: "Review step · Confirm requirements + Approve plan (small change)",
+  action: "Reply `ok` to confirm the requirements AND approve the plan; implementation starts right away. "
+    + "Review implementation still needs its own approval. Or state changes."
+});
+/** Gates a combined small-track confirmation approves. */
+const COMBINED_CONFIRMATION_GATES = Object.freeze([GATE.G0_CONFIRM, GATE.G1_REVIEW]);
 
 /** The ` — owns: … · after: … · requires: …` suffix of a workplan item line (empty when it has none of them). */
 export const workplanScope = (item) => {
@@ -111,13 +120,15 @@ export const gateView = (task, diagnostics) => {
   if (task.gate === GATE.NONE) throw new Error(`Task has no human gate: ${task.id}`);
   const errors = diagnostics.filter((item) => item.level === DIAGNOSTIC_LEVEL.ERROR);
   if (errors.length) throw new Error(errors.map((item) => item.message).join("; "));
-  const meta = GATE_META[task.gate];
+  const combined = diagnostics.some((item) => item.code === DIAGNOSTIC_CODE.SMALL_CHANGE_COMBINED);
+  const meta = combined ? COMBINED_CONFIRMATION_META : GATE_META[task.gate];
   return {
     schemaVersion: GATE_VIEW_SCHEMA_VERSION,
     gate: task.gate,
     icon: meta.icon,
     title: meta.title,
     action: meta.action,
+    ...(combined ? { track: TASK_TRACK.SMALL, approves: [...COMBINED_CONFIRMATION_GATES] } : {}),
     task: { id: task.id, title: oneLine(task.title), status: task.status, risk: task.risk, areas: task.areas },
     artifacts: Object.entries(task.artifacts).flatMap(([name, path]) => path ? [{ name: oneLine(name), path: oneLine(path) }] : []),
     decisions: countByStatus(task.decisions),

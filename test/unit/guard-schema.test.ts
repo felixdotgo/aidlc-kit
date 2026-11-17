@@ -38,6 +38,7 @@ const MAPPED: Readonly<Record<SchemaName, Pointers>> = {
     "/$defs/task/properties/status/enum": "TASK_STATUSES",
     "/$defs/task/properties/language/enum": "LANGUAGES",
     "/$defs/task/properties/risk/enum": "RISK_LEVELS",
+    "/$defs/task/properties/track/enum": "TASK_TRACKS",
     "/$defs/task/allOf/2/if/properties/status/enum": "CLOSED_TASK_STATUSES",
     "/$defs/archiveSummary/properties/type/enum": "TASK_TYPES",
     "/$defs/archiveSummary/properties/phase/enum": "PHASES",

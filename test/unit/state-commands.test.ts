@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -90,6 +90,35 @@ test("task item --requires round-trips worker tags through the CLI and is valida
     const refused = run(root, ["task", "item", id, "T1", "--status", "todo", "--requires", "gpu,gpu"]);
     assert.notEqual(refused.status, 0);
     assert.match(`${refused.stdout}${refused.stderr}`, /Invalid required worker tags/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("task create --small and task track --standard round-trip through the CLI", async () => {
+  const { commands } = await load();
+  assert.ok(commands["task create"].schema.booleanOptions.includes("--small"));
+  assert.ok(commands["task track"].schema.booleanOptions.includes("--standard"));
+  const root = scratch();
+  const id = "2026-0003-small";
+  try {
+    const disabled = run(root, ["task", "create", id, "--title", "Small task", "--small"]);
+    assert.notEqual(disabled.status, 0);
+    assert.match(`${disabled.stdout}${disabled.stderr}`, /task create --small is not allowed: smallChange\.enabled is not true/);
+    writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ schemaVersion: 2, smallChange: { enabled: true } }));
+    const risky = run(root, ["task", "create", id, "--title", "Small task", "--small", "--risk", "high"]);
+    assert.notEqual(risky.status, 0);
+    assert.match(`${risky.stdout}${risky.stderr}`, /risk high is above low\/normal/);
+    assert.equal(ok(root, ["task", "create", id, "--title", "Small task", "--small"]).result.task.track, "small");
+    assert.equal(ok(root, ["task", "show", id]).result.track, "small");
+    const missingFlag = run(root, ["task", "track", id]);
+    assert.notEqual(missingFlag.status, 0);
+    assert.match(`${missingFlag.stdout}${missingFlag.stderr}`, /task track requires --standard/);
+    const converted = ok(root, ["task", "track", id, "--standard"]);
+    assert.equal("track" in converted.result.task, false);
+    assert.equal(converted.nextAction.classification, "run_phase");
+    assert.equal("track" in ok(root, ["task", "show", id]).result, false);
+    assert.equal("track" in ok(root, ["task", "create", "2026-0004-standard", "--title", "Standard task"]).result.task, false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -8,7 +8,7 @@ import * as canonicalModule from "../assets/aidlc/scripts/lib/context-runtime.mj
 // allowJs infers types from the JS source; this facade owns the typing, so treat the module as untyped.
 const canonical: any = canonicalModule;
 import type { CONTEXT_MODE } from "./model.js";
-import type { CommandSpec, Evidence, McpConfig, Phase, Profile, ProjectConfig, RiskLevel, TaskState } from "./model.js";
+import type { CommandSpec, Evidence, McpConfig, Phase, Profile, ProjectConfig, RiskLevel, SmallChangeConfig, TaskState } from "./model.js";
 
 export interface ContextPacket {
   content: string;
@@ -28,6 +28,7 @@ export interface RuntimeConfig {
   risk: { default: RiskLevel };
   context: { maxChars: number };
   mcp: McpConfig;
+  smallChange: SmallChangeConfig;
 }
 
 export interface EffectiveConfig {
@@ -47,6 +48,7 @@ export const object = (value: unknown, label: string): Record<string, unknown> =
 export const strings = (value: unknown, label: string): string[] => canonical.strings(value, label);
 export const command = (value: unknown, label: string): CommandSpec => canonical.command(value, label);
 export const commands = (value: unknown, label: string): Record<string, CommandSpec> => canonical.commands(value, label);
+export const smallChange = (value: unknown): SmallChangeConfig => canonical.smallChange(value);
 
 /* Profiles and effective configuration */
 export const builtInProfiles: Readonly<Record<string, Profile>> = canonical.builtInProfiles;

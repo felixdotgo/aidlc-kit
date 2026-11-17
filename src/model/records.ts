@@ -1,5 +1,5 @@
 /* Canonical task and state record contracts (schema v1–v4). */
-import type { DecisionStatus, Gate, HandoffKind, Phase, RiskLevel, TaskStatus } from "./lifecycle-enums.js";
+import type { DecisionStatus, Gate, HandoffKind, Phase, RiskLevel, TaskStatus, TaskTrack } from "./lifecycle-enums.js";
 
 export interface TaskDecision {
   id: string;
@@ -47,6 +47,8 @@ export interface TaskState {
   status: TaskStatus;
   language: "vi" | "en";
   risk: RiskLevel;
+  /** Opt-in small track (one confirmation also approves the plan); absent means standard. */
+  track?: TaskTrack;
   areas: string[];
   branch: string;
   artifacts: { intent?: string; design?: string; workplan?: string };

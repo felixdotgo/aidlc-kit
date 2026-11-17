@@ -8,7 +8,7 @@ import * as canonicalModule from "../../assets/aidlc/scripts/lib/store.mjs";
 // allowJs infers types from the JS source; this facade owns the typing, so treat the module as untyped.
 const canonical: any = canonicalModule;
 import type { NEXT_ACTION, PHASE, SUMMARY_SOURCE, TASK_STATUS } from "../model.js";
-import type { AgenticMemoryEntry, AgenticMemoryRegistry, ArchivedTaskSummary, Diagnostic, Evidence, Gate, HandoffKind, LessonIndex, LessonIndexEntry, LessonRecord, Phase, TaskState, WorkflowState } from "../model.js";
+import type { AgenticMemoryEntry, AgenticMemoryRegistry, ArchivedTaskSummary, Diagnostic, Evidence, Gate, HandoffKind, LessonIndex, LessonIndexEntry, LessonRecord, Phase, TaskState, TaskTrack, WorkflowState } from "../model.js";
 
 type ValueOf<T> = T[keyof T];
 
@@ -38,6 +38,9 @@ export interface GateView {
   icon: string;
   title: string;
   action: string;
+  /** Present only on a small-track Confirm requirements view whose approval also records Approve plan. */
+  track?: TaskTrack;
+  approves?: Gate[];
   task: { id: string; title: string; status: TaskState["status"]; risk: TaskState["risk"]; areas: string[] };
   artifacts: Array<{ name: string; path: string }>;
   decisions: Record<string, number>;

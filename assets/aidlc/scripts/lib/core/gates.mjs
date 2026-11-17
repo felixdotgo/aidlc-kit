@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   ARTIFACTS, ARTIFACT, CLOSED_TASK_STATUSES, DECISION_STATUS, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE,
-  HANDOFF_KINDS, ITEM_STATUS, PHASE, PHASES, SETTLED_ITEM_STATUSES, TASK_STATUS
+  HANDOFF_KINDS, ITEM_STATUS, PHASE, PHASES, SETTLED_ITEM_STATUSES, SMALL_CHANGE_COMBINED_SOURCE_SUFFIX, TASK_STATUS
 } from "../constants/index.mjs";
 import { assertNoSymlinkPath } from "../fs-safe.mjs";
 import { hasApproval, hasAreaVerification, hasCurrentBuildApproval, hasReview, hasVerification, repairBounds } from "./evidence.mjs";
@@ -14,6 +14,7 @@ import { crossTaskOverlapDiagnostics, loopPartitionStrict, partitionDiagnostics 
 import { isLegacyG2Wait } from "./migrate.mjs";
 import { nextAction } from "./next-action.mjs";
 import { audited, ownEntry, phaseGate, terminal } from "./shared.mjs";
+import { combinedConfirmationApplies, isSmallTrack, smallChangeExceededDiagnostics, smallTrackConfirmDiagnostics } from "./small-change.mjs";
 import { validateState } from "./validate.mjs";
 
 const INTENT_HEADINGS = Object.freeze(["## 📋 Problem", "## 🗺️ Affected areas", "## 💭 Assumptions", "## ❓ Open questions", "## 🎯 Scope"]);
@@ -23,6 +24,8 @@ const DESIGN_HEADINGS = Object.freeze([
   "## 🔗 Cross-service contracts",
   "## ⚠️ Risks / edge cases"
 ]);
+/** Artifacts the Approve plan check adds to Confirm requirements for a small-track task (intent is checked by G0 already). */
+const PLAN_ARTIFACTS = Object.freeze(ARTIFACTS.filter((name) => name !== ARTIFACT.INTENT));
 /** Phase a gate approval advances the task to. */
 const GATE_TARGET = Object.freeze({
   [GATE.G0_CONFIRM]: PHASE.PLAN,
@@ -187,6 +190,7 @@ export const reopenTask = (state, id, target, reason, source, recordedAt = new D
   task.gate = GATE.G1_REVIEW;
   task.status = TASK_STATUS.ACTIVE;
   delete task.handoff;
+  delete task.track; // a reopened plan always goes through a separate Approve plan
   task.updatedAt = recordedAt;
   return task;
 };
@@ -242,21 +246,38 @@ const taskFieldDiagnostics = (task, taskId, gate) => {
   return diagnostics;
 };
 
-const g0Diagnostics = (root, task) => [
-  ...artifactDiagnostics(root, task, [ARTIFACT.INTENT]),
-  ...missingHeadingDiagnostics(artifactContent(root, task.artifacts.intent), INTENT_HEADINGS, DIAGNOSTIC_CODE.INTENT_HEADING, "Intent")
-];
-
-const g1Diagnostics = (root, task, state) => [
-  ...artifactDiagnostics(root, task, ARTIFACTS),
+/** Approve plan checks past the artifact references: decisions, design headings, partition and cross-task overlap. */
+const planDiagnostics = (root, task, state) => [
   ...transitionDiagnostics(task, PHASE.BUILD).filter((item) => item.code === DIAGNOSTIC_CODE.UNRESOLVED_DECISION),
   ...missingHeadingDiagnostics(artifactContent(root, task.artifacts.design), DESIGN_HEADINGS, DIAGNOSTIC_CODE.DESIGN_HEADING, "Design"),
   ...partitionDiagnostics(task, { strict: loopPartitionStrict(root) }),
   ...crossTaskOverlapDiagnostics(task, Object.values(state?.tasks ?? {}))
 ];
 
+/** A small-track confirmation also approves the plan, so it runs the plan checks too (unless the loop owns the task). */
+const smallTrackG0Diagnostics = (root, task, state) => {
+  if (!combinedConfirmationApplies(root, task)) return smallTrackConfirmDiagnostics(root, task);
+  return [
+    ...artifactDiagnostics(root, task, PLAN_ARTIFACTS),
+    ...planDiagnostics(root, task, state),
+    ...smallTrackConfirmDiagnostics(root, task)
+  ];
+};
+
+const g0Diagnostics = (root, task, state) => [
+  ...artifactDiagnostics(root, task, [ARTIFACT.INTENT]),
+  ...missingHeadingDiagnostics(artifactContent(root, task.artifacts.intent), INTENT_HEADINGS, DIAGNOSTIC_CODE.INTENT_HEADING, "Intent"),
+  ...(isSmallTrack(task) ? smallTrackG0Diagnostics(root, task, state) : [])
+];
+
+const g1Diagnostics = (root, task, state) => [
+  ...artifactDiagnostics(root, task, ARTIFACTS),
+  ...planDiagnostics(root, task, state)
+];
+
 const g2Diagnostics = (root, task) => {
   const diagnostics = [...artifactDiagnostics(root, task, ARTIFACTS)];
+  if (isSmallTrack(task)) diagnostics.push(...smallChangeExceededDiagnostics(root, task));
   if (task.tasks.some((item) => !SETTLED_ITEM_STATUSES.includes(item.status))) {
     diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.TASKS_OPEN, "Build tasks remain open"));
   }
@@ -300,6 +321,53 @@ export const checkGate = (root, state, taskId, gate) => {
   return diagnostics;
 };
 
+const assertGateWait = (task, gate) => {
+  if (task.gate !== gate || task.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error(`Task must be blocked_on_user at ${gate}`);
+};
+
+const assertGatePasses = (root, state, taskId, gate) => {
+  const errors = checkGate(root, state, taskId, gate).filter(isError);
+  if (errors.length) throw new Error(errors.map((item) => item.message).join("; "));
+};
+
+const approval = (gate, source, recordedAt) => ({ kind: EVIDENCE_KIND.APPROVAL, gate, result: EVIDENCE_RESULT.PASS, source, recordedAt });
+
+/** A combined small-track confirmation already took effect: the task is in build with passing G0 and G1 approvals. */
+const combinedConfirmationDone = (task) => {
+  return task.phase === PHASE.BUILD && hasApproval(task, GATE.G0_CONFIRM) && hasApproval(task, GATE.G1_REVIEW);
+};
+
+/** Fields the combined confirmation changes, so a failure part-way restores the task unchanged. */
+const lifecycleSnapshot = (task) => ({
+  phase: task.phase, gate: task.gate, status: task.status, updatedAt: task.updatedAt, evidenceLength: task.evidence.length
+});
+
+const restoreLifecycle = (task, snapshot) => {
+  task.evidence.length = snapshot.evidenceLength;
+  Object.assign(task, { phase: snapshot.phase, gate: snapshot.gate, status: snapshot.status, updatedAt: snapshot.updatedAt });
+};
+
+/**
+ * One human confirmation of a small-track task records two approvals in one step: G0 (→ plan), then G1 with a source
+ * marking the combined confirmation (→ build). Both records keep `buildBoundary` and every G2 check unchanged.
+ */
+const approveCombinedConfirmation = (root, state, task, source, recordedAt) => {
+  if (combinedConfirmationDone(task)) return { task, nextAction: nextAction(task, root), idempotent: true };
+  assertGateWait(task, GATE.G0_CONFIRM);
+  assertGatePasses(root, state, task.id, GATE.G0_CONFIRM);
+  const snapshot = lifecycleSnapshot(task);
+  try {
+    task.evidence.push(approval(GATE.G0_CONFIRM, source, recordedAt));
+    transitionTask(state, task.id, PHASE.PLAN);
+    task.evidence.push(approval(GATE.G1_REVIEW, `${source}${SMALL_CHANGE_COMBINED_SOURCE_SUFFIX}`, recordedAt));
+    transitionTask(state, task.id, PHASE.BUILD);
+  } catch (error) {
+    restoreLifecycle(task, snapshot);
+    throw error;
+  }
+  return { task, nextAction: nextAction(task, root), idempotent: false };
+};
+
 /** Record the human approval of `gate` and advance the task; returns { task, nextAction, idempotent }. */
 export const approveAndAdvance = (root, state, taskId, gate, source, recordedAt = new Date().toISOString()) => {
   const task = ownEntry(state.tasks, taskId);
@@ -307,11 +375,13 @@ export const approveAndAdvance = (root, state, taskId, gate, source, recordedAt 
   if (CLOSED_TASK_STATUSES.includes(task.status) || task.handoff) throw new Error(`Terminal or handed-off task cannot approve ${gate}`);
   const target = ownEntry(GATE_TARGET, gate);
   if (!target) throw new Error(`Gate ${gate} cannot be approved`);
+  if (gate === GATE.G0_CONFIRM && combinedConfirmationApplies(root, task)) return approveCombinedConfirmation(root, state, task, source, recordedAt);
   if (task.phase === target) return { task, nextAction: nextAction(task, root), idempotent: true };
-  if (task.gate !== gate || task.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error(`Task must be blocked_on_user at ${gate}`);
-  const errors = checkGate(root, state, taskId, gate).filter(isError);
-  if (errors.length) throw new Error(errors.map((item) => item.message).join("; "));
-  task.evidence.push({ kind: EVIDENCE_KIND.APPROVAL, gate, result: EVIDENCE_RESULT.PASS, source, recordedAt });
+  assertGateWait(task, gate);
+  assertGatePasses(root, state, taskId, gate);
+  task.evidence.push(approval(gate, source, recordedAt));
+  // A loop-owned small-track task fell back to separate gates (SMALL_CHANGE_FALLBACK); from here it is standard.
+  if (gate === GATE.G0_CONFIRM) delete task.track;
   transitionTask(state, taskId, target);
   return { task, nextAction: nextAction(task, root), idempotent: false };
 };

@@ -12,7 +12,7 @@ try {
 requireLocalAuthority();
 const raw = process.argv.slice(2);
 const valueOptions = ["--root", "--status", "--limit", "--cursor", "--query", "--title", "--type", "--language", "--risk", "--area", "--mode", "--reason", "--source", "--to", "--kind", "--successor", "--label", "--resolution", "--result", "--gate", "--detail", "--summary", "--prevention", "--example", "--promotion", "--guidance", "--phase", "--priority", "--source-task", "--source-lesson", "--approved-by", "--switch-from", "--feature", "--depends-on", "--branch", "--owns", "--requires", "--base-commit", "--final-commit"];
-const parsed = parseArguments(raw, { valueOptions, booleanOptions: ["--include-archive"] });
+const parsed = parseArguments(raw, { valueOptions, booleanOptions: ["--include-archive", "--small", "--standard"] });
 const [group, action] = parsed.positionals;
 const command = commands[commandKey(group, action)];
 if (!command) throw new Error(USAGE);

@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { compileContextIn as compileContext } from "./context-fixture.js";
-import { ID_PATTERN, LOOP_PROVIDERS, WORKER_TAGS_MAX } from "../../src/model.js";
+import { ID_PATTERN, LOOP_PROVIDERS, SMALL_CHANGE_MAX_FILES, WORKER_TAGS_MAX } from "../../src/model.js";
+import { loadConfig as loadRuntimeConfig } from "../../src/context-runtime.js";
 import type { TaskState } from "../../src/model.js";
-import { defaultConfig, includedRuleFiles, loadProjectConfig, resolveEffectiveConfig, resolveProfiles, validateLoopConfig, validateProfile } from "../../src/profiles.js";
+import { defaultConfig, includedRuleFiles, loadProjectConfig, resolveEffectiveConfig, resolveProfiles, validateLoopConfig, validateProfile, validateProjectConfig } from "../../src/profiles.js";
 
 const task: TaskState = {
   id: "ctx", title: "Context", type: "infra", phase: "build", gate: "G2_codereview", status: "active", language: "en", risk: "normal", areas: ["root"], branch: "—",
@@ -15,6 +16,47 @@ const task: TaskState = {
 
 test("default configuration exposes no gate auto-pass surface", () => {
   assert.equal("gates" in defaultConfig(), false);
+  assert.deepEqual(defaultConfig().smallChange, { enabled: false, maxFiles: SMALL_CHANGE_MAX_FILES.DEFAULT }, "the small track is opt-in");
+});
+
+test("smallChange is validated alike by the TS validator, the runtime reader and the config schema", () => {
+  const { smallChange: _omitted, ...withoutKey } = defaultConfig();
+  assert.equal("smallChange" in validateProjectConfig(withoutKey), false, "an absent key stays absent");
+  assert.deepEqual(validateProjectConfig({ ...withoutKey, smallChange: { enabled: true } }).smallChange, { enabled: true, maxFiles: SMALL_CHANGE_MAX_FILES.DEFAULT });
+  assert.deepEqual(validateProjectConfig({ ...withoutKey, smallChange: { maxFiles: SMALL_CHANGE_MAX_FILES.MAX } }).smallChange, { enabled: false, maxFiles: SMALL_CHANGE_MAX_FILES.MAX });
+  const invalid = [
+    { enabled: "yes" }, { maxFiles: SMALL_CHANGE_MAX_FILES.MIN - 1 }, { maxFiles: SMALL_CHANGE_MAX_FILES.MAX + 1 }, { maxFiles: 2.5 },
+    { enabled: true, gates: "auto" }, [], "on"
+  ];
+  for (const value of invalid) assert.throws(() => validateProjectConfig({ ...withoutKey, smallChange: value }), /config\.smallChange/, JSON.stringify(value));
+  const root = mkdtempSync(join(tmpdir(), "aidlc-small-config-"));
+  try {
+    mkdirSync(join(root, ".agents"));
+    assert.deepEqual(loadRuntimeConfig(root).smallChange, { enabled: false, maxFiles: SMALL_CHANGE_MAX_FILES.DEFAULT }, "no config file reads as disabled");
+    writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ ...withoutKey, smallChange: { enabled: true, maxFiles: 5 } }));
+    assert.deepEqual(loadRuntimeConfig(root).smallChange, { enabled: true, maxFiles: 5 });
+    assert.deepEqual(loadProjectConfig(root).smallChange, { enabled: true, maxFiles: 5 });
+    writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ ...withoutKey, smallChange: { enabled: true, maxFiles: 0 } }));
+    assert.throws(() => loadRuntimeConfig(root), /config\.smallChange\.maxFiles/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+  const schema = JSON.parse(readFileSync("assets/aidlc/schemas/config.schema.json", "utf8")).properties.smallChange;
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(Object.keys(schema.properties), ["enabled", "maxFiles"]);
+  assert.equal(schema.properties.maxFiles.minimum, SMALL_CHANGE_MAX_FILES.MIN);
+  assert.equal(schema.properties.maxFiles.maximum, SMALL_CHANGE_MAX_FILES.MAX);
+});
+
+test("the phase packet header and canonical state show a small track, and a standard packet is unchanged", () => {
+  const root = mkdtempSync(join(tmpdir(), "aidlc-context-track-"));
+  try {
+    const config = defaultConfig(); config.context.maxChars = 16_000;
+    const standard = compileContext(root, config, task, "build").content;
+    assert.match(standard, /^mode: standard$/m);
+    assert.doesNotMatch(standard, /"track"/);
+    const small = compileContext(root, config, { ...task, track: "small" }, "build").content;
+    assert.match(small, /^mode: standard · track: small$/m);
+    assert.match(small, /"track": "small"/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("loop provider validation uses the shared enumeration and deterministic messages", () => {

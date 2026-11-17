@@ -4,9 +4,9 @@
  */
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, normalize, resolve } from "node:path";
-import { loadMemoryRegistry, nextAction, selectAgenticMemory } from "./store.mjs";
+import { isSmallTrack, loadMemoryRegistry, nextAction, parseSmallChangeConfig, selectAgenticMemory } from "./store.mjs";
 import { resolveTaskRuntimeRead } from "./task-runtime.mjs";
-import { CONTEXT_MAX_CHARS, CONTEXT_MODE, ITEM_STATUS, PHASE, PHASES, REQUIREMENT_MAX_BYTES, RISK_LEVEL, RISK_LEVELS, WORK_ITEM_PROVIDERS } from "./constants/index.mjs";
+import { CONTEXT_MAX_CHARS, CONTEXT_MODE, ITEM_STATUS, PHASE, PHASES, REQUIREMENT_MAX_BYTES, RISK_LEVEL, RISK_LEVELS, TASK_TRACK, WORK_ITEM_PROVIDERS } from "./constants/index.mjs";
 
 const separator = process.platform === "win32" ? "\\" : "/";
 
@@ -38,6 +38,9 @@ export const command = (value, label) => {
   if (typeof item.command !== "string" || !item.command || isAbsolute(item.command)) throw new Error(`${label}.command must be a non-absolute executable name`);
   return { command: item.command, args: strings(item.args ?? [], `${label}.args`) };
 };
+
+/** Validated `config.smallChange` (absent = disabled); shared by the installed runtime and the TypeScript validator. */
+export const smallChange = (value) => parseSmallChangeConfig(value);
 
 export const commands = (value, label) => value === undefined ? {} : Object.fromEntries(Object.entries(object(value, label)).map(([key, item]) => [key, command(item, `${label}.${key}`)]));
 
@@ -82,7 +85,7 @@ export const loadConfig = (root) => {
     specs: { roots: strings(object(item.specs ?? {}, "config.specs").roots ?? [], "config.specs.roots").map((entry) => safeRelative(entry, "config.specs.roots")) },
     commands: commands(item.commands, "config.commands"),
     rules: { include: strings(object(item.rules ?? {}, "config.rules").include ?? [], "config.rules.include").map((entry) => safeRelative(entry, "config.rules.include")) },
-    risk: { default: riskDefault }, context: { maxChars },
+    risk: { default: riskDefault }, context: { maxChars }, smallChange: smallChange(item.smallChange),
     mcp: item.mcp?.enabled === true ? { enabled: true, endpoint: typeof item.mcp.endpoint === "string" ? item.mcp.endpoint : undefined, workspace: typeof item.mcp.workspace === "string" ? item.mcp.workspace : undefined, tokenEnv: typeof item.mcp.tokenEnv === "string" ? item.mcp.tokenEnv : undefined, pollMs: Number.isInteger(item.mcp.pollMs) ? item.mcp.pollMs : undefined, providers: Array.isArray(item.mcp.providers) ? item.mcp.providers.filter((provider) => WORK_ITEM_PROVIDERS.includes(provider)) : [] } : { enabled: false }
   };
 };
@@ -155,7 +158,7 @@ export const compileContext = (root, task, phase = task.phase, options = {}) => 
   const profiles = effective.profiles;
   const rules = includedRuleFiles(root, effective.rules.include);
   if (options.itemId && !task.tasks.some((item) => item.id === options.itemId)) throw new Error(`Unknown task item: ${options.itemId}`);
-  const compact = JSON.stringify({ id: task.id, title: task.title, type: task.type, phase: task.phase, gate: task.gate, status: task.status, risk: task.risk, areas: task.areas, handoff: task.handoff, closure: task.closure, predecessorTaskId: task.predecessorTaskId, successorTaskId: task.successorTaskId, decisions: task.decisions.map(({ id, label, status }) => ({ id, label, status })), tasks: options.itemId ? task.tasks.filter((item) => item.id === options.itemId) : task.tasks, evidence: requiredEvidence(task), lessonDisposition: task.lessonDisposition, artifacts: task.artifacts }, null, 2);
+  const compact = JSON.stringify({ id: task.id, title: task.title, type: task.type, phase: task.phase, gate: task.gate, status: task.status, risk: task.risk, track: task.track, areas: task.areas, handoff: task.handoff, closure: task.closure, predecessorTaskId: task.predecessorTaskId, successorTaskId: task.successorTaskId, decisions: task.decisions.map(({ id, label, status }) => ({ id, label, status })), tasks: options.itemId ? task.tasks.filter((item) => item.id === options.itemId) : task.tasks, evidence: requiredEvidence(task), lessonDisposition: task.lessonDisposition, artifacts: task.artifacts }, null, 2);
   const actionableItems = options.itemId ? task.tasks.filter((item) => item.status === ITEM_STATUS.IN_PROGRESS || item.status === ITEM_STATUS.TODO).map((item) => item.id) : [];
   const invariants = [options.itemId ? `- Focused item context does not narrow the workplan: actionable items are ${actionableItems.join(", ") || "none"}; after this item, execute nextAction immediately.` : "", "- Continue after a non-terminal transition or item/evidence mutation; yield only at a human gate, real blocker, or completion.", "- Item completion is progress for commentary, never a final response while nextAction is run_phase.", "- Never omit approved decisions, spec anchors, safety constraints, or applicable verification evidence.", "- Agents may run configured build/test/lint commands, but workflow installation and upgrades remain human-only npm/npx operations."].filter(Boolean).join("\n");
   const phasePath = join(resolve(root), ".agents/aidlc", phase === PHASE.DONE ? "phase-wrap.md" : `phase-${phase}.md`);
@@ -167,7 +170,7 @@ export const compileContext = (root, task, phase = task.phase, options = {}) => 
     try { cursor = resolveTaskRuntimeRead(root, task.id, "requirement.md"); } catch { throw new Error("Unsafe requirement path"); }
     if (existsSync(cursor)) { const requirement = readFileSync(cursor, "utf8"); if (Buffer.byteLength(requirement) > REQUIREMENT_MAX_BYTES) throw new Error("Requirement exceeds intake limit"); intake = `## User requirement\n${requirement}`; }
   }
-  let content = [`# AI-DLC phase packet — ${phase}`, `mode: ${options.mode ?? CONTEXT_MODE.STANDARD}${options.itemId ? ` · item: ${options.itemId}` : ""}`, "## Next action / stop contract", JSON.stringify(nextAction(task, root), (key, value) => key === "action" ? undefined : value, 2), "## Phase contract", phaseContract, ...(intake ? [intake] : []), "## Canonical task state", compact, "## Resolved profiles", profiles.map((item) => JSON.stringify({ id: item.id, topology: item.topology, discovery: item.discovery, specs: item.specs, commands: item.commands })).join("\n"), "## Effective project configuration", JSON.stringify({ discovery: effective.discovery, specs: effective.specs, commands: effective.commands, risk: effective.risk, context: effective.context }, null, 2), "## Invariants", invariants].join("\n\n");
+  let content = [`# AI-DLC phase packet — ${phase}`, `mode: ${options.mode ?? CONTEXT_MODE.STANDARD}${isSmallTrack(task) ? ` · track: ${TASK_TRACK.SMALL}` : ""}${options.itemId ? ` · item: ${options.itemId}` : ""}`, "## Next action / stop contract", JSON.stringify(nextAction(task, root), (key, value) => key === "action" ? undefined : value, 2), "## Phase contract", phaseContract, ...(intake ? [intake] : []), "## Canonical task state", compact, "## Resolved profiles", profiles.map((item) => JSON.stringify({ id: item.id, topology: item.topology, discovery: item.discovery, specs: item.specs, commands: item.commands })).join("\n"), "## Effective project configuration", JSON.stringify({ discovery: effective.discovery, specs: effective.specs, commands: effective.commands, risk: effective.risk, context: effective.context }, null, 2), "## Invariants", invariants].join("\n\n");
   if (content.length > config.context.maxChars) throw new Error("Context budget is too small for the full phase contract, next action, canonical task state, and mandatory invariants");
   const omittedRules = [];
   for (const path of rules) {

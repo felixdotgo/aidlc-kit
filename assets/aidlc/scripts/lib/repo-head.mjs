@@ -1,6 +1,7 @@
 /**
  * Resolve the repository HEAD commit for lifecycle wrappers (state.mjs, remote-state.mjs).
- * The lifecycle core never runs git; wrappers call this and then store.mjs#recordTaskCommit.
+ * The lifecycle core does not resolve HEAD (its only git call is the read-only small-track diff in core/small-change.mjs);
+ * wrappers call this and then store.mjs#recordTaskCommit.
  */
 import { execFileSync } from "node:child_process";
 

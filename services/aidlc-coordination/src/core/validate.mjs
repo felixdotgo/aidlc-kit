@@ -6,7 +6,7 @@ import { isAbsolute, normalize } from "node:path";
 import {
   CLOSED_TASK_STATUSES, DECISION_STATUS, DECISION_STATUSES, EVIDENCE_KIND, EVIDENCE_KINDS, EVIDENCE_RESULTS, GATE, GATES, ID_PATTERN,
   ITEM_STATUSES, LANGUAGES, LESSON_DISPOSITION, LESSON_DISPOSITIONS, HANDOFF_KINDS, PHASE, PHASES, RISK_LEVELS,
-  SUPPORTED_STATE_SCHEMA_VERSIONS, TASK_COMMIT_FIELDS, TASK_STATUS, TASK_STATUSES, TASK_TYPES, TERMINAL_TASK_STATUSES
+  SUPPORTED_STATE_SCHEMA_VERSIONS, TASK_COMMIT_FIELDS, TASK_STATUS, TASK_STATUSES, TASK_TRACKS, TASK_TYPES, TERMINAL_TASK_STATUSES
 } from "../constants/index.mjs";
 import { archiveRecordPath } from "./archive.mjs";
 import { readyTaskItems } from "./items.mjs";
@@ -58,6 +58,7 @@ const assertTaskIdentity = (id, task) => {
   if (!LANGUAGES.includes(task.language) || !RISK_LEVELS.includes(task.risk) || invalidAreas(task.areas)) {
     throw new Error(`Invalid task language, risk, or areas: ${id}`);
   }
+  if (task.track !== undefined && !TASK_TRACKS.includes(task.track)) throw new Error(`Invalid task track: ${id}`);
 };
 
 const invalidDecision = (item) => {

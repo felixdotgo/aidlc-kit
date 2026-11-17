@@ -33,6 +33,7 @@ import {
   setDecision,
   setItem,
   setTaskStatus,
+  setTaskTrackStandard,
   splitCsv
 } from "./store.mjs";
 import { headCommit } from "./repo-head.mjs";
@@ -50,7 +51,7 @@ import {
 
 /** Usage text printed for an unknown command. */
 export const USAGE =
-  "Usage: state.mjs state migrate | task create|show|list|find|next|ready|status|item|transition|archive|handoff|close|supersede|reopen | " +
+  "Usage: state.mjs state migrate | task create|show|list|find|next|ready|status|item|transition|archive|handoff|close|supersede|reopen|track | " +
   "feature create|show|ready|link | decision set | evidence add | lesson record|none|search|rebuild | memory list|promote|retire | gate approve";
 
 const FEATURE_SCHEMA_VERSION = 1;
@@ -59,6 +60,12 @@ const DEFAULT_SEARCH_LIMIT = 5;
 const DEFAULT_CURSOR = 0;
 const DEFAULT_MEMORY_SCOPE = "*";
 const DEFAULT_MEMORY_PRIORITY = 50;
+/** `task create` flag requesting the opt-in small track. */
+const SMALL_FLAG = "--small";
+/** `task track` flag moving a task to the standard track. */
+const STANDARD_FLAG = "--standard";
+/** Evidence source of a track change when `--source` is absent. */
+const TRACK_COMMAND_SOURCE = "task track";
 
 /** Command table key for a group and action. */
 export const commandKey = (group, action) => `${group ?? ""} ${action ?? ""}`;
@@ -181,13 +188,23 @@ const createTaskCommand = ({ root, state, parsed, id, now, persist, respond }) =
       return Boolean(feature);
     } : undefined,
     baseCommit: option(parsed, "--base-commit") ?? headCommit(root),
-    switchFrom: splitCsv(option(parsed, "--switch-from"))
+    switchFrom: splitCsv(option(parsed, "--switch-from")),
+    small: parsed.flags.has(SMALL_FLAG),
+    root
   }, now());
   if (feature) {
     feature.tasks.push({ id, dependsOn: splitCsv(option(parsed, "--depends-on")) ?? [] });
     saveFeature(root, feature, state);
   }
   persist([task, ...acknowledged]);
+  respond(task);
+};
+
+/** `task track <task-id> --standard`: leave the small track while the task is still in clarify. */
+const trackCommand = ({ state, parsed, id, now, persist, respond }) => {
+  if (!parsed.flags.has(STANDARD_FLAG)) throw new Error(`task track requires ${STANDARD_FLAG}`);
+  const task = setTaskTrackStandard(state, id, option(parsed, "--source") ?? TRACK_COMMAND_SOURCE, now());
+  persist([task]);
   respond(task);
 };
 
@@ -453,6 +470,7 @@ export const commands = {
     schema: {
       minPositionals: 3,
       valueOptions: ["--title", "--type", "--language", "--risk", "--area", "--switch-from", "--feature", "--depends-on", "--base-commit"],
+      booleanOptions: [SMALL_FLAG],
       requiredOptions: ["--title"]
     },
     lock: true,
@@ -500,6 +518,11 @@ export const commands = {
     schema: { minPositionals: 3, valueOptions: ["--to", "--reason", "--source"], requiredOptions: ["--to", "--reason", "--source"] },
     lock: true,
     run: reopenCommand
+  },
+  [commandKey(CLI_GROUP.TASK, CLI_ACTION.TRACK)]: {
+    schema: { minPositionals: 3, maxPositionals: 3, valueOptions: ["--source"], booleanOptions: [STANDARD_FLAG], usage: "task track requires <task-id> --standard" },
+    lock: true,
+    run: trackCommand
   },
   [commandKey(CLI_GROUP.TASK, CLI_ACTION.STATUS)]: {
     schema: { minPositionals: 3, valueOptions: ["--status", "--mode", "--reason", "--source"], requiredOptions: ["--status"] },

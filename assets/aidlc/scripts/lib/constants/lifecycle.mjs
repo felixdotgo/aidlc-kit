@@ -101,6 +101,25 @@ export const RISK_LEVEL = Object.freeze(/** @type {const} */ ({
 }));
 export const RISK_LEVELS = Object.freeze(Object.values(RISK_LEVEL));
 
+/** Task tracks. A task without a `track` field is standard; only the opt-in small track is ever written. */
+export const TASK_TRACK = Object.freeze(/** @type {const} */ ({
+  STANDARD: "standard",
+  SMALL: "small",
+}));
+export const TASK_TRACKS = Object.freeze(Object.values(TASK_TRACK));
+/** Risk levels a small-track task may carry. */
+export const SMALL_TRACK_RISK_LEVELS = Object.freeze([RISK_LEVEL.LOW, RISK_LEVEL.NORMAL]);
+/** Bounds and default of `config.smallChange.maxFiles`. */
+export const SMALL_CHANGE_MAX_FILES = Object.freeze({ MIN: 1, DEFAULT: 3, MAX: 20 });
+/** Appended to the human source of the Approve plan record that a small-track confirmation also writes. */
+export const SMALL_CHANGE_COMBINED_SOURCE_SUFFIX = " (small change: combined confirmation)";
+/** Project-relative path prefixes a small change may never touch (workflow installation and shipped schemas). */
+export const SMALL_CHANGE_FORBIDDEN_PREFIXES = Object.freeze([".agents/", "assets/aidlc/schemas/"]);
+/** Directory names that mark a migration path; a small change may not touch a path containing one. */
+export const SMALL_CHANGE_MIGRATION_SEGMENTS = Object.freeze(["migrations", "migration", "migrate"]);
+/** Lifecycle data the workflow writes for the task itself; never counted in the small-change diff. */
+export const SMALL_CHANGE_IGNORED_PREFIXES = Object.freeze([".agents/data/"]);
+
 /** Task artifact languages. */
 export const LANGUAGE = Object.freeze(/** @type {const} */ ({
   VI: "vi",
@@ -165,6 +184,10 @@ export const DIAGNOSTIC_CODE = Object.freeze(/** @type {const} */ ({
   STOP_ALLOWED: "STOP_ALLOWED",
   LESSON_INDEX_STALE: "LESSON_INDEX_STALE",
   RENDER_FAILED: "RENDER_FAILED",
+  SMALL_CHANGE_COMBINED: "SMALL_CHANGE_COMBINED",
+  SMALL_CHANGE_FALLBACK: "SMALL_CHANGE_FALLBACK",
+  SMALL_CHANGE_INELIGIBLE: "SMALL_CHANGE_INELIGIBLE",
+  SMALL_CHANGE_EXCEEDED: "SMALL_CHANGE_EXCEEDED",
 }));
 export const DIAGNOSTIC_CODES = Object.freeze(Object.values(DIAGNOSTIC_CODE));
 

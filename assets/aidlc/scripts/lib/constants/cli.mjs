@@ -46,6 +46,7 @@ export const CLI_ACTION = Object.freeze(/** @type {const} */ ({
   SHOW: "show",
   STATUS: "status",
   SUPERSEDE: "supersede",
+  TRACK: "track",
   TRANSITION: "transition",
   VALIDATE: "validate",
 }));

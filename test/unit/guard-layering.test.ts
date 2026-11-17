@@ -178,7 +178,7 @@ test("guard: every CORE_COPIES pair is byte-identical with no extra file on the 
 
 /** Lines longer than the limit that are human text. Key: file, then the 1-based line number. */
 const LONG_LINE_ALLOWLIST: readonly { file: string; line: number; reason: string }[] = [
-  { file: `${CONSTANTS}/cli.mjs`, line: 89, reason: "one user-facing explanation sentence, kept on one line" }
+  { file: `${CONSTANTS}/cli.mjs`, line: 90, reason: "one user-facing explanation sentence, kept on one line" }
 ];
 
 test(`guard: refactored modules have no line longer than ${MAX_LINE_LENGTH} characters`, () => {

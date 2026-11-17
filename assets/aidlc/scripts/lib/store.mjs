@@ -25,7 +25,7 @@ export {
 export { isLegacyG2Wait, legacyG2WaitSource, migrateState, stampLegacyG2Waits } from "./core/migrate.mjs";
 export {
   acknowledgeSwitch, addEvidence, assertFeaturePrerequisites, completeItem, createTask, linkFeatureTask, normalizeTitle, recordTaskCommit,
-  setDecision, setItem, setTaskStatus, splitCsv, upsertFeatureMember
+  setDecision, setItem, setTaskStatus, setTaskTrackStandard, splitCsv, upsertFeatureMember
 } from "./core/mutations.mjs";
 export { nextAction } from "./core/next-action.mjs";
 export { COMMAND_PLACEHOLDER, LIFECYCLE_COMMAND, formatCommand, formatRemoteCommand, rewriteLocalCommandsInText } from "./core/commands.mjs";
@@ -33,5 +33,9 @@ export { lessonIndexPath, memoryRegistryPath, stateLockPath, statePath } from ".
 export { emptyState, loadState, loadTask, saveState } from "./core/persist.mjs";
 export { formatDiagnostics, formatGateView, gateView, renderViews, renderWorkplan, workplanScope } from "./core/render.mjs";
 export { digest, ownEntry, setOwnEntry, terminal } from "./core/shared.mjs";
+export {
+  combinedConfirmationApplies, isLoopOwnedTask, isSmallChangeForbiddenPath, isSmallTrack, parseSmallChangeConfig, readSmallChangeConfig,
+  smallChangePaths, smallTrackIneligibility
+} from "./core/small-change.mjs";
 export { listTaskSummaries } from "./core/task-list.mjs";
 export { validateState } from "./core/validate.mjs";

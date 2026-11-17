@@ -9,6 +9,7 @@ This file is the compact kernel contract. Project customization lives under `.ag
 3. Classify the request as `NEW`, `RESUME`, `SWITCH`, or `OFF-WORKFLOW`.
    - A requested feature, bug fix, or project change is `NEW` unless canonical state already contains the matching unfinished task; a read-only explanation or inspection is `OFF-WORKFLOW`.
    - Bootstrap `NEW` with the exact user-supplied canonical ID when present: run `state.mjs task create <id> --title <title>`, then execute the clarify phase. `task next` applies only after canonical state exists. Pass a short one-line `--title` (≤ 100 characters; never the full description) — `task create` normalizes it anyway (markdown markers stripped, cut at a word boundary, never rejected). When the user supplies no ID, derive a short kebab-case slug (lowercase letters, digits, hyphens, ≤ 48 characters; it must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, e.g. `fix-login-retry`) and reuse that exact ID for the whole lifecycle.
+   - Add `--small` to `task create` only when `.agents/config.json` sets `smallChange.enabled`, the user asks for a small or quick change that fits in `smallChange.maxFiles` files, risk is `low` or `normal`, and no schema, migration, or `.agents/` change is expected. Never for loop or fleet work.
    - For `SWITCH`, preserve the current task. If it has a durable handoff, ask the user to reopen the Approve plan step, close it, or create a fresh successor at Confirm requirements and then supersede it; never mark failed work `done` or inherit approvals into the successor.
    - Multiple tasks may be actionable at once; each lead/conversation follows one task via `task next <task-id>`, and gates are per-task. `task create` accepts an optional `--switch-from <task-id,...>` acknowledgement that records a resume-marker diagnostic on each named task (which must be actionable) without pausing or mutating their lifecycles; it is provenance, not a precondition. Tasks touching overlapping project paths are coordinated by humans, as in fleet mode; the Approve plan check reports such overlaps as a `PARTITION_CROSS_TASK` warning.
 4. For a task, request only its current phase packet with `node .agents/aidlc/scripts/context.mjs <task-id> --phase <phase>`. Do not load every workflow file.
@@ -24,7 +25,7 @@ On `resume <task-id>` in a reopened conversation, first read `task next` and `ta
 
 ## Review steps
 
-- **Confirm requirements** (`G0_confirm`): the user confirms requirements and scope.
+- **Confirm requirements** (`G0_confirm`): the user confirms requirements and scope. For a small-track task it also covers the design and build items, and the one confirmation records Approve plan too.
 - **Approve plan** (`G1_review`): the user resolves every design decision and approves the plan.
 - **Review implementation** (`G2_codereview`): verification and adversarial review have run; the user reviews the implementation.
 
@@ -32,7 +33,7 @@ Use these English names in user-facing communication and keep gate IDs for comma
 
 Before presenting a gate, run `node .agents/aidlc/scripts/gate-check.mjs <task-id> --gate <gate>`, set the validated wait with `node .agents/aidlc/scripts/state.mjs task status <task-id> --status blocked_on_user`, render the task artifact when the phase requires it, then run `node .agents/aidlc/scripts/gate-view.mjs <task-id>` and relay that output verbatim. Structural errors must be fixed. If Review implementation cannot pass or a repair bound is exhausted, record diagnostic evidence and use `task handoff`; do not set `blocked_on_user` or suggest gate approval. Semantic fidelity remains an LLM/human responsibility. Never mark work complete without executable evidence.
 
-Transitions are enforced by the state machine. A gate may not be skipped, and unresolved decisions block build. Review implementation always requires human approval.
+Transitions are enforced by the state machine. A gate may not be skipped, and unresolved decisions block build. Review implementation always requires human approval and is never combined; a small-track change that outgrows its limits (`SMALL_CHANGE_EXCEEDED`) goes back to Approve plan through `task handoff` and `task reopen <task-id> --to plan`.
 
 ## Quality contract
 

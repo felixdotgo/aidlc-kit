@@ -15,6 +15,10 @@ When independent, read-only index or ambiguity checks exist, use the shared orch
 
 Explicit approval is a user message that says yes to this gate (for example "ok", "approve"). Resolving questions or requesting changes is NOT approval. Then — and only then — run `node .agents/aidlc/scripts/state.mjs gate approve <task-id> --gate G0_confirm --source <the-user-approval-message>`, parse the returned `nextAction`, and execute its `run_phase` command before emitting any final response. Continue into `plan` until Approve plan or a real blocker; never invent approval. If the user instead requests changes, revise the intent while the task waits, or cancel the wait explicitly with `task status <task-id> --status active --mode audited --reason <what-changed> --source <the-user-message>`.
 
+## Small-track task (`track: small` in the packet header)
+
+Before step 5, also follow `phase-plan.md` steps 1–5: write the design, set every decision, add every build item with `--owns`, and render the workplan. The Confirm requirements check then also runs the Approve plan checks, and every decision must be resolved first. The gate view states that one confirmation approves the requirements AND the plan; the same `gate approve --gate G0_confirm` records both approvals and moves the task to `build`. If the check reports `SMALL_CHANGE_INELIGIBLE`, run `state.mjs task track <task-id> --standard` and continue as a standard task.
+
 Read-only questions remain off-workflow. The task language is set here and retained throughout the lifecycle.
 
 Post-condition: a teammate with no chat context can understand the problem and scope; every affected area has an indexed source or explicitly says `none indexed`.

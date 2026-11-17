@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import type { TaskState, WorkflowState } from "../../src/model.js";
 import { validateState } from "../../src/state.js";
@@ -39,7 +42,35 @@ test("createTask builds the default task, normalises the title and adds it to th
   assert.equal(task.createdAt, AT);
   assert.equal(task.updatedAt, AT);
   assert.equal("featureId" in task, false);
+  assert.equal("track" in task, false, "a standard task carries no track field");
   assert.doesNotThrow(() => validateState(state));
+});
+
+test("createTask --small needs the enabled config, local authority and low or normal risk, naming each unmet condition", () => {
+  const root = mkdtempSync(join(tmpdir(), "aidlc-small-create-"));
+  const enable = (smallChange: unknown) => writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ schemaVersion: 2, smallChange }));
+  try {
+    mkdirSync(join(root, ".agents"));
+    const state = emptyState();
+    assert.throws(() => createTask(state, { id: "s0", title: "T", small: true, root }), /task create --small is not allowed: smallChange\.enabled is not true/, "no config");
+    enable({ enabled: false });
+    assert.throws(() => createTask(state, { id: "s0", title: "T", small: true, root }), /smallChange\.enabled is not true/, "disabled");
+    enable({ enabled: true });
+    assert.throws(() => createTask(state, { id: "s0", title: "T", small: true, root, risk: "high" }), /risk high is above low\/normal/);
+    assert.throws(() => createTask(state, { id: "s0", title: "T", small: true, root, risk: "regulated" }), /risk regulated/);
+    const previous = process.env.AIDLC_FLEET_URL;
+    process.env.AIDLC_FLEET_URL = "https://fleet.example/mcp";
+    try {
+      assert.throws(() => createTask(state, { id: "s0", title: "T", small: true, root }), /lifecycle authority is fleet/);
+    } finally {
+      if (previous === undefined) delete process.env.AIDLC_FLEET_URL; else process.env.AIDLC_FLEET_URL = previous;
+    }
+    assert.equal(state.tasks.s0, undefined, "a refused create writes nothing");
+    assert.equal(createTask(state, { id: "s1", title: "T", small: true, root, risk: "low" }, AT).task.track, "small");
+    assert.equal(createTask(state, { id: "s2", title: "T", small: true, root }, AT).task.track, "small");
+    assert.equal("track" in createTask(state, { id: "s3", title: "T", root }, AT).task, false);
+    assert.doesNotThrow(() => validateState(state));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("createTask applies explicit fields, the feature id and the base commit", () => {

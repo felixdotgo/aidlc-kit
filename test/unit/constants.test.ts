@@ -36,6 +36,7 @@ test("every schema enum with a constant equals the derived list in value and ord
     TASK_STATUSES: constants.TASK_STATUSES,
     LANGUAGES: constants.LANGUAGES,
     RISK_LEVELS: constants.RISK_LEVELS,
+    TASK_TRACKS: constants.TASK_TRACKS,
     HANDOFF_KINDS: constants.HANDOFF_KINDS,
     EVIDENCE_KINDS: constants.EVIDENCE_KINDS,
     EVIDENCE_RESULTS: constants.EVIDENCE_RESULTS,

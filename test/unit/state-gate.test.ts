@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,8 @@ import { approveAndAdvance, checkGate, gateView } from "../../src/state.js";
 import { WORKER_TAGS_MAX } from "../../src/model.js";
 import type { TaskState, WorkflowState } from "../../src/model.js";
 import { acquireStateLock, closeTask, handoffTask, legacyG2WaitSource, nextAction, recordNoLessons, reopenTask, renderWorkplan, stampLegacyG2Waits, stateLockPath, supersedeTask, transitionTask, validateState } from "../../src/state.js";
+// @ts-ignore -- dependency-free canonical implementation, typed here as untyped.
+import * as smallCore from "../../assets/aidlc/scripts/lib/store.mjs";
 
 const task = (): TaskState => ({
   id: "2026-0001-test", title: "Test task", type: "infra", phase: "clarify", gate: "G0_confirm", status: "active", language: "en", risk: "normal",
@@ -518,4 +521,261 @@ test("assignWorkers pairs items with the least-loaded unused worker carrying eve
   assert.deepEqual(core.assignWorkers([{ id: "a", requires: ["gpu"] }], workers, { w2: 2, w3: 1 }).assigned, [{ itemId: "a", workerId: "w3" }], "the least-loaded eligible worker wins");
   assert.deepEqual(core.assignWorkers([{ id: "a", requires: ["gpu"] }], workers, { w2: 1, w3: 1 }).assigned, [{ itemId: "a", workerId: "w2" }], "ties keep roster order");
   assert.match(core.noEligibleWorkerError("t", [{ id: "d", requires: ["tpu", "gpu"] }]).message, /build item d \(requires tpu, gpu\)/);
+});
+
+/* Small-change track: one human confirmation at Confirm requirements also records Approve plan. */
+const { buildBoundary, formatGateView, setTaskTrackStandard }: any = smallCore;
+const INTENT_TEXT = "## 📋 Problem\nx\n## 🗺️ Affected areas\nx\n## 💭 Assumptions\nx\n## ❓ Open questions\nnone\n## 🎯 Scope\nx\n";
+const DESIGN_TEXT = "## 🧩 Solution per affected area\nx\n## 📌 Spec traceability\nx\n## 🔗 Cross-service contracts\nnone\n## ⚠️ Risks / edge cases\nx\n";
+const COMBINED_AT = "2026-01-01T00:00:01.000Z";
+
+/** A small-track task waiting at Confirm requirements with intent, design, workplan and a resolved decision. */
+const smallFixture = (smallChange: unknown = { enabled: true }) => {
+  const root = mkdtempSync(join(tmpdir(), "aidlc-small-"));
+  const current = task();
+  current.track = "small"; current.status = "blocked_on_user"; current.decisions[0]!.status = "approved"; current.tasks[0]!.ownedPaths = ["src"];
+  mkdirSync(join(root, ".agents/data/tasks", current.id), { recursive: true });
+  writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ schemaVersion: 2, smallChange }));
+  writeFileSync(join(root, current.artifacts.intent!), INTENT_TEXT);
+  writeFileSync(join(root, current.artifacts.design!), DESIGN_TEXT);
+  writeFileSync(join(root, current.artifacts.workplan!), "# Workplan\n");
+  const state: WorkflowState = { schemaVersion: 4, tasks: { [current.id]: current }, archive: {} };
+  return { root, current, state };
+};
+const codes = (diagnostics: Array<{ code: string; level: string }>, level?: string): string[] =>
+  diagnostics.filter((item) => level === undefined || item.level === level).map((item) => item.code);
+const approvals = (current: TaskState) => current.evidence.filter((item) => item.kind === "approval");
+const withEnv = <T>(name: string, value: string, run: () => T): T => {
+  const previous = process.env[name];
+  process.env[name] = value;
+  try { return run(); } finally { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; }
+};
+
+test("state validation accepts a task with or without track and rejects an unknown track", () => {
+  const current = task();
+  assert.doesNotThrow(() => validateState({ schemaVersion: 4, tasks: { [current.id]: current }, archive: {} }));
+  current.track = "small";
+  assert.doesNotThrow(() => validateState({ schemaVersion: 4, tasks: { [current.id]: current }, archive: {} }));
+  (current as unknown as { track: string }).track = "tiny";
+  assert.throws(() => validateState({ schemaVersion: 4, tasks: { [current.id]: current }, archive: {} }), /Invalid task track/);
+});
+
+test("small track: the Confirm requirements check also runs every Approve plan check", () => {
+  const { root, current, state } = smallFixture();
+  try {
+    const passing = checkGate(root, state, current.id, "G0_confirm");
+    assert.deepEqual(codes(passing, "ERROR"), []);
+    assert.ok(codes(passing).includes("SMALL_CHANGE_COMBINED"));
+    assert.equal(passing.at(-1)?.code, "GATE_OK");
+    current.decisions[0]!.status = "unresolved";
+    assert.ok(codes(checkGate(root, state, current.id, "G0_confirm"), "ERROR").includes("UNRESOLVED_DECISION"));
+    current.decisions[0]!.status = "approved";
+    writeFileSync(join(root, current.artifacts.design!), "## 🧩 Solution per affected area\nx\n");
+    assert.ok(codes(checkGate(root, state, current.id, "G0_confirm"), "ERROR").includes("DESIGN_HEADING"));
+    rmSync(join(root, current.artifacts.design!));
+    const missing = checkGate(root, state, current.id, "G0_confirm");
+    assert.deepEqual(codes(missing, "ERROR"), ["ARTIFACT_MISSING"]);
+    assert.match(missing.find((item) => item.code === "ARTIFACT_MISSING")!.message, /design\.md/);
+    delete current.tasks[0]!.ownedPaths;
+    assert.ok(codes(checkGate(root, state, current.id, "G0_confirm"), "WARN").includes("PARTITION_SCOPE"));
+    delete current.track;
+    assert.deepEqual(codes(checkGate(root, state, current.id, "G0_confirm"), "ERROR"), [], "a standard Confirm requirements check is unchanged");
+    assert.equal(codes(checkGate(root, state, current.id, "G0_confirm")).includes("SMALL_CHANGE_COMBINED"), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("small track: Confirm requirements fails with a conversion hint once the small-track conditions no longer hold", () => {
+  const cases = [
+    { label: "config disabled", smallChange: { enabled: false }, risk: "normal", fleet: false },
+    { label: "enabled omitted", smallChange: {}, risk: "low", fleet: false },
+    { label: "risk raised", smallChange: { enabled: true }, risk: "high", fleet: false },
+    { label: "fleet authority", smallChange: { enabled: true }, risk: "normal", fleet: true }
+  ] as const;
+  for (const { label, smallChange, risk, fleet } of cases) {
+    const { root, current, state } = smallFixture(smallChange);
+    try {
+      current.risk = risk;
+      const check = () => checkGate(root, state, current.id, "G0_confirm");
+      const diagnostics = fleet ? withEnv("AIDLC_FLEET_URL", "https://fleet.example/mcp", check) : check();
+      const error = diagnostics.find((item) => item.code === "SMALL_CHANGE_INELIGIBLE");
+      assert.equal(error?.level, "ERROR", label);
+      assert.match(error!.message, new RegExp(`task track ${current.id} --standard`), label);
+      const approve = () => approveAndAdvance(root, state, current.id, "G0_confirm", "ok", COMBINED_AT);
+      assert.throws(() => (fleet ? withEnv("AIDLC_FLEET_URL", "https://fleet.example/mcp", approve) : approve()), /small track no longer applies/, label);
+      assert.equal(current.evidence.length, 0, label);
+      assert.equal(current.phase, "clarify", label);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  const { root, current, state } = smallFixture();
+  try {
+    writeFileSync(join(root, ".agents/config.json"), "{ corrupt");
+    assert.ok(codes(checkGate(root, state, current.id, "G0_confirm"), "ERROR").includes("SMALL_CHANGE_INELIGIBLE"), "a corrupt config reads as disabled");
+    rmSync(join(root, ".agents/config.json"));
+    assert.ok(codes(checkGate(root, state, current.id, "G0_confirm"), "ERROR").includes("SMALL_CHANGE_INELIGIBLE"), "a missing config reads as disabled");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("small track: one approval records G0 and G1, lands in build and stays idempotent", () => {
+  const { root, current, state } = smallFixture();
+  try {
+    const view = gateView(current, checkGate(root, state, current.id, "G0_confirm"));
+    assert.match(view.title, /Confirm requirements \+ Approve plan \(small change\)/);
+    assert.match(view.action, /approve the plan/);
+    assert.match(view.action, /Review implementation still needs its own approval/);
+    assert.equal(view.track, "small");
+    assert.deepEqual(view.approves, ["G0_confirm", "G1_review"]);
+    assert.match(formatGateView(current, checkGate(root, state, current.id, "G0_confirm")), /Approve plan \(small change\)/);
+    const first = approveAndAdvance(root, state, current.id, "G0_confirm", "ok", COMBINED_AT);
+    assert.equal(first.idempotent, false);
+    assert.equal(current.phase, "build"); assert.equal(current.gate, "G2_codereview"); assert.equal(current.status, "active");
+    assert.deepEqual(approvals(current), [
+      { kind: "approval", gate: "G0_confirm", result: "pass", source: "ok", recordedAt: COMBINED_AT },
+      { kind: "approval", gate: "G1_review", result: "pass", source: "ok (small change: combined confirmation)", recordedAt: COMBINED_AT }
+    ]);
+    assert.equal(buildBoundary(current), 1);
+    assert.equal(first.nextAction.classification, "run_phase");
+    assert.equal(first.nextAction.phase, "build");
+    assert.doesNotThrow(() => validateState(state));
+    const again = approveAndAdvance(root, state, current.id, "G0_confirm", "ok again", "2026-01-01T00:00:02.000Z");
+    assert.equal(again.idempotent, true);
+    const plan = approveAndAdvance(root, state, current.id, "G1_review", "approve", "2026-01-01T00:00:03.000Z");
+    assert.equal(plan.idempotent, true);
+    assert.equal(approvals(current).length, 2, "repeats record nothing");
+    assert.equal(current.track, "small", "the task keeps its track for the Review implementation guard");
+    assert.throws(() => approveAndAdvance(root, state, current.id, "G2_codereview", "ok", "2026-01-01T00:00:04.000Z"), /blocked_on_user at G2_codereview/, "Review implementation is never combined");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("small track: a standard task at Confirm requirements still advances only to plan", () => {
+  const { root, current, state } = smallFixture();
+  try {
+    delete current.track;
+    const view = gateView(current, checkGate(root, state, current.id, "G0_confirm"));
+    assert.equal(view.title, "Review step · Confirm requirements");
+    assert.equal("track" in view, false);
+    approveAndAdvance(root, state, current.id, "G0_confirm", "ok", COMBINED_AT);
+    assert.equal(current.phase, "plan");
+    assert.deepEqual(approvals(current).map((item) => item.gate), ["G0_confirm"]);
+    assert.equal("track" in current, false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("small track: task track --standard converts only while in clarify", () => {
+  const { root, current, state } = smallFixture();
+  try {
+    setTaskTrackStandard(state, current.id, "user asked for a full plan", COMBINED_AT);
+    assert.equal("track" in current, false);
+    assert.match(current.evidence.at(-1)!.detail!, /Converted to the standard track/);
+    const evidenceCount = current.evidence.length;
+    setTaskTrackStandard(state, current.id, "repeat", COMBINED_AT);
+    assert.equal(current.evidence.length, evidenceCount, "an already-standard task is unchanged");
+    approveAndAdvance(root, state, current.id, "G0_confirm", "ok", COMBINED_AT);
+    assert.equal(current.phase, "plan", "the converted task needs a separate Approve plan");
+    current.track = "small";
+    assert.throws(() => setTaskTrackStandard(state, current.id, "late", COMBINED_AT), /only in clarify/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("small track: a loop-owned task falls back to separate approvals with a warning", () => {
+  const { root, current, state } = smallFixture();
+  try {
+    mkdirSync(join(root, ".agents/data/tasks", current.id, "runtime"), { recursive: true });
+    writeFileSync(join(root, ".agents/data/tasks", current.id, "runtime/intake.json"), "{}");
+    rmSync(join(root, current.artifacts.design!));
+    const diagnostics = checkGate(root, state, current.id, "G0_confirm");
+    assert.deepEqual(codes(diagnostics, "ERROR"), [], "plan checks are not part of the fallback");
+    assert.ok(codes(diagnostics, "WARN").includes("SMALL_CHANGE_FALLBACK"));
+    assert.equal(codes(diagnostics).includes("SMALL_CHANGE_COMBINED"), false);
+    assert.equal(gateView(current, diagnostics).title, "Review step · Confirm requirements");
+    approveAndAdvance(root, state, current.id, "G0_confirm", "ok", COMBINED_AT);
+    assert.equal(current.phase, "plan");
+    assert.deepEqual(approvals(current).map((item) => item.gate), ["G0_confirm"]);
+    assert.equal("track" in current, false, "from here the task is standard");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("small track: reopening the plan returns the task to the standard track", () => {
+  const current = task(); current.track = "small"; current.phase = "build"; current.gate = "G2_codereview"; current.decisions[0]!.status = "approved";
+  current.evidence.push({ kind: "approval", gate: "G1_review", source: "ok (small change: combined confirmation)", result: "pass", recordedAt: COMBINED_AT });
+  const state: WorkflowState = { schemaVersion: 4, tasks: { [current.id]: current }, archive: {} };
+  handoffTask(state, current.id, "structural_change", "Outgrew the small track", "review", "2026-01-01T00:00:02.000Z");
+  reopenTask(state, current.id, "plan", "Needs a full plan", "user", "2026-01-01T00:00:03.000Z");
+  assert.equal(current.gate, "G1_review");
+  assert.equal("track" in current, false);
+});
+
+const GIT_IDENTITY = ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "-c", "commit.gpgsign=false"];
+const git = (root: string, ...args: string[]): string =>
+  execFileSync("git", [...GIT_IDENTITY, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+/** A small-track task ready for Review implementation in a fresh git repository whose base commit holds the config and artifacts. */
+const smallBuildFixture = (maxFiles: number) => {
+  const fixture = smallFixture({ enabled: true, maxFiles });
+  const { root, current } = fixture;
+  mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "src/a.txt"), "a\n");
+  git(root, "init", "-q");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "base");
+  current.baseCommit = git(root, "rev-parse", "HEAD");
+  current.phase = "build"; current.gate = "G2_codereview"; current.tasks[0]!.status = "done";
+  current.evidence.push(
+    { kind: "approval", gate: "G0_confirm", source: "ok", result: "pass", recordedAt: COMBINED_AT },
+    { kind: "approval", gate: "G1_review", source: "ok (small change: combined confirmation)", result: "pass", recordedAt: COMBINED_AT },
+    { kind: "test", source: "npm test", result: "pass", recordedAt: "2026-01-01T00:00:02.000Z" },
+    { kind: "review", source: "diff review", result: "pass", recordedAt: "2026-01-01T00:00:03.000Z" }
+  );
+  return fixture;
+};
+const g2Exceeded = (root: string, state: WorkflowState, id: string) =>
+  checkGate(root, state, id, "G2_codereview").filter((item) => item.code === "SMALL_CHANGE_EXCEEDED");
+
+test("small track: Review implementation passes while the change stays within the configured file limit", () => {
+  const { root, current, state } = smallBuildFixture(2);
+  try {
+    writeFileSync(join(root, "src/a.txt"), "changed\n");
+    writeFileSync(join(root, "src/b.txt"), "new\n");
+    writeFileSync(join(root, current.artifacts.workplan!), "# Workplan (rewritten)\n");
+    const diagnostics = checkGate(root, state, current.id, "G2_codereview");
+    assert.deepEqual(codes(diagnostics, "ERROR"), [], "two files, and lifecycle data under .agents/data is not counted");
+    assert.equal(diagnostics.at(-1)?.code, "GATE_OK");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("small track: Review implementation fails when the change outgrows the track", () => {
+  const { root, current, state } = smallBuildFixture(2);
+  try {
+    for (const name of ["a", "b", "c"]) writeFileSync(join(root, `src/${name}.txt`), `${name} changed\n`);
+    const [overLimit] = g2Exceeded(root, state, current.id);
+    assert.equal(overLimit?.level, "ERROR");
+    assert.match(overLimit!.message, /3 files changed, more than smallChange\.maxFiles 2/);
+    assert.match(overLimit!.message, new RegExp(`task reopen ${current.id} --to plan`));
+    delete current.track;
+    assert.deepEqual(g2Exceeded(root, state, current.id), [], "a standard task has no file limit");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("small track: Review implementation fails on protected and migration paths", () => {
+  for (const path of [".agents/config.json", "assets/aidlc/schemas/state.schema.json", "db/migrations/001.sql"]) {
+    const { root, current, state } = smallBuildFixture(3);
+    try {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), "{}\n");
+      const [forbidden] = g2Exceeded(root, state, current.id);
+      assert.ok(forbidden?.message.includes(`protected paths changed: ${path}`), `${path}: ${forbidden?.message}`);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test("small track: Review implementation fails closed when the diff cannot be computed", () => {
+  const { root, current, state } = smallBuildFixture(3);
+  try {
+    delete current.baseCommit;
+    assert.match(g2Exceeded(root, state, current.id)[0]?.message ?? "", /cannot be computed \(the task has no baseCommit\)/);
+    current.baseCommit = "0".repeat(40);
+    assert.match(g2Exceeded(root, state, current.id)[0]?.message ?? "", /cannot be computed/, "unknown base commit");
+    rmSync(join(root, ".git"), { recursive: true, force: true });
+    current.baseCommit = "a".repeat(40);
+    assert.match(g2Exceeded(root, state, current.id)[0]?.message ?? "", /cannot be computed/, "not a git repository");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { CONTEXT_MAX_CHARS, ID_PATTERN, LOOP_LIMIT_BOUNDS, LOOP_MODE, LOOP_MODES, LOOP_POLL_MS, LOOP_PROVIDERS, MCP_POLL_MS, OPENCODE_MODEL_PATTERN, PHASES, PROVIDER, RISK_LEVEL, RISK_LEVELS, STATE_MUTATION_MODE, TRACKER_PROVIDER, TRACKER_WORKFLOWS, WORK_ITEM_PROVIDER, WORKER_TAGS_MAX } from "./model.js";
+import { CONTEXT_MAX_CHARS, SMALL_CHANGE_MAX_FILES, ID_PATTERN, LOOP_LIMIT_BOUNDS, LOOP_MODE, LOOP_MODES, LOOP_POLL_MS, LOOP_PROVIDERS, MCP_POLL_MS, OPENCODE_MODEL_PATTERN, PHASES, PROVIDER, RISK_LEVEL, RISK_LEVELS, STATE_MUTATION_MODE, TRACKER_PROVIDER, TRACKER_WORKFLOWS, WORK_ITEM_PROVIDER, WORKER_TAGS_MAX } from "./model.js";
 import * as runtime from "./context-runtime.js";
 import type { AgentId, LoopConfig, LoopAgent, LoopLimits, LoopProviderEntry, LoopWorkerEntry, McpConfig, Profile, ProjectConfig, RiskLevel, StateMutationMode, TrackerConfig } from "./model.js";
 
@@ -143,7 +143,8 @@ export const defaultConfig = (): ProjectConfig => ({
   context: { maxChars: CONTEXT_MAX_CHARS.DEFAULT },
   agentState: {},
   mcp: { enabled: false },
-  loop: { mode: LOOP_MODE.OFF }
+  loop: { mode: LOOP_MODE.OFF },
+  smallChange: { enabled: false, maxFiles: SMALL_CHANGE_MAX_FILES.DEFAULT }
 });
 
 /** Validates and normalizes a parsed `.agents/config.json` value. */
@@ -178,7 +179,8 @@ export const validateProjectConfig = (value: unknown): ProjectConfig => {
     agentState,
     tracker: tracker(item.tracker),
     mcp: mcp(item.mcp),
-    loop: validateLoopConfig(item.loop)
+    loop: validateLoopConfig(item.loop),
+    ...(item.smallChange === undefined ? {} : { smallChange: runtime.smallChange(item.smallChange) })
   };
 };
 
