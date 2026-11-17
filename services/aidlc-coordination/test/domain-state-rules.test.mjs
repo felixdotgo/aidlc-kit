@@ -102,6 +102,13 @@ test("lead policy refuses any non-standard track in fleet state", () => {
   assert.doesNotThrow(() => assertLeadTransitions(emptyState(), withTask(task)));
   assert.doesNotThrow(() => assertLeadTransitions(emptyState(), withTask({ ...task, track: "standard" })));
   assert.doesNotThrow(() => assertLeadTransitions(withTask(task), withTask({ ...task, track: "standard" })));
+  // A stale non-standard task does not block writes to other tasks, but changing it keeps the rule, and clearing the track is allowed.
+  const old = { ...task, id: "OLD", track: "small" };
+  const stored = { ...emptyState(), tasks: { OLD: old } };
+  assert.doesNotThrow(() => assertLeadTransitions(stored, { ...stored, tasks: { OLD: old, T1: task } }));
+  assert.throws(() => assertLeadTransitions(stored, { ...stored, tasks: { OLD: { ...old, title: "Changed" } } }), refused);
+  const { track, ...cleared } = old;
+  assert.doesNotThrow(() => assertLeadTransitions(stored, { ...stored, tasks: { OLD: cleared } }));
 });
 
 test("stateMutationResponse stamps the next revision with injected time and resolved action root", () => {

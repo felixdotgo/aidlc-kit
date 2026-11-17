@@ -170,12 +170,13 @@ export const rejectLeadApprovals = (before, after) => {
       throw new Error("lead credential cannot record gate approval evidence");
   }
 };
-const SMALL_TRACK_REFUSED_MESSAGE = "fleet tasks cannot use the small track; create the task without --small";
+const SMALL_TRACK_REFUSED_MESSAGE = "fleet tasks cannot use the small track; create the task without --small, or write it without a track";
 /** A lead credential may only create tasks at G0, finish wrapped tasks, or recover a rejected G1 handoff. */
 export const assertLeadTransitions = (before, after) => {
   for (const [taskId, task] of Object.entries(after.tasks ?? {})) {
-    if (task.track !== undefined && task.track !== TASK_TRACK.STANDARD) throw new Error(SMALL_TRACK_REFUSED_MESSAGE);
     const previous = before.tasks?.[taskId];
+    // Only tasks this write creates or changes are checked, so a stale non-standard task cannot block writes to others.
+    if ((!previous || !same(task, previous)) && task.track !== undefined && task.track !== TASK_TRACK.STANDARD) throw new Error(SMALL_TRACK_REFUSED_MESSAGE);
     if (!previous) {
       if (
         task.phase !== PHASE.CLARIFY ||
