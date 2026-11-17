@@ -337,14 +337,10 @@ const combinedConfirmationDone = (task) => {
   return task.phase === PHASE.BUILD && hasApproval(task, GATE.G0_CONFIRM) && hasApproval(task, GATE.G1_REVIEW);
 };
 
-/** Fields the combined confirmation changes, so a failure part-way restores the task unchanged. */
-const lifecycleSnapshot = (task) => ({
-  phase: task.phase, gate: task.gate, status: task.status, updatedAt: task.updatedAt, evidenceLength: task.evidence.length
-});
-
-const restoreLifecycle = (task, snapshot) => {
-  task.evidence.length = snapshot.evidenceLength;
-  Object.assign(task, { phase: snapshot.phase, gate: snapshot.gate, status: snapshot.status, updatedAt: snapshot.updatedAt });
+/** Restore `task` in place to `snapshot` (a deep copy taken before the combined confirmation), dropping any added key. */
+const restoreTask = (task, snapshot) => {
+  for (const key of Object.keys(task)) delete task[key];
+  Object.assign(task, snapshot);
 };
 
 /**
@@ -355,14 +351,14 @@ const approveCombinedConfirmation = (root, state, task, source, recordedAt) => {
   if (combinedConfirmationDone(task)) return { task, nextAction: nextAction(task, root), idempotent: true };
   assertGateWait(task, GATE.G0_CONFIRM);
   assertGatePasses(root, state, task.id, GATE.G0_CONFIRM);
-  const snapshot = lifecycleSnapshot(task);
+  const snapshot = structuredClone(task);
   try {
     task.evidence.push(approval(GATE.G0_CONFIRM, source, recordedAt));
     transitionTask(state, task.id, PHASE.PLAN);
     task.evidence.push(approval(GATE.G1_REVIEW, `${source}${SMALL_CHANGE_COMBINED_SOURCE_SUFFIX}`, recordedAt));
     transitionTask(state, task.id, PHASE.BUILD);
   } catch (error) {
-    restoreLifecycle(task, snapshot);
+    restoreTask(task, snapshot);
     throw error;
   }
   return { task, nextAction: nextAction(task, root), idempotent: false };

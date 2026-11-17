@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,30 +47,73 @@ test("createTask builds the default task, normalises the title and adds it to th
   assert.doesNotThrow(() => validateState(state));
 });
 
+const GIT_IDENTITY = ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "-c", "commit.gpgsign=false"];
+const git = (root: string, ...args: string[]): string =>
+  execFileSync("git", [...GIT_IDENTITY, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+/** Commit everything in `root` and return the new HEAD. */
+const commitAll = (root: string): string => {
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "--allow-empty", "-m", "fixture");
+  return git(root, "rev-parse", "HEAD");
+};
+
 test("createTask --small needs the enabled config, local authority and low or normal risk, naming each unmet condition", () => {
   const root = mkdtempSync(join(tmpdir(), "aidlc-small-create-"));
   const enable = (smallChange: unknown) => writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ schemaVersion: 2, smallChange }));
   try {
     mkdirSync(join(root, ".agents"));
+    git(root, "init", "-q");
     const state = emptyState();
-    assert.throws(() => createTask(state, { id: "s0", title: "T", small: true, root }), /task create --small is not allowed: smallChange\.enabled is not true/, "no config");
+    let baseCommit = commitAll(root);
+    const small = (id: string, extra: Record<string, unknown> = {}) => createTask(state, { id, title: "T", small: true, root, baseCommit, ...extra }, AT);
+    assert.throws(() => small("s0"), /task create --small is not allowed: smallChange\.enabled is not true/, "no config");
     enable({ enabled: false });
-    assert.throws(() => createTask(state, { id: "s0", title: "T", small: true, root }), /smallChange\.enabled is not true/, "disabled");
+    baseCommit = commitAll(root);
+    assert.throws(() => small("s0"), /smallChange\.enabled is not true/, "disabled");
     enable({ enabled: true });
-    assert.throws(() => createTask(state, { id: "s0", title: "T", small: true, root, risk: "high" }), /risk high is above low\/normal/);
-    assert.throws(() => createTask(state, { id: "s0", title: "T", small: true, root, risk: "regulated" }), /risk regulated/);
+    baseCommit = commitAll(root);
+    assert.throws(() => small("s0", { risk: "high" }), /risk high is above low\/normal/);
+    assert.throws(() => small("s0", { risk: "regulated" }), /risk regulated/);
     const previous = process.env.AIDLC_FLEET_URL;
     process.env.AIDLC_FLEET_URL = "https://fleet.example/mcp";
     try {
-      assert.throws(() => createTask(state, { id: "s0", title: "T", small: true, root }), /lifecycle authority is fleet/);
+      assert.throws(() => small("s0"), /lifecycle authority is fleet/);
     } finally {
       if (previous === undefined) delete process.env.AIDLC_FLEET_URL; else process.env.AIDLC_FLEET_URL = previous;
     }
     assert.equal(state.tasks.s0, undefined, "a refused create writes nothing");
-    assert.equal(createTask(state, { id: "s1", title: "T", small: true, root, risk: "low" }, AT).task.track, "small");
-    assert.equal(createTask(state, { id: "s2", title: "T", small: true, root }, AT).task.track, "small");
+    assert.equal(small("s1", { risk: "low" }).task.track, "small");
+    assert.equal(small("s2").task.track, "small");
     assert.equal("track" in createTask(state, { id: "s3", title: "T", root }, AT).task, false);
     assert.doesNotThrow(() => validateState(state));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("createTask --small needs a resolvable base commit and a clean working tree outside lifecycle data", () => {
+  const root = mkdtempSync(join(tmpdir(), "aidlc-small-clean-"));
+  try {
+    mkdirSync(join(root, ".agents"));
+    writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ schemaVersion: 2, smallChange: { enabled: true } }));
+    const state = emptyState();
+    const small = (id: string, baseCommit: string | undefined) => createTask(state, { id, title: "T", small: true, root, baseCommit }, AT);
+    assert.throws(() => small("n0", undefined), /the project has no base commit \(not a git repository, or no commits yet\)/, "not a git repository");
+    git(root, "init", "-q");
+    assert.throws(() => small("n0", undefined), /no base commit/, "a repository without commits has no HEAD");
+    const base = commitAll(root);
+    assert.throws(() => small("n0", "f".repeat(40)), /base commit f{40} does not resolve to a commit/);
+    writeFileSync(join(root, "stray.txt"), "untracked\n");
+    assert.throws(() => small("n0", base), /working tree is not clean outside \.agents\/data\/ \(stray\.txt\); commit or stash first/, "untracked file");
+    rmSync(join(root, "stray.txt"));
+    writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ schemaVersion: 2, smallChange: { enabled: true, maxFiles: 9 } }));
+    assert.throws(() => small("n0", base), /not clean outside .*\.agents\/config\.json/, "uncommitted change");
+    git(root, "checkout", "--", ".agents/config.json");
+    writeFileSync(join(root, ".gitignore"), "ignored.log\n");
+    const ignoredBase = commitAll(root);
+    writeFileSync(join(root, "ignored.log"), "noise\n");
+    mkdirSync(join(root, ".agents/data/state"), { recursive: true });
+    writeFileSync(join(root, ".agents/data/state/aidlc-state.json"), "{}\n");
+    assert.equal(small("n1", ignoredBase).task.track, "small", "ignored files and lifecycle data do not make the tree dirty");
+    assert.throws(() => small("n2", base), /not clean outside .*\.gitignore/, "a base commit behind the working tree is refused");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

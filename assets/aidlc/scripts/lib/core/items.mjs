@@ -1,13 +1,15 @@
 /**
  * Responsibility: execution items of a task: dependency DAG and readiness, owned-path partition overlap and batch selection.
- * `loopPartitionStrict` is the only function here that reads the environment and the project config.
+ * `loopPartitionStrict` is the only function here that reads the environment and the project config (the small-change
+ * track in `small-change.mjs` reads them too).
  */
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute } from "node:path";
 import {
-  DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, ID_PATTERN, ITEM_STATUS, LOOP_MODE, OPEN_ITEM_STATUSES, SETTLED_ITEM_STATUSES,
+  DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, FLEET_ENABLED_FLAG, ID_PATTERN, ITEM_STATUS, LOOP_MODE, OPEN_ITEM_STATUSES, SETTLED_ITEM_STATUSES,
   TERMINAL_TASK_STATUSES, WORKER_TAGS_MAX
 } from "../constants/index.mjs";
+import { projectConfigPath } from "./paths.mjs";
 
 /** Defer reasons reported by `selectBuildBatch` and `assignWorkers`. */
 export const DEFER_REASON = Object.freeze({
@@ -17,10 +19,6 @@ export const DEFER_REASON = Object.freeze({
   CAPACITY: "capacity",
   NO_ELIGIBLE_WORKER: "no eligible worker"
 });
-/** Project-relative location of the project config read by `loopPartitionStrict`. */
-const PROJECT_CONFIG_SEGMENTS = Object.freeze([".agents", "config.json"]);
-/** Value of the fleet-enabled environment flag. */
-const FLEET_ENABLED_FLAG = "1";
 
 const hasDuplicates = (list) => new Set(list).size !== list.length;
 
@@ -219,12 +217,12 @@ export const crossTaskOverlapDiagnostics = (task, otherTasks = []) => {
 
 /** The partition check is strict when the loop is enabled: `loop.mode` local/fleet in the project config, or
  * running inside a fleet-enabled coordination service. A missing config means the default `off`; an
- * unreadable or corrupt config fails closed (strict). This is the only core function that touches
- * `process.env` and the project config. */
+ * unreadable or corrupt config fails closed (strict). Besides the small-change track (`small-change.mjs`), this is the
+ * only core code that reads `process.env` and the project config. */
 export const loopPartitionStrict = (root) => {
   if (process.env[ENV.MCP_FLEET_ENABLED] === FLEET_ENABLED_FLAG) return true;
   if (root === undefined) return false;
-  const path = join(resolve(root), ...PROJECT_CONFIG_SEGMENTS);
+  const path = projectConfigPath(root);
   if (!existsSync(path)) return false;
   try {
     const mode = JSON.parse(readFileSync(path, "utf8"))?.loop?.mode;

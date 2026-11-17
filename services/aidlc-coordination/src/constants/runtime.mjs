@@ -84,6 +84,8 @@ export const ENV = Object.freeze(/** @type {const} */ ({
   PATH: "PATH",
   PATHEXT: "PATHEXT",
 }));
+/** Value of `MCP_FLEET_ENABLED` that marks a fleet-enabled coordination service. */
+export const FLEET_ENABLED_FLAG = "1";
 
 /** Coordination service storage backends. */
 export const DATABASE_BACKEND = Object.freeze(/** @type {const} */ ({

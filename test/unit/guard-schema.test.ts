@@ -123,3 +123,10 @@ test("known gap: the state schema pins schemaVersion to one value while the code
   assert.equal(state.properties.schemaVersion.enum, undefined);
   assert.deepEqual(constants.SUPPORTED_STATE_SCHEMA_VERSIONS, [1, 2, 3, 4], "the code reads these older versions too; revisit this gap if the list changes");
 });
+
+test("guard: the config schema bounds of smallChange.maxFiles equal SMALL_CHANGE_MAX_FILES", () => {
+  const config = readSchema("config") as { properties: { smallChange: { properties: { maxFiles: { minimum: number; maximum: number } } } } };
+  const { maxFiles } = config.properties.smallChange.properties;
+  assert.equal(maxFiles.minimum, constants.SMALL_CHANGE_MAX_FILES.MIN);
+  assert.equal(maxFiles.maximum, constants.SMALL_CHANGE_MAX_FILES.MAX);
+});

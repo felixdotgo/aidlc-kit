@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -756,7 +756,8 @@ test("small track: Review implementation fails when the change outgrows the trac
 });
 
 test("small track: Review implementation fails on protected and migration paths", () => {
-  for (const path of [".agents/config.json", "assets/aidlc/schemas/state.schema.json", "db/migrations/001.sql"]) {
+  const paths = [".agents/config.json", "assets/aidlc/schemas/state.schema.json", "db/migrations/001.sql", "Migrations/001.cs", "db/Migrations/1.sql"];
+  for (const path of paths) {
     const { root, current, state } = smallBuildFixture(3);
     try {
       mkdirSync(join(root, path, ".."), { recursive: true });
@@ -765,6 +766,80 @@ test("small track: Review implementation fails on protected and migration paths"
       assert.ok(forbidden?.message.includes(`protected paths changed: ${path}`), `${path}: ${forbidden?.message}`);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
+});
+
+test("small track: migration directories match in any letter case; the other protected prefixes stay exact", () => {
+  const { isSmallChangeForbiddenPath }: any = smallCore;
+  for (const path of ["db/MIGRATIONS/1.sql", "Migrate/x.ts", "a/Migration/b/c.sql", ".agents/aidlc/x.md", "assets/aidlc/schemas/a.json"]) {
+    assert.equal(isSmallChangeForbiddenPath(path), true, path);
+  }
+  for (const path of [".Agents/aidlc/x.md", "Assets/aidlc/schemas/a.json", "src/migrations.ts", "docs/migration-guide.md"]) {
+    assert.equal(isSmallChangeForbiddenPath(path), false, path);
+  }
+});
+
+/** A small-track fixture whose `.agents/` is gitignored: config and workflow files are invisible to `git diff`. */
+const ignoredAgentsFixture = () => {
+  const fixture = smallFixture({ enabled: true, maxFiles: 3 });
+  const { root, current } = fixture;
+  writeFileSync(join(root, ".gitignore"), ".agents/\n");
+  mkdirSync(join(root, ".agents/aidlc/scripts"), { recursive: true });
+  writeFileSync(join(root, ".agents/aidlc/scripts/state.mjs"), "// installed\n");
+  mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "src/a.txt"), "a\n");
+  git(root, "init", "-q");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "base");
+  current.baseCommit = git(root, "rev-parse", "HEAD");
+  const now = Date.now();
+  current.createdAt = new Date(now - 60_000).toISOString();
+  const before = new Date(now - 120_000);
+  for (const path of [".agents/config.json", ".agents/aidlc/scripts/state.mjs"]) utimesSync(join(root, path), before, before);
+  current.phase = "build"; current.gate = "G2_codereview"; current.tasks[0]!.status = "done";
+  current.evidence.push(
+    { kind: "approval", gate: "G0_confirm", source: "ok", result: "pass", recordedAt: COMBINED_AT },
+    { kind: "approval", gate: "G1_review", source: "ok (small change: combined confirmation)", result: "pass", recordedAt: COMBINED_AT },
+    { kind: "test", source: "npm test", result: "pass", recordedAt: "2026-01-01T00:00:02.000Z" },
+    { kind: "review", source: "diff review", result: "pass", recordedAt: "2026-01-01T00:00:03.000Z" }
+  );
+  return fixture;
+};
+
+test("small track: Review implementation sees gitignored protected files modified after the task was created", () => {
+  for (const path of [".agents/config.json", ".agents/aidlc/scripts/state.mjs"]) {
+    const { root, current, state } = ignoredAgentsFixture();
+    try {
+      writeFileSync(join(root, current.artifacts.workplan!), "# Workplan (rewritten)\n");
+      assert.deepEqual(g2Exceeded(root, state, current.id), [], "untouched ignored files and lifecycle data pass");
+      writeFileSync(join(root, path), path.endsWith(".json") ? JSON.stringify({ schemaVersion: 2, smallChange: { enabled: true, maxFiles: 20 } }) : "// edited\n");
+      const [forbidden] = g2Exceeded(root, state, current.id);
+      assert.ok(forbidden?.message.includes(`protected paths changed: ${path}`), `${path}: ${forbidden?.message}`);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+  const { root, current, state } = ignoredAgentsFixture();
+  try {
+    current.createdAt = "not a timestamp";
+    assert.match(g2Exceeded(root, state, current.id)[0]?.message ?? "", /cannot be computed \(the task has no valid createdAt\)/, "fails closed");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("small track: a failure inside the combined confirmation leaves the task byte-identical", () => {
+  const { root, current, state } = smallFixture();
+  try {
+    let phase = current.phase;
+    Object.defineProperty(current, "phase", {
+      configurable: true, enumerable: true,
+      get: () => phase,
+      set: (value) => { if (value === "build") throw new Error("injected transition failure"); phase = value; }
+    });
+    const before = JSON.stringify(current);
+    assert.throws(() => approveAndAdvance(root, state, current.id, "G0_confirm", "ok", COMBINED_AT), /injected transition failure/);
+    assert.equal(JSON.stringify(current), before);
+    assert.equal(current.phase, "clarify");
+    assert.equal(current.track, "small");
+    assert.deepEqual(approvals(current), []);
+    assert.equal(state.tasks[current.id], current);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("small track: Review implementation fails closed when the diff cannot be computed", () => {

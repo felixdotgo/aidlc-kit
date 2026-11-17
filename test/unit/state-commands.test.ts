@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import test from "node:test";
 
 const scriptPath = resolve("dist/assets/.agents/aidlc/scripts/state.mjs");
@@ -95,17 +95,33 @@ test("task item --requires round-trips worker tags through the CLI and is valida
   }
 });
 
+const GIT_IDENTITY = ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "-c", "commit.gpgsign=false"];
+const git = (root: string, ...args: string[]): string =>
+  execFileSync("git", [...GIT_IDENTITY, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+/** A scratch project in a git repository whose single commit holds a config with the small track enabled. */
+const smallScratch = (): string => {
+  const root = scratch();
+  writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ schemaVersion: 2, smallChange: { enabled: true } }));
+  git(root, "init", "-q");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "base");
+  return root;
+};
+const INTENT_TEXT = "## 📋 Problem\nx\n## 🗺️ Affected areas\nx\n## 💭 Assumptions\nx\n## ❓ Open questions\nnone\n## 🎯 Scope\nx\n";
+const DESIGN_TEXT = "## 🧩 Solution per affected area\nx\n## 📌 Spec traceability\nx\n## 🔗 Cross-service contracts\nnone\n## ⚠️ Risks / edge cases\nx\n";
+
 test("task create --small and task track --standard round-trip through the CLI", async () => {
   const { commands } = await load();
   assert.ok(commands["task create"].schema.booleanOptions.includes("--small"));
   assert.ok(commands["task track"].schema.booleanOptions.includes("--standard"));
-  const root = scratch();
+  const plain = scratch();
+  const root = smallScratch();
   const id = "2026-0003-small";
   try {
-    const disabled = run(root, ["task", "create", id, "--title", "Small task", "--small"]);
+    const disabled = run(plain, ["task", "create", id, "--title", "Small task", "--small"]);
     assert.notEqual(disabled.status, 0);
     assert.match(`${disabled.stdout}${disabled.stderr}`, /task create --small is not allowed: smallChange\.enabled is not true/);
-    writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ schemaVersion: 2, smallChange: { enabled: true } }));
+    assert.match(`${disabled.stdout}${disabled.stderr}`, /the project has no base commit/, "a project outside git is refused");
     const risky = run(root, ["task", "create", id, "--title", "Small task", "--small", "--risk", "high"]);
     assert.notEqual(risky.status, 0);
     assert.match(`${risky.stdout}${risky.stderr}`, /risk high is above low\/normal/);
@@ -119,6 +135,38 @@ test("task create --small and task track --standard round-trip through the CLI",
     assert.equal(converted.nextAction.classification, "run_phase");
     assert.equal("track" in ok(root, ["task", "show", id]).result, false);
     assert.equal("track" in ok(root, ["task", "create", "2026-0004-standard", "--title", "Standard task"]).result.task, false);
+  } finally {
+    rmSync(plain, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the combined small-track confirmation runs through the built state CLI", () => {
+  const root = smallScratch();
+  const id = "2026-0005-combined";
+  try {
+    ok(root, ["task", "create", id, "--title", "Combined task", "--small"]);
+    const artifacts = join(root, ".agents/data/tasks", id);
+    mkdirSync(artifacts, { recursive: true });
+    writeFileSync(join(artifacts, "intent.md"), INTENT_TEXT);
+    writeFileSync(join(artifacts, "design.md"), DESIGN_TEXT);
+    writeFileSync(join(artifacts, "workplan.md"), "# Workplan\n");
+    ok(root, ["task", "item", id, "T1", "--status", "todo", "--label", "Edit", "--owns", "src"]);
+    const early = run(root, ["gate", "approve", id, "--gate", "G0_confirm", "--source", "ok"]);
+    assert.notEqual(early.status, 0, "approval needs the validated gate wait");
+    assert.equal(ok(root, ["task", "status", id, "--status", "blocked_on_user"]).nextAction.classification, "await_user");
+    const approved = ok(root, ["gate", "approve", id, "--gate", "G0_confirm", "--source", "ok"]);
+    assert.equal(approved.result.idempotent, false);
+    assert.deepEqual([approved.result.task.phase, approved.result.task.gate, approved.result.task.status], ["build", "G2_codereview", "active"]);
+    const records = approved.result.task.evidence.filter((item: { kind: string }) => item.kind === "approval");
+    assert.deepEqual(records.map((item: { gate: string; source: string }) => [item.gate, item.source]), [
+      ["G0_confirm", "ok"], ["G1_review", "ok (small change: combined confirmation)"]
+    ]);
+    assert.equal(records[0].recordedAt, records[1].recordedAt);
+    assert.equal(approved.nextAction.classification, "run_phase");
+    const again = ok(root, ["gate", "approve", id, "--gate", "G0_confirm", "--source", "ok"]);
+    assert.equal(again.result.idempotent, true);
+    assert.equal(ok(root, ["task", "show", id]).result.evidence.filter((item: { kind: string }) => item.kind === "approval").length, 2);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

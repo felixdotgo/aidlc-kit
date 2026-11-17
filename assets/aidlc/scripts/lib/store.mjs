@@ -34,8 +34,8 @@ export { emptyState, loadState, loadTask, saveState } from "./core/persist.mjs";
 export { formatDiagnostics, formatGateView, gateView, renderViews, renderWorkplan, workplanScope } from "./core/render.mjs";
 export { digest, ownEntry, setOwnEntry, terminal } from "./core/shared.mjs";
 export {
-  combinedConfirmationApplies, isLoopOwnedTask, isSmallChangeForbiddenPath, isSmallTrack, parseSmallChangeConfig, readSmallChangeConfig,
-  smallChangePaths, smallTrackIneligibility
+  changedIgnoredProtectedPaths, combinedConfirmationApplies, isLoopOwnedTask, isSmallChangeForbiddenPath, isSmallTrack, parseSmallChangeConfig,
+  readSmallChangeConfig, smallChangePaths, smallTrackCreationBlockers, smallTrackIneligibility
 } from "./core/small-change.mjs";
 export { listTaskSummaries } from "./core/task-list.mjs";
 export { validateState } from "./core/validate.mjs";

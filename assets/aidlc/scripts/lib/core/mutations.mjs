@@ -11,7 +11,7 @@ import { checkGate } from "./gates.mjs";
 import { readyTaskItems } from "./items.mjs";
 import { nextAction } from "./next-action.mjs";
 import { COMMIT_PATTERN, ownEntry, setOwnEntry, terminal, text } from "./shared.mjs";
-import { isSmallTrack, smallTrackIneligibility } from "./small-change.mjs";
+import { isSmallTrack, smallTrackCreationBlockers, smallTrackIneligibility } from "./small-change.mjs";
 
 /** Title used when a requirement reduces to nothing usable. */
 const FALLBACK_TITLE = "Loop task";
@@ -95,7 +95,7 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
   const featureExists = typeof input.featureExists === "function" ? input.featureExists() : input.featureExists;
   if (featureId && featureExists === false) throw new Error(`Unknown feature: ${featureId}`);
   const risk = input.risk ?? RISK_LEVEL.NORMAL;
-  if (input.small === true) assertSmallTrackAllowed(input.root, risk);
+  if (input.small === true) assertSmallTrackAllowed(input.root, risk, input.baseCommit);
   const task = {
     id,
     title,
@@ -127,8 +127,9 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
   return { task, acknowledged };
 };
 
-const assertSmallTrackAllowed = (root, risk) => {
-  const reasons = smallTrackIneligibility(root, risk);
+/** Refuse `task create --small` with every unmet condition; the git checks run only for a small-track request. */
+const assertSmallTrackAllowed = (root, risk, baseCommit) => {
+  const reasons = [...smallTrackIneligibility(root, risk), ...smallTrackCreationBlockers(root, baseCommit)];
   if (reasons.length) throw new Error(`task create --small is not allowed: ${reasons.join("; ")}`);
 };
 
