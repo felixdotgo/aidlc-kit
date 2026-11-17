@@ -19,12 +19,25 @@ const ID_TOKEN = /[A-Za-z0-9._-]+/g;
 const LEGACY_OWNERSHIP_FILES = Object.freeze(["intake.json", "run.json"]);
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /**
- * A lifecycle script invocation: `node`, an optional (possibly quoted, possibly JSON-escaped) path ending in the script
- * name, then its command text up to an unescaped quote, a newline, or a JSON `\n` escape. A bare script name with no
- * `node` in front (prose, file listings) is not an invocation.
+ * One character of a script path: anything but whitespace, quotes, and backslashes; a JSON-escaped backslash pair
+ * (`\\`); or a lone raw backslash that does not start a JSON `\n` or `\"` escape. A backslash followed by a backslash
+ * can only be a pair, so every input has exactly one way to split into these units (no ambiguous backtracking).
+ */
+const PATH_UNIT = String.raw`(?:[^\s"'\\]|\\\\|\\(?![n"\\]))`;
+/** A path separator: `/`, a JSON-escaped `\\`, or a raw `\` (Windows paths built by `path.join`). */
+const PATH_SEPARATOR = String.raw`(?:/|\\\\|\\)`;
+/** An optional opening or closing quote, raw or JSON-escaped. */
+const OPTIONAL_QUOTE = String.raw`(?:\\?["'])?`;
+/** Command text after the script: up to an unescaped quote, a newline, or a JSON `\n` escape. */
+const COMMAND_TEXT = String.raw`((?:[^"\\\n]|\\[^n])*)`;
+/**
+ * A lifecycle script invocation: `node`, an optional (possibly quoted, possibly JSON-escaped, POSIX or Windows, with or
+ * without a drive letter) path ending in the script name, then its command text. A bare script name with no `node` in
+ * front (prose, file listings) is not an invocation.
  */
 const lifecycleInvocationPattern = (scripts) => new RegExp(
-  `(?<![A-Za-z0-9_-])node\\s+(?:\\\\?["'])?(?:[^\\s"'\\\\]*/)?(?:${scripts.map(escapeRegExp).join("|")})(?![A-Za-z0-9_.-])(?:\\\\?["'])?((?:[^"\\\\\\n]|\\\\[^n])*)`,
+  String.raw`(?<![A-Za-z0-9_-])node\s+` + OPTIONAL_QUOTE + `(?:${PATH_UNIT}*${PATH_SEPARATOR})?`
+    + `(?:${scripts.map(escapeRegExp).join("|")})` + String.raw`(?![A-Za-z0-9_.-])` + OPTIONAL_QUOTE + COMMAND_TEXT,
   "g"
 );
 

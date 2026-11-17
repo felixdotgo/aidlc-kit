@@ -388,7 +388,7 @@ The Claude Code adapter installs a `Stop` hook that runs the continuation guard 
 ```
 
 - `stop-guard.mjs` reads the hook input from stdin. It finds the conversation's task by a plain-text search of the transcript tail (at most 4 MiB).
-  - It looks for invocations of `state.mjs`, `task-next.mjs`, `context.mjs`, `gate-check.mjs`, or `gate-view.mjs`: `node`, an optional path, then the script name.
+  - It looks for invocations of `state.mjs`, `task-next.mjs`, `context.mjs`, `gate-check.mjs`, or `gate-view.mjs`: `node`, an optional path (quoted or not, with `/` or `\` separators and an optional drive letter), then the script name.
   - In each invocation, the first known task ID (active or archived, any status) is that command's subject.
   - The conversation's task is the subject of the latest invocation. It is chosen before its status is checked.
 - The guard blocks only when that task's next action is `run_phase` and the task is not loop-owned. Loop-owned means the local loop owns it, or a pre-runtime `loop-intake.json` or loop run record still exists for it.

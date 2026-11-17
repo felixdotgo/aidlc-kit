@@ -194,6 +194,33 @@ test("stop guard ignores task IDs that appear in tool output without a node invo
   });
 });
 
+test("stop guard ignores escaped bare script names in tool output after a quoted own invocation", () => {
+  for (const ownScript of ["/home/me/proj/.agents/aidlc/scripts/gate-view.mjs", String.raw`C:\Users\me\proj\.agents\aidlc\scripts\gate-view.mjs`]) {
+    withProject([waitingTask("mine"), actionableTask("other-task")], (root) => {
+      const transcript = writeTranscript(root, [
+        // An earlier invocation of other-task: if the own invocation below were missed, other-task would be driven and block.
+        bashLine("node .agents/aidlc/scripts/state.mjs task next other-task"),
+        bashLine(`node "${ownScript}" mine`),
+        JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "scripts: \"context.mjs\" other-task\n'state.mjs' task next other-task" }] } })
+      ]);
+      assertStops(runGuard(root, hookInput(transcript)));
+    });
+  }
+});
+
+test("stop guard matches Windows script paths in raw and JSON-escaped form", () => {
+  const commands = [String.raw`node "C:\Users\me\proj\.agents\aidlc\scripts\context.mjs" old-task --phase build`, String.raw`node .agents\aidlc\scripts\state.mjs task next old-task`];
+  for (const command of commands) {
+    for (const line of [command, bashLine(command)]) {
+      withProject([actionableTask("old-task")], (root) => {
+        const result = runGuard(root, hookInput(writeTranscript(root, [line])));
+        assert.equal(result.status, 2, line);
+        assert.match(result.stderr, /"taskId":"old-task"/);
+      });
+    }
+  }
+});
+
 test("stop guard exits 0 when the latest-mentioned task is done", () => {
   const closed = { ...waitingTask("closed-task"), phase: "done", gate: "none", status: "done" };
   withProject([actionableTask("alpha-task"), closed], (root) => {
