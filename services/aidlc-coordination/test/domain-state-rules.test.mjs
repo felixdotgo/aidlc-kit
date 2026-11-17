@@ -93,6 +93,17 @@ test("lead policy refuses approvals and phase changes but allows a new task at G
   assert.throws(() => assertLeadTransitions(withTask(task), emptyState()), /active fleet task cannot be removed/);
 });
 
+test("lead policy refuses any non-standard track in fleet state", () => {
+  const refused = /fleet tasks cannot use the small track/;
+  assert.throws(() => assertLeadTransitions(emptyState(), withTask({ ...task, track: "small" })), refused);
+  assert.throws(() => assertLeadTransitions(withTask(task), withTask({ ...task, track: "small" })), refused);
+  // An unknown value is refused by this same rule (anything other than standard).
+  assert.throws(() => assertLeadTransitions(emptyState(), withTask({ ...task, track: "bogus" })), refused);
+  assert.doesNotThrow(() => assertLeadTransitions(emptyState(), withTask(task)));
+  assert.doesNotThrow(() => assertLeadTransitions(emptyState(), withTask({ ...task, track: "standard" })));
+  assert.doesNotThrow(() => assertLeadTransitions(withTask(task), withTask({ ...task, track: "standard" })));
+});
+
 test("stateMutationResponse stamps the next revision with injected time and resolved action root", () => {
   const next = applyStateCommand(current, { type: "upsertTask", taskId: "T1", task });
   const { revision, updatedAt, response } = stateMutationResponse("w", current, next, "/workspace/project", "2026-04-05T06:07:08.000Z");

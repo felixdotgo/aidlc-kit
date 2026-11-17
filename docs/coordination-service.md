@@ -63,7 +63,7 @@ docker compose --env-file .env --profile fleet -f services/aidlc-coordination/co
 
 **Roles.**
 
-- Lead credential: advances lifecycle state only while holding the current task epoch.
+- Lead credential: advances lifecycle state only while holding the current task epoch. The small track (`task create --small`) is local-only: the CLI refuses it under fleet authority and the service rejects any lead-written task whose `track` is not `standard`.
 - Worker credentials: claim, checkpoint, and report assigned jobs; never mutate lifecycle state or approve gates.
 - Reviewer credential: reads pending gate snapshots and records a later explicit human approval against the snapshot and current revision.
 - When the database, Git remote, or reviewer is unavailable, the run waits or fails closed; never a local fallback.

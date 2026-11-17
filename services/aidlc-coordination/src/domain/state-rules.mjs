@@ -16,6 +16,7 @@ import {
   STATE_COMMAND,
   STATE_SCHEMA_VERSION,
   TASK_STATUS,
+  TASK_TRACK,
   TERMINAL_TASK_STATUSES,
 } from "../constants/index.mjs";
 
@@ -169,9 +170,11 @@ export const rejectLeadApprovals = (before, after) => {
       throw new Error("lead credential cannot record gate approval evidence");
   }
 };
+const SMALL_TRACK_REFUSED_MESSAGE = "fleet tasks cannot use the small track; create the task without --small";
 /** A lead credential may only create tasks at G0, finish wrapped tasks, or recover a rejected G1 handoff. */
 export const assertLeadTransitions = (before, after) => {
   for (const [taskId, task] of Object.entries(after.tasks ?? {})) {
+    if (task.track !== undefined && task.track !== TASK_TRACK.STANDARD) throw new Error(SMALL_TRACK_REFUSED_MESSAGE);
     const previous = before.tasks?.[taskId];
     if (!previous) {
       if (
