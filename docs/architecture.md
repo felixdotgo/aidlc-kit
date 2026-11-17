@@ -96,7 +96,7 @@ Every variant is a wrapper around the same data: the canonical task state (inclu
 | `intake.json`, `requirement.md` | loop intake | loop ownership and the requirement text |
 | `workers/index.json`, `workers/<assignment>.log` | local and fleet workers | container index and raw output |
 
-`.agents/data/loop/` holds only daemon and process state: `daemon.lock`, `daemon.log`, `daemon.stop`, the global `ui-events.jsonl`, `ui.json`/`cli.json`, task leases (`<id>.lease`), the lead checkpoint (`<id>.supervisor.json`). A `<id>.gate-receipt.json` from an earlier version is an obsolete leftover that can be deleted. Both directories are operational: never committed, handed off, or clean-checked, and the installer's `.agents/.gitignore` excludes them. Files written by versions before this layout are read in place and moved by `aidlc-kit loop migrate-data` or the daemon at start ([Command reference](./command-reference.md#loop)).
+`.agents/data/loop/` holds only daemon and process state: `daemon.lock`, `daemon.log`, `daemon.stop`, the global `ui-events.jsonl`, `ui.json`/`cli.json`, task leases (`<id>.lease`), the lead checkpoint (`<id>.supervisor.json`). A `<id>.gate-receipt.json` from an earlier version is an obsolete leftover that can be deleted. Both directories are operational: never committed, handed off, or clean-checked, and the installer's `.agents/.gitignore` excludes them. Files written by versions before this layout are not read by any reader; `aidlc-kit loop migrate-data` or the daemon at start moves them ([Command reference](./command-reference.md#loop)).
 
 **Agent support.**
 

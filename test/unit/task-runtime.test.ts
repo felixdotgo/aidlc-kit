@@ -36,7 +36,7 @@ test("runtime paths live under .agents/data/tasks/<id>/runtime and map every leg
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("reads prefer the runtime file, fall back to the legacy file, and refuse symlinked components", { skip: process.platform === "win32" }, async () => {
+test("reads resolve to the runtime file only (legacy data is invisible until migrated) and refuse symlinked components", { skip: process.platform === "win32" }, async () => {
   const { resolveTaskRuntimeRead, taskRuntimePath, legacyTaskRuntimePath, ensureTaskRuntimeDir } = await load();
   const root = fixture();
   try {
@@ -44,12 +44,12 @@ test("reads prefer the runtime file, fall back to the legacy file, and refuse sy
     assert.equal(resolveTaskRuntimeRead(root, "t", "run.json"), current, "nothing exists: the current path (for a clean ENOENT)");
     mkdirSync(join(root, ".agents/data/loop"), { recursive: true });
     writeFileSync(legacy, "{}");
-    assert.equal(resolveTaskRuntimeRead(root, "t", "run.json"), legacy, "only the legacy file exists");
+    assert.equal(resolveTaskRuntimeRead(root, "t", "run.json"), current, "a legacy-only file is not consulted");
     const dir = ensureTaskRuntimeDir(root, "t");
     assert.equal(dir, join(root, ".agents/data/tasks/t/runtime"));
     assert.equal(statSync(dir).mode & 0o777, 0o700);
     writeFileSync(current, "{}");
-    assert.equal(resolveTaskRuntimeRead(root, "t", "run.json"), current, "the runtime file wins when both exist");
+    assert.equal(resolveTaskRuntimeRead(root, "t", "run.json"), current, "the runtime file is read when it exists");
     // A symlinked runtime directory fails closed for reads and writes.
     rmSync(dir, { recursive: true });
     const outside = join(root, "outside");
@@ -59,10 +59,11 @@ test("reads prefer the runtime file, fall back to the legacy file, and refuse sy
     assert.throws(() => resolveTaskRuntimeRead(root, "t", "run.json"), /symlink/);
     assert.throws(() => ensureTaskRuntimeDir(root, "t"), /symlink/);
     rmSync(dir);
-    // A symlinked legacy file is not a regular file: the read resolves to the current path.
+    // A planted legacy link is never consulted by reads.
     rmSync(legacy);
     symlinkSync(join(root, "missing"), legacy);
-    assert.throws(() => resolveTaskRuntimeRead(root, "t", "run.json"), /symlink/, "a planted legacy link is refused, not silently ignored");
+    mkdirSync(dir, { recursive: true });
+    assert.equal(resolveTaskRuntimeRead(root, "t", "run.json"), current, "legacy locations are not read, so a link there is irrelevant");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

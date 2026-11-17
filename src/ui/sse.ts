@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { readRange, SAFE_PATH_STATUS, safeTaskPath } from "./files.js";
 import { HTTP_STATUS, sendJson } from "./http.js";
 import { logIgnored } from "./log.js";
-import { eventsLogPath, legacyTaskEventsDir, legacyTaskEventsLogPath, loopDataDir, TASK_ID_PATTERN, taskEventsLogPath, type UiOptions } from "./options.js";
+import { eventsLogPath, TASK_ID_PATTERN, taskEventsLogPath, type UiOptions } from "./options.js";
 
 /** On a fresh connection the SSE stream replays at most this many lines. */
 export const SSE_REPLAY_LINES = 200;
@@ -98,20 +98,14 @@ const globalLogTicker = (root: string, taskFilter: string, lastEventId: string, 
 const realDirectory = (path: string): boolean => { try { return lstatSync(path).isDirectory(); } catch { return false; } };
 const regularFile = (path: string): Stats | undefined => { try { const stat = lstatSync(path); return stat.isFile() ? stat : undefined; } catch { return undefined; } };
 
-/** The per-task log files, refusing symlinked directories or files (like the
- * writer does). The task's `runtime/events.jsonl` wins when it (or its `.1`
- * generation) exists; otherwise the pre-runtime `.agents/data/loop/events/`
- * copy is read until `loop migrate-data` has moved it. */
+/** The per-task log files (`runtime/events.jsonl` and its `.1` generation),
+ * refusing symlinked directories or files (like the writer does). */
 const taskLogFiles = (root: string, taskId: string): { path: string; rotated: string; stat: (path: string) => Stats | undefined } => {
   const runtimeDirs = (): boolean => {
     const found = safeTaskPath(root, taskId);
     return found.status === SAFE_PATH_STATUS.OK && realDirectory(found.path);
   };
-  const legacyDirs = (): boolean => realDirectory(loopDataDir(root)) && realDirectory(legacyTaskEventsDir(root));
   const current = taskEventsLogPath(root, taskId);
-  if (runtimeDirs() && (regularFile(current) || regularFile(`${current}.1`))) return { path: current, rotated: `${current}.1`, stat: (file) => runtimeDirs() ? regularFile(file) : undefined };
-  const legacy = legacyTaskEventsLogPath(root, taskId);
-  if (legacyDirs() && (regularFile(legacy) || regularFile(`${legacy}.1`))) return { path: legacy, rotated: `${legacy}.1`, stat: (file) => legacyDirs() ? regularFile(file) : undefined };
   return { path: current, rotated: `${current}.1`, stat: (file) => runtimeDirs() ? regularFile(file) : undefined };
 };
 

@@ -38,7 +38,7 @@ function seed(root: string, loop: string) {
   writeFileSync(join(runtime, "assignments.lock"), JSON.stringify({ pid: DEAD_PID, token: "lock" }));
   const claim = (id: string, itemId: string, state: string, expires: number, taskId = "build-task") => ({ id, taskId, itemId, workerId: `w-${itemId}`, ownedPaths: [`src/${itemId}`], attempt: 1, state, leaseExpiresAt: new Date(expires).toISOString(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
   writeFileSync(join(runtime, "assignments.json"), JSON.stringify({ schemaVersion: 1, taskId: "build-task", assignments: [claim("asg-1", "api", "leased", Date.now() - 1000), claim("asg-2", "ui", "reported", Date.now() + 60000), claim("asg-3", "docs", "integrated", Date.now() - 1000)] }));
-  // A task whose claims still sit in the pre-runtime location is listed from there.
+  // A task whose claims still sit in the pre-runtime location is only listed as a leftover.
   writeFileSync(join(loop, "assignments/old-claims.json"), JSON.stringify({ schemaVersion: 1, taskId: "old-claims", assignments: [claim("asg-9", "api", "leased", Date.now() + 60000, "old-claims")] }));
   // A lifecycle state lock held by a dead pid but recent (still counts as live).
   writeFileSync(join(root, ".agents/data/state/.aidlc-state.lock"), JSON.stringify({ token: "s", pid: DEAD_PID, createdAt: Date.now() }));
@@ -79,9 +79,11 @@ test("leases lists daemon, task, legacy, assignment lock, claims, and state lock
     assert.equal(find("claim", "item:build-task/ui")?.state, "live");
     assert.equal(find("claim", "item:build-task/docs"), undefined, "integrated claims block nothing");
     assert.equal(expired.path, join(root, ".agents/data/tasks/build-task/runtime/assignments.json"));
-    const legacyClaim = find("claim", "item:old-claims/api");
-    assert.equal(legacyClaim?.state, "live");
-    assert.equal(legacyClaim?.path, join(loop, "assignments/old-claims.json"), "pre-runtime records are read in place");
+    assert.equal(find("claim", "item:old-claims/api"), undefined, "pre-runtime records are never read as claims");
+    const leftover = find("legacy", "assignments:old-claims (pre-runtime copy)");
+    assert.equal(leftover?.kind, "leftover");
+    assert.equal(leftover?.path, join(loop, "assignments/old-claims.json"));
+    assert.match(leftover?.remedy, /loop-entry\.mjs migrate-data/);
     const stateLock = find("state-lock", "lifecycle-state");
     assert.equal(stateLock.state, "live");
     assert.equal(stateLock.clearable, false);

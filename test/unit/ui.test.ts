@@ -862,11 +862,11 @@ test("SSE without a per-task log filters the global log; bad task ids and symlin
       const linkedDir = await readSse(`${fixture.base}/api/events?task-id=task-a`, (text) => sseNumbers(text).length >= 1, {}, 1500);
       assert.deepEqual(sseNumbers(linkedDir), ["global"]);
       rmSync(runtime);
-      // The pre-runtime location is still read (and a planted link there refused too).
+      // The pre-runtime location is no longer read (a link there is irrelevant too).
       mkdirSync(join(loop, "events"), { recursive: true });
       writeFileSync(join(loop, "events", "task-a.jsonl"), jsonl("legacy"));
       const legacy = await readSse(`${fixture.base}/api/events?task-id=task-a`, (text) => sseNumbers(text).length >= 1, {}, 1500);
-      assert.deepEqual(sseNumbers(legacy), ["legacy"]);
+      assert.deepEqual(sseNumbers(legacy), ["global"], "legacy-only history is invisible until migrated");
       rmSync(join(loop, "events"), { recursive: true });
       symlinkSync(outside, join(loop, "events"));
       const linkedLegacy = await readSse(`${fixture.base}/api/events?task-id=task-a`, (text) => sseNumbers(text).length >= 1, {}, 1500);

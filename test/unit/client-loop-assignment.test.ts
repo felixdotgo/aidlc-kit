@@ -155,15 +155,15 @@ test("assignment command works on installed assets and symlink paths fail closed
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("a pre-runtime assignments file is read in place and moved under runtime/ by the first mutation", () => {
+test("a pre-runtime assignments file is not read, and the first mutation moves it under runtime/", () => {
   const { root, taskId } = fixture();
   try {
     const legacy = join(root, ".agents/data/loop/assignments", `${taskId}.json`);
     const now = new Date().toISOString();
     mkdirSync(join(root, ".agents/data/loop/assignments"), { recursive: true });
     writeFileSync(legacy, JSON.stringify({ schemaVersion: 1, taskId, assignments: [{ id: "legacy-1", taskId, itemId: "api", workerId: "old", ownedPaths: ["src/api"], attempt: 1, state: "reported", leaseExpiresAt: now, createdAt: now, updatedAt: now }] }));
-    assert.equal(store.assignmentReadPath(root, taskId), legacy, "read falls back to the old location");
-    assert.equal(store.showLocalAssignments(root, taskId).assignments[0].id, "legacy-1");
+    assert.equal(store.assignmentReadPath(root, taskId), store.assignmentPath(root, taskId), "reads never consult the old location");
+    assert.deepEqual(store.showLocalAssignments(root, taskId).assignments, [], "legacy-only data is invisible until migrated");
     assert.equal(existsSync(store.assignmentPath(root, taskId)), false, "a read never migrates");
     assert.throws(() => store.claimLocalAssignment(root, { taskId, itemId: "api", workerId: "worker-api", ownedPaths: ["src/api"] }), /unresolved assignment/);
     assert.equal(existsSync(legacy), false, "the mutation moved the record first");

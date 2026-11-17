@@ -29,7 +29,7 @@ import { CLAIM_STATUS, ID_PATTERN } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
 import { authorityOf } from "./authority-factory.js";
 import { readUiState, readUiTask } from "./data.js";
-import { SAFE_PATH_STATUS, safeTaskPath, walkNoSymlinks, type SafePathResult } from "./files.js";
+import { SAFE_PATH_STATUS, safeTaskPath, type SafePathResult } from "./files.js";
 import { HTTP_STATUS } from "./http.js";
 import { scrubbedEnv, type UiOptions } from "./options.js";
 import { CHANGE_FILE_STATUS, CHANGE_SOURCE, DIFF_WHITESPACE } from "./ui-constants.js";
@@ -257,12 +257,10 @@ const assignmentFile = (found: SafePathResult): { path: string } | { error: stri
   return { error: found.status === SAFE_PATH_STATUS.SYMLINK ? SYMLINK_NOTE : UNREADABLE_NOTE };
 };
 
-/** Local assignment records (read-only): the task's `runtime/assignments.json`,
- * else the pre-runtime `.agents/data/loop/assignments/<task>.json` until
- * `loop migrate-data` has moved it. Refuses symlinked path components like `assignmentPath`. */
+/** Local assignment records (read-only): the task's `runtime/assignments.json`.
+ * Refuses symlinked path components like `assignmentPath`. */
 const readAssignments = (root: string, taskId: string): { records: AssignmentRecord[] } | { error: string } | undefined => {
-  const found = assignmentFile(safeTaskPath(root, taskId, "assignments.json"))
-    ?? assignmentFile(walkNoSymlinks(root, [".agents", "data", "loop", "assignments", `${taskId}.json`]));
+  const found = assignmentFile(safeTaskPath(root, taskId, "assignments.json"));
   if (!found) return undefined;
   if ("error" in found) return found;
   const { path } = found;

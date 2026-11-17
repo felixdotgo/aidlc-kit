@@ -106,15 +106,18 @@ test("runLoopDaemon refuses to start while another live daemon holds the lock", 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("isLocalLoopOwned accepts tasks with an intake record (including the legacy layout) or a loop record", async () => {
+test("isLocalLoopOwned accepts tasks with an intake record or a loop record (a legacy-layout intake only after migration)", async () => {
   const { isLocalLoopOwned } = await loadAuthority();
   const { writeFileSync, mkdirSync } = await import("node:fs");
   const root = mkdtempSync(join(tmpdir(), "aidlc-daemon-owned-"));
   try {
     applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false }));
-    // An intake record from a version before the runtime/ layout still marks the task loop-owned.
+    // An intake record from a version before the runtime/ layout is not seen until it is migrated.
     mkdirSync(join(root, ".agents/data/tasks/from-intake"), { recursive: true });
     writeFileSync(join(root, ".agents/data/tasks/from-intake/loop-intake.json"), "{}");
+    assert.equal(isLocalLoopOwned(root, "from-intake"), false);
+    const { migrateTaskRuntime } = await import(resolve("dist/assets/.agents/aidlc/scripts/lib/task-runtime-migrate.mjs"));
+    migrateTaskRuntime(root, "from-intake");
     assert.equal(isLocalLoopOwned(root, "from-intake"), true);
     assert.equal(isLocalLoopOwned(root, "interactive"), false);
     assert.equal(isLocalLoopOwned(root, "../escape"), false);

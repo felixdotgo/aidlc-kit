@@ -185,8 +185,8 @@ export function collectLocalLeases(rootInput, { taskId } = {}) {
     if (indexGuardFound) entries.push(indexGuardFound);
   }
   // Pre-runtime layout (.agents/data/loop/assignments/<id>.*): a record still
-  // here is read as that task's claims until it is migrated; its lock files
-  // are short-lived leftovers that `--clear-stale` may remove.
+  // here is never read as claims, only listed as a leftover until migrated; its
+  // lock files are short-lived leftovers that `--clear-stale` may remove.
   for (const name of listDir(assignmentsDir(root))) {
     const path = join(assignmentsDir(root), name);
     if (!isFile(path)) continue;
@@ -196,8 +196,7 @@ export function collectLocalLeases(rootInput, { taskId } = {}) {
       const guard = guardEntry(path, `assignments:${match[1]}`);
       if (guard) entries.push(guard);
     } else if ((match = /^(.+)\.json$/.exec(name)) && ID_PATTERN.test(match[1]) && wanted(match[1])) {
-      if (taskIds.has(match[1])) entries.push({ category: LEASE_ENTRY_CATEGORY.LEGACY, kind: LEASE_ENTRY_KIND.LEFTOVER, scope: `assignments:${match[1]} (pre-runtime copy)`, path, state: LEASE_STATE.STALE, reason: "superseded by the runtime/ record; left by a previous aidlc-kit version", holder: null, heartbeatAt: null, expiresAt: null, blocks: "nothing (the runtime/ record is authoritative)", remedy: "Inspect and delete by hand, or run: node .agents/aidlc/scripts/loop-entry.mjs migrate-data --dry-run --json", clearable: false, ttlMs: null });
-      else taskIds.add(match[1]);
+      entries.push({ category: LEASE_ENTRY_CATEGORY.LEGACY, kind: LEASE_ENTRY_KIND.LEFTOVER, scope: `assignments:${match[1]} (pre-runtime copy)`, path, state: LEASE_STATE.STALE, reason: "left by a previous aidlc-kit version; readers ignore it until it is migrated", holder: null, heartbeatAt: null, expiresAt: null, blocks: "nothing (not read; the runtime/ record is authoritative)", remedy: "Run: node .agents/aidlc/scripts/loop-entry.mjs migrate-data (preview with --dry-run --json), or inspect and delete by hand", clearable: false, ttlMs: null });
     }
   }
   for (const id of taskIds) entries.push(...collectClaims(root, id));

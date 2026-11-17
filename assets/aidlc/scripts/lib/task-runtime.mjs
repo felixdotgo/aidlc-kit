@@ -78,13 +78,10 @@ export const isRegularFile = (path) => {
   try { const stat = lstatSync(path); return stat.isFile() && !stat.isSymbolicLink(); } catch (error) { if (error?.code === "ENOENT") return false; throw error; }
 };
 
-/** Read location of a runtime file: the current path when it exists, else the
- * legacy path when that exists, else the current path (for a clean ENOENT). */
+/** Read location of a runtime file: always the current path. Data still in a
+ * pre-runtime location is invisible until `task-runtime-migrate.mjs` moves it. */
 export function resolveTaskRuntimeRead(root, taskId, name) {
-  const current = taskRuntimePath(root, taskId, name);
-  if (isRegularFile(current)) return current;
-  const legacy = legacyTaskRuntimePath(root, taskId, name);
-  return isRegularFile(legacy) ? legacy : current;
+  return taskRuntimePath(root, taskId, name);
 }
 
 /** Create the runtime directory (0700, like the task directory an intake creates) and return it. */

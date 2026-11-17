@@ -173,14 +173,14 @@ What happens and how to recover:
 
 ## Task data still in the old place after an upgrade
 
-Versions before the `runtime/` layout kept per-task loop files under `.agents/data/loop/` (`assignments/<task>.json`, `events/<task>.jsonl`, `<task>.json` run record) and at the task directory root (`loop-intake.json`, `requirement.md`). Every reader still falls back to those locations, so nothing breaks, but the dashboard and diagnostics are simplest once they are moved:
+Versions before the `runtime/` layout kept per-task loop files under `.agents/data/loop/` (`assignments/<task>.json`, `events/<task>.jsonl`, `<task>.json` run record) and at the task directory root (`loop-intake.json`, `requirement.md`). No reader falls back to those locations any more: data left there is invisible to the loop, the dashboard, and diagnostics until it is moved. After upgrading from a version that used the old layout, start the daemon once or run the migration by hand:
 
 ```bash
 aidlc-kit loop migrate-data --dry-run    # list what would move
 aidlc-kit loop migrate-data              # move it (also runs when the daemon starts)
 ```
 
-- A file is moved only when `.agents/data/tasks/<id>/runtime/<name>` does not exist yet; an existing destination is reported `skipped` and the old file is left for inspection (`loop leases` lists such a leftover assignment file as `legacy`). Nothing is deleted or overwritten.
+- A file is moved only when `.agents/data/tasks/<id>/runtime/<name>` does not exist yet; an existing destination is reported `skipped` and the old file is left for inspection (`loop leases` lists un-migrated files, including such a leftover assignment file, as `legacy` leftovers; it never reads them as claims). Nothing is deleted or overwritten.
 - Leases, locks, and guards are not moved: locks expire on their own, leases belong to `.agents/data/loop/`. `<task>.supervisor.json` stays there too; a `<task>.gate-receipt.json` from an earlier version is an obsolete leftover that can be deleted.
 
 ## `Git worktree must be clean before handoff or integration`
@@ -229,7 +229,7 @@ aidlc-kit loop migrate-data              # move it (also runs when the daemon st
 
 ### Live log is empty or stuck on "connecting…"
 
-- The log reads `.agents/data/tasks/<task-id>/runtime/events.jsonl` (or, until `loop migrate-data` has moved it, `.agents/data/loop/events/<task-id>.jsonl` from an older version), falling back to the **fixed** global `.agents/data/loop/ui-events.jsonl`. The daemon writes only when `AIDLC_LOOP_EVENT_LOG` points at that exact path (set automatically); if the shell exports another path, unset it and restart the daemon.
+- The log reads `.agents/data/tasks/<task-id>/runtime/events.jsonl` (history left in `.agents/data/loop/events/` by an older version is not read until `loop migrate-data` has moved it), falling back to the **fixed** global `.agents/data/loop/ui-events.jsonl`. The daemon writes only when `AIDLC_LOOP_EVENT_LOG` points at that exact path (set automatically); if the shell exports another path, unset it and restart the daemon.
 - The full log is on the **detail** page (`/tasks/<id>`); the side panel shows the last 20 important lines.
 - A stopped daemon produces no events; the header shows whether it runs, and `.agents/data/loop/daemon.log` has start-up errors.
 - Daemon-wide events (`daemon_poll`, written only when the actionable set or error state changes) are only in the global file. If **Important** shows little, switch to **All** or **Raw JSON**.
