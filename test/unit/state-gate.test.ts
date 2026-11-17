@@ -425,6 +425,49 @@ test("Approve plan gate enforces the partition only when the loop is enabled and
   }
 });
 
+test("Approve plan warns when another unfinished task has open items owning overlapping paths", async () => {
+  const core = await loadCore();
+  const root = mkdtempSync(join(tmpdir(), "aidlc-cross-task-"));
+  const previous = process.env.MCP_FLEET_ENABLED;
+  delete process.env.MCP_FLEET_ENABLED;
+  try {
+    const current = partitionTask([{ id: "a", label: "a", status: "todo", ownedPaths: ["src/state"] }, { id: "b", label: "b", status: "todo", ownedPaths: ["docs"] }]);
+    const dir = join(root, ".agents/data/tasks", current.id); mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "intent.md"), "# intent\n");
+    writeFileSync(join(dir, "design.md"), "## 🧩 Solution per affected area\n## 📌 Spec traceability\n## 🔗 Cross-service contracts\n## ⚠️ Risks / edge cases\n");
+    writeFileSync(join(dir, "workplan.md"), core.renderWorkplan(current));
+    const other = (status: string, itemStatus = "todo", paths = ["src/state/items.ts"]) => ({
+      ...task(), id: "other", phase: "build", status, decisions: [], tasks: [{ id: "x", label: "x", status: itemStatus, ownedPaths: paths }]
+    });
+    const state: any = { schemaVersion: 1, tasks: { [current.id]: current } };
+    const codes = () => core.checkGate(root, state, current.id, "G1_review").map((item: any) => `${item.level}:${item.code}`);
+    assert.deepEqual(codes(), ["INFO:GATE_OK"], "single-task state is unchanged");
+    state.tasks.other = other("active");
+    assert.deepEqual(codes(), ["WARN:PARTITION_CROSS_TASK", "INFO:GATE_OK"]);
+    const message = core.checkGate(root, state, current.id, "G1_review").find((item: any) => item.code === "PARTITION_CROSS_TASK").message;
+    assert.match(message, /other .*\(x\).*\(a\).*src\/state; coordinate/);
+    state.tasks.other = other("blocked_on_user");
+    assert.deepEqual(codes(), ["WARN:PARTITION_CROSS_TASK", "INFO:GATE_OK"], "a task waiting at a gate still counts");
+    state.tasks.other = other("paused");
+    assert.deepEqual(codes(), ["WARN:PARTITION_CROSS_TASK", "INFO:GATE_OK"], "a paused task still counts");
+    for (const status of ["done", "closed", "superseded"]) {
+      state.tasks.other = other(status);
+      assert.deepEqual(codes(), ["INFO:GATE_OK"], `${status} task is ignored`);
+    }
+    state.tasks.other = other("active", "done");
+    assert.deepEqual(codes(), ["INFO:GATE_OK"], "settled items are ignored");
+    state.tasks.other = other("active", "todo", ["test"]);
+    assert.deepEqual(codes(), ["INFO:GATE_OK"], "disjoint paths are ignored");
+    state.tasks.other = other("active");
+    writeFileSync(join(root, ".agents/config.json"), JSON.stringify({ loop: { mode: "local" } }));
+    assert.deepEqual(codes(), ["WARN:PARTITION_CROSS_TASK", "INFO:GATE_OK"], "WARN even when the loop is strict");
+    assert.deepEqual(core.checkGate(root, { schemaVersion: 1, tasks: { [current.id]: current } }, current.id, "G1_review").map((item: any) => item.code), ["GATE_OK"]);
+  } finally {
+    if (previous === undefined) delete process.env.MCP_FLEET_ENABLED; else process.env.MCP_FLEET_ENABLED = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("rendered workplan lines show owned paths and dependencies", async () => {
   const core = await loadCore();
   const markdown = core.renderWorkplan(partitionTask([{ id: "a", label: "Core", status: "todo", ownedPaths: ["src/a.ts", "test/a.test.ts"] }, { id: "b", label: "Docs", status: "done", ownedPaths: ["docs"], dependsOn: ["a"] }, { id: "c", label: "Plain", status: "todo" }]));

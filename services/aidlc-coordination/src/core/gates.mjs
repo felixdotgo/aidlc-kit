@@ -10,7 +10,7 @@ import {
 } from "../constants/index.mjs";
 import { assertNoSymlinkPath } from "../fs-safe.mjs";
 import { hasApproval, hasAreaVerification, hasCurrentBuildApproval, hasReview, hasVerification, repairBounds } from "./evidence.mjs";
-import { loopPartitionStrict, partitionDiagnostics } from "./items.mjs";
+import { crossTaskOverlapDiagnostics, loopPartitionStrict, partitionDiagnostics } from "./items.mjs";
 import { isLegacyG2Wait } from "./migrate.mjs";
 import { nextAction } from "./next-action.mjs";
 import { audited, ownEntry, phaseGate, terminal } from "./shared.mjs";
@@ -247,11 +247,12 @@ const g0Diagnostics = (root, task) => [
   ...missingHeadingDiagnostics(artifactContent(root, task.artifacts.intent), INTENT_HEADINGS, DIAGNOSTIC_CODE.INTENT_HEADING, "Intent")
 ];
 
-const g1Diagnostics = (root, task) => [
+const g1Diagnostics = (root, task, state) => [
   ...artifactDiagnostics(root, task, ARTIFACTS),
   ...transitionDiagnostics(task, PHASE.BUILD).filter((item) => item.code === DIAGNOSTIC_CODE.UNRESOLVED_DECISION),
   ...missingHeadingDiagnostics(artifactContent(root, task.artifacts.design), DESIGN_HEADINGS, DIAGNOSTIC_CODE.DESIGN_HEADING, "Design"),
-  ...partitionDiagnostics(task, { strict: loopPartitionStrict(root) })
+  ...partitionDiagnostics(task, { strict: loopPartitionStrict(root) }),
+  ...crossTaskOverlapDiagnostics(task, Object.values(state?.tasks ?? {}))
 ];
 
 const g2Diagnostics = (root, task) => {
@@ -292,7 +293,7 @@ export const checkGate = (root, state, taskId, gate) => {
   const task = ownEntry(state.tasks, taskId);
   if (!task) return [errorDiagnostic(DIAGNOSTIC_CODE.TASK_UNKNOWN, `Unknown active task: ${taskId}`)];
   const diagnostics = taskFieldDiagnostics(task, taskId, gate);
-  diagnostics.push(...(ownEntry(GATE_CHECKS, gate)?.(root, task) ?? []));
+  diagnostics.push(...(ownEntry(GATE_CHECKS, gate)?.(root, task, state) ?? []));
   if (!diagnostics.some(isError)) {
     diagnostics.push({ level: DIAGNOSTIC_LEVEL.INFO, code: DIAGNOSTIC_CODE.GATE_OK, message: `${gate} checks passed for ${taskId}` });
   }

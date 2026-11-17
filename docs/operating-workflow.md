@@ -70,7 +70,7 @@ Each task owns `.agents/data/tasks/<task-id>/`: review artifacts (`intent.md`, `
 
 ### Concurrent tasks
 
-- Multiple tasks may be actionable at once; each lead or conversation follows one task through `task next <task-id>`, and review gates are per-task. Tasks that touch overlapping project paths are coordinated by humans, exactly as in fleet mode.
+- Multiple tasks may be actionable at once; each lead or conversation follows one task through `task next <task-id>`, and review gates are per-task. Tasks that touch overlapping project paths are coordinated by humans, exactly as in fleet mode; the Approve plan check reports such overlaps as a `PARTITION_CROSS_TASK` warning and does not block the gate.
 - `task create` accepts an optional `--switch-from <task-id,...>` acknowledgement that stamps a resume-marker diagnostic on each named task (which must be actionable) without mutating it; it is provenance, not a precondition.
 - The fleet CLI `remote-state.mjs` applies the same task rules as `state.mjs` (normalized title, `--switch-from`, no `blocked_on_user` at the gateless wrap phase, identical error texts). The coordination service itself does not require the acknowledgement: remote `upsertTask`/`replaceState` can add tasks alongside actionable work.
 

@@ -5,7 +5,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
-  DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, ITEM_STATUS, LOOP_MODE, OPEN_ITEM_STATUSES, SETTLED_ITEM_STATUSES
+  DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, ITEM_STATUS, LOOP_MODE, OPEN_ITEM_STATUSES, SETTLED_ITEM_STATUSES,
+  TERMINAL_TASK_STATUSES
 } from "../constants/index.mjs";
 
 /** Defer reasons reported by `selectBuildBatch`. */
@@ -160,6 +161,46 @@ export const partitionDiagnostics = (task, { strict = true } = {}) => {
           + "split the paths or add --depends-on"
       });
     }
+  }
+  return diagnostics;
+};
+
+/** Non-settled items of `task` that declare owned paths. */
+const scopedOpenItems = (task) => (task.tasks ?? []).filter((item) => {
+  return !SETTLED_ITEM_STATUSES.includes(item.status) && Array.isArray(item.ownedPaths) && item.ownedPaths.length;
+});
+
+/** Overlap between this task's open scoped items and another task's: involved item IDs and shared paths. */
+const crossTaskOverlap = (mine, theirs) => {
+  const itemIds = { mine: new Set(), theirs: new Set() };
+  const shared = new Set();
+  for (const a of mine) {
+    for (const b of theirs) {
+      const common = a.ownedPaths.filter((path) => b.ownedPaths.some((other) => pathOverlaps(path, other)));
+      if (!common.length) continue;
+      itemIds.mine.add(a.id);
+      itemIds.theirs.add(b.id);
+      for (const path of common) shared.add(path);
+    }
+  }
+  return { mine: [...itemIds.mine], theirs: [...itemIds.theirs], shared: [...shared] };
+};
+
+/** Approve-plan cross-task check: one WARN per other unfinished task whose open items own paths overlapping this task's. */
+export const crossTaskOverlapDiagnostics = (task, otherTasks = []) => {
+  const mine = scopedOpenItems(task);
+  if (!mine.length) return [];
+  const diagnostics = [];
+  for (const other of otherTasks) {
+    if (!other || other.id === task.id || TERMINAL_TASK_STATUSES.includes(other.status)) continue;
+    const overlap = crossTaskOverlap(mine, scopedOpenItems(other));
+    if (!overlap.shared.length) continue;
+    diagnostics.push({
+      level: DIAGNOSTIC_LEVEL.WARN,
+      code: DIAGNOSTIC_CODE.PARTITION_CROSS_TASK,
+      message: `Task ${other.id} has open items (${overlap.theirs.join(", ")}) owning paths shared with this task's items `
+        + `(${overlap.mine.join(", ")}): ${overlap.shared.join(", ")}; coordinate the order of the two tasks`
+    });
   }
   return diagnostics;
 };

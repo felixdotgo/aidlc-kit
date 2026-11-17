@@ -61,7 +61,7 @@ Symptom- and error-code recovery for the AI-DLC workflow and the loop: lifecycle
 - `TASK_HANDOFF` — unresolved handoff.
 - `TASK_ID` — task key and id differ.
 - `TASK_FIELDS` — title or affected areas missing.
-- `PARTITION_SCOPE` / `PARTITION_OVERLAP` — see [below](#parallel-work-partition-partition_overlap--partition_scope).
+- `PARTITION_SCOPE` / `PARTITION_OVERLAP` / `PARTITION_CROSS_TASK` — see [below](#parallel-work-partition-partition_overlap--partition_scope).
 - `GATE_OK` — informational; no `ERROR` diagnostics (warnings may still be listed).
 
 ## Parallel work partition (`PARTITION_OVERLAP` / `PARTITION_SCOPE`)
@@ -70,7 +70,8 @@ The Approve plan check (`gate-check.mjs <task-id>`) inspects build items so para
 
 - `PARTITION_SCOPE` — an open item has no owned paths. Fix: `node .agents/aidlc/scripts/state.mjs task item <task-id> <item-id> --status todo --label "<label>" --owns src/a,docs/b`.
 - `PARTITION_OVERLAP` — two items with no direct or transitive `dependsOn` own overlapping paths (per path segment: `src` overlaps `src/a.ts`, not `srcx`). Split the paths, merge the items, or order them with `--depends-on <item-id>`.
-- Severity: `ERROR` when `loop.mode` is `local` or `fleet` (or in a fleet-enabled coordination service), so the gate cannot be presented; `WARN` when the loop is `off` (gate still `GATE_OK`).
+- `PARTITION_CROSS_TASK` — another unfinished task (active, paused, or waiting at a gate) has open items whose owned paths overlap this task's open items. Always a `WARN` (never blocks, even with the loop enabled); the message names the other task, the item IDs and the shared paths. Humans coordinate the order of the two tasks.
+- Severity of `PARTITION_SCOPE` / `PARTITION_OVERLAP`: `ERROR` when `loop.mode` is `local` or `fleet` (or in a fleet-enabled coordination service), so the gate cannot be presented; `WARN` when the loop is `off` (gate still `GATE_OK`).
 - The workplan shows `owns: … · after: …` per item; the intent and design templates carry **Work boundaries** / **Parallel work partition** sections.
 
 ## Loop stops, pauses, or never starts
