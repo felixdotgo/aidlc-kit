@@ -7,7 +7,7 @@ import type { ContainerEntry } from "../containers.js";
 import { GATE_ARTIFACT } from "../gate-info.js";
 import { escapeHtml } from "../http.js";
 import { markdownToHtml } from "../markdown.js";
-import type { TaskDetailModel } from "../task-detail.js";
+import { buildTimeline, type TaskDetailModel, type TimelineEntry } from "../task-detail.js";
 import { LOG_LINES } from "../ui-constants.js";
 import { changesHref } from "./changes.js";
 import {
@@ -42,16 +42,21 @@ const MS_PER_SECOND = 1000;
 /** `aidlc-worker-3f2a1b9c-…` → `3f2a1b9c`; names without a uuid are shown whole. */
 export const shortContainerName = (name: string): string => UUID_PATTERN.exec(name)?.[1] ?? name;
 
+/** Whole seconds as `4s`, `3m 12s`, or `1h 05m`. */
+export const formatSeconds = (total: number): string => {
+  const seconds = Math.max(0, Math.round(total));
+  if (seconds < SECONDS_PER_MINUTE) return `${seconds}s`;
+  if (seconds < SECONDS_PER_HOUR) return `${Math.floor(seconds / SECONDS_PER_MINUTE)}m ${String(seconds % SECONDS_PER_MINUTE).padStart(2, "0")}s`;
+  const minutes = Math.floor((seconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE);
+  return `${Math.floor(seconds / SECONDS_PER_HOUR)}h ${String(minutes).padStart(2, "0")}m`;
+};
+
 /** `endedAt - startedAt` as `4s`, `3m 12s`, or `1h 05m`; empty when either timestamp is unusable. */
 export const durationText = (startedAt: string | undefined, endedAt: string | undefined): string => {
   const start = Date.parse(startedAt ?? "");
   const end = Date.parse(endedAt ?? "");
   if (Number.isNaN(start) || Number.isNaN(end)) return "";
-  const seconds = Math.max(0, Math.round((end - start) / MS_PER_SECOND));
-  if (seconds < SECONDS_PER_MINUTE) return `${seconds}s`;
-  if (seconds < SECONDS_PER_HOUR) return `${Math.floor(seconds / SECONDS_PER_MINUTE)}m ${String(seconds % SECONDS_PER_MINUTE).padStart(2, "0")}s`;
-  const minutes = Math.floor((seconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE);
-  return `${Math.floor(seconds / SECONDS_PER_HOUR)}h ${String(minutes).padStart(2, "0")}m`;
+  return formatSeconds((end - start) / MS_PER_SECOND);
 };
 
 const containerStatusPill = (entry: ContainerEntry): string => {
@@ -333,6 +338,32 @@ export const evidencePanel = (model: TaskDetailModel): string => {
   });
   const body = table(["kind", "result", "gate", "source", "recorded"], rows, "No verification evidence yet");
   return panel("Evidence", body, `<span class="ad-count">${task.evidence.length}</span>`, true);
+};
+
+/* ---------------------------------------------------------------------------
+ * Timeline (what happened to the task, in time order)
+ * ------------------------------------------------------------------------- */
+
+/** The timeline shows at most this many of the most recent entries. */
+export const TIMELINE_LIMIT = 50;
+
+const timelineItem = (entry: TimelineEntry, index: number): string => {
+  const result = entry.result ? pill(entry.result, RESULT_TONE[entry.result] ?? "") : "";
+  const elapsed = entry.elapsedMs === undefined ? "" : `<span class="ad-timeline-gap" title="since the previous entry">+${formatSeconds(entry.elapsedMs / MS_PER_SECOND)}</span>`;
+  const description = entry.description ? `<div class="ad-timeline-text">${escapeHtml(entry.description)}</div>` : "";
+  return `<li class="ad-timeline-item" data-key="timeline:${index}"><div><strong>${escapeHtml(entry.label)}</strong> ${result}</div>${description}<div class="is-size-7 has-text-grey">${relativeTime(entry.at)} ${elapsed}</div></li>`;
+};
+
+/** The per-task timeline (full page only: the compact drawer has no containers and keeps its short layout). */
+export const timelinePanel = (model: TaskDetailModel): string => {
+  if (model.fragment) return "";
+  const entries = buildTimeline(model.task, model.containers?.entries);
+  const hidden = Math.max(0, entries.length - TIMELINE_LIMIT);
+  const shown = entries.slice(hidden);
+  const note = hidden > 0 ? `<p class="ad-empty-line">${hidden} earlier ${hidden === 1 ? "entry" : "entries"} hidden</p>` : "";
+  const empty = entries.length <= 1 ? '<p class="ad-empty-line">Nothing has happened since the task was created</p>' : "";
+  const list = `<ol class="ad-timeline" id="task-timeline">${shown.map((entry, index) => timelineItem(entry, hidden + index)).join("")}</ol>`;
+  return panel("Timeline", `${note}${list}${empty}`, `<span class="ad-count">${entries.length}</span>`, true);
 };
 
 /* ---------------------------------------------------------------------------

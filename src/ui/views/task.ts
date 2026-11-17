@@ -13,7 +13,7 @@ import { closedAtText, feedbackPill, gatePill, phaseStepper, riskPill, statusPil
 import { liveRegion, pageHead, pageScripts, renderHeader, renderModals, reviewQueue } from "./layout.js";
 import {
   approveModal, approvePanel, artifactsPanel, containersPanel, decisionsPanel, detailsPanel, drawerCta, evidencePanel, feedbackPanel, gatePanel,
-  handoffPanel, liveLogPanel, pendingFeedbackPanel, workItemsPanel,
+  handoffPanel, liveLogPanel, pendingFeedbackPanel, timelinePanel, workItemsPanel,
 } from "./task-panels.js";
 
 export { durationText, renderContainersPanel, shortContainerName } from "./task-panels.js";
@@ -51,6 +51,7 @@ ${model.fragment ? liveLogPanel(model) : ""}
     ${decisionsPanel(model)}
     ${workItemsPanel(model)}
     ${containersPanel(model)}
+    ${timelinePanel(model)}
     ${evidencePanel(model)}
     ${model.fragment ? "" : liveLogPanel(model)}
   </div>

@@ -2,10 +2,11 @@
  * Loads everything the task detail body shows (gate diagnostics, artifact contents, worker containers)
  * into one plain data object; no HTML is produced here (see ./views/task.ts and ./views/task-panels.ts).
  */
-import { ARTIFACTS, type TaskState, type WorkflowState } from "../model.js";
+import { ARTIFACTS, EVIDENCE_KIND, EVIDENCE_RESULT, type TaskState, type WorkflowState } from "../model.js";
 import { taskContainers, type ContainerEntry } from "./containers.js";
 import { authorityOf } from "./authority-factory.js";
 import { artifactPayload, pendingFeedback, readUiTask, taskGatePayload, type FleetGate } from "./data.js";
+import { gateLabel } from "./gate-info.js";
 import { HTTP_STATUS } from "./http.js";
 import type { UiOptions } from "./options.js";
 import { isWaitingAtGate } from "./task-state.js";
@@ -109,4 +110,115 @@ export const loadTaskDetail = async (
   const artifacts = loadArtifacts(options, task);
   const containers = fragment ? undefined : await loadContainers(options, id);
   return { task, fragment, fleet, approvalUnavailable: !authority.canApprove, waiting, pending, gate, artifacts, containers };
+};
+
+/* ---------------------------------------------------------------------------
+ * Timeline: task creation, evidence records and worker container turns in time order
+ * ------------------------------------------------------------------------- */
+
+export const TIMELINE_KIND = Object.freeze({
+  CREATED: "created",
+  GATE_APPROVED: "gate-approved",
+  GATE_FEEDBACK: "gate-feedback",
+  PLAN_REOPENED: "plan-reopened",
+  VERIFICATION: "verification",
+  CODE_REVIEW: "code-review",
+  INTEGRATED: "item-integrated",
+  PAUSED: "paused",
+  NOTE: "note",
+  WORKER_TURN: "worker-turn",
+} as const);
+export type TimelineKind = (typeof TIMELINE_KIND)[keyof typeof TIMELINE_KIND];
+
+/** One moment of the task story. `elapsedMs` is the time since the previous entry (absent for the first or an undated one). */
+export interface TimelineEntry {
+  kind: TimelineKind;
+  label: string;
+  description: string;
+  /** The recorded timestamp as stored (possibly invalid); undated entries sort last. */
+  at: string;
+  /** Evidence result or worker outcome pill; undefined when there is none. */
+  result?: string;
+  elapsedMs?: number;
+}
+
+const FEEDBACK_PREFIX = "Cancelled gate wait at ";
+const PAUSE_PREFIX = "Paused while active: ";
+const REOPEN_PREFIX = "Reopened G1: ";
+const INTEGRATION_PREFIX = "Git integration ";
+const GATE_END_MARK = ": ";
+
+type EvidenceRecord = TaskState["evidence"][number];
+type Classified = Pick<TimelineEntry, "kind" | "label" | "description" | "result">;
+
+const textOf = (value: unknown): string => typeof value === "string" ? value : "";
+const afterPrefix = (text: string, prefix: string): string | undefined => text.startsWith(prefix) ? text.slice(prefix.length) : undefined;
+
+const feedbackEntry = (rest: string): Classified => {
+  const end = rest.indexOf(GATE_END_MARK);
+  const gate = end < 0 ? rest : rest.slice(0, end);
+  return { kind: TIMELINE_KIND.GATE_FEEDBACK, label: `Feedback at ${gateLabel(gate)}`, description: end < 0 ? "" : rest.slice(end + GATE_END_MARK.length) };
+};
+
+const diagnosticEntry = (entry: EvidenceRecord): Classified => {
+  const detail = textOf(entry.detail);
+  const source = textOf(entry.source);
+  const feedback = afterPrefix(detail, FEEDBACK_PREFIX);
+  if (feedback !== undefined) return feedbackEntry(feedback);
+  const paused = afterPrefix(detail, PAUSE_PREFIX);
+  if (paused !== undefined) return { kind: TIMELINE_KIND.PAUSED, label: "Paused", description: paused };
+  if (source.startsWith(INTEGRATION_PREFIX) || detail.startsWith(INTEGRATION_PREFIX)) {
+    return { kind: TIMELINE_KIND.INTEGRATED, label: "Item integrated", description: detail || source, result: entry.result };
+  }
+  return { kind: TIMELINE_KIND.NOTE, label: "Diagnostic", description: detail || source, result: entry.result };
+};
+
+const approvalEntry = (entry: EvidenceRecord): Classified => {
+  const detail = textOf(entry.detail);
+  const gate = gateLabel(textOf(entry.gate));
+  const reopened = afterPrefix(detail, REOPEN_PREFIX);
+  if (reopened !== undefined) return { kind: TIMELINE_KIND.PLAN_REOPENED, label: "Plan reopened", description: reopened };
+  if (entry.result === EVIDENCE_RESULT.PASS) return { kind: TIMELINE_KIND.GATE_APPROVED, label: `${gate} approved`, description: detail, result: entry.result };
+  return { kind: TIMELINE_KIND.NOTE, label: `${gate} not approved`, description: detail || textOf(entry.source), result: entry.result };
+};
+
+const classifyEvidence = (entry: EvidenceRecord): Classified => {
+  if (entry.kind === EVIDENCE_KIND.APPROVAL) return approvalEntry(entry);
+  if (entry.kind === EVIDENCE_KIND.DIAGNOSTIC) return diagnosticEntry(entry);
+  const detail = [textOf(entry.area), textOf(entry.detail) || textOf(entry.source)].filter(Boolean).join(" · ");
+  if (entry.kind === EVIDENCE_KIND.REVIEW) return { kind: TIMELINE_KIND.CODE_REVIEW, label: "Review", description: detail, result: entry.result };
+  return { kind: TIMELINE_KIND.VERIFICATION, label: `Verification (${textOf(entry.kind)})`, description: detail, result: entry.result };
+};
+
+const containerDescription = (entry: ContainerEntry, ended: string): string => [
+  entry.itemId, entry.agent, entry.mode, entry.turn === undefined ? "" : `turn ${entry.turn}`, ended,
+].filter((part) => typeof part === "string" && part !== "").join(" · ");
+
+const containerEntry = (entry: ContainerEntry): TimelineEntry => {
+  const exit = entry.exitCode === undefined || entry.exitCode === null ? "" : `exit ${entry.exitCode}`;
+  const ended = entry.endedAt ? exit || "ended" : entry.running ? "running" : "";
+  return { kind: TIMELINE_KIND.WORKER_TURN, label: "Worker turn", description: containerDescription(entry, ended), at: textOf(entry.startedAt) };
+};
+
+const timeOf = (at: string): number => Date.parse(at);
+
+/**
+ * Builds the timeline: task creation, each evidence record and each worker container turn,
+ * ascending by time (stable on ties; undated entries last, without an elapsed time).
+ * Pure and total: odd data never throws.
+ */
+export const buildTimeline = (task: Pick<TaskState, "createdAt" | "evidence">, containers: readonly ContainerEntry[] = []): TimelineEntry[] => {
+  const entries: TimelineEntry[] = [{ kind: TIMELINE_KIND.CREATED, label: "Task created", description: "", at: textOf(task.createdAt) }];
+  for (const entry of Array.isArray(task.evidence) ? task.evidence : []) {
+    if (entry && typeof entry === "object") entries.push({ ...classifyEvidence(entry), at: textOf(entry.recordedAt) });
+  }
+  for (const entry of containers) entries.push(containerEntry(entry));
+  const dated = (item: { entry: TimelineEntry }): boolean => !Number.isNaN(timeOf(item.entry.at));
+  const indexed = entries.map((entry, index) => ({ entry, index }));
+  const sorted = [...indexed.filter(dated).sort((a, b) => timeOf(a.entry.at) - timeOf(b.entry.at) || a.index - b.index), ...indexed.filter((item) => !dated(item))];
+  return sorted.map(({ entry }, position) => {
+    const previous = sorted[position - 1]?.entry;
+    const known = previous !== undefined && !Number.isNaN(timeOf(previous.at)) && !Number.isNaN(timeOf(entry.at));
+    return known ? { ...entry, elapsedMs: timeOf(entry.at) - timeOf(previous.at) } : entry;
+  });
 };

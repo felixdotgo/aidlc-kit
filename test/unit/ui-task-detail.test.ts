@@ -5,9 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { GATE, PHASE, type TaskState } from "../../src/model.js";
 import { emptyState, saveState } from "../../src/state.js";
+import type { ContainerEntry } from "../../src/ui/containers.js";
 import { GATE_ARTIFACT, GATE_LABELS, gateLabel, HUMAN_GATES, PHASE_GATE } from "../../src/ui/gate-info.js";
 import { artifactSubpath, containerLogSubpath, gateSubpath, taskSubpath } from "../../src/ui/routing.js";
-import { loadTaskDetail, type TaskDetailModel } from "../../src/ui/task-detail.js";
+import { buildTimeline, loadTaskDetail, TIMELINE_KIND, type TaskDetailModel } from "../../src/ui/task-detail.js";
 import { isWaitingAtGate } from "../../src/ui/task-state.js";
 import * as panels from "../../src/ui/views/task-panels.js";
 import { renderTaskBody } from "../../src/ui/views/task.js";
@@ -117,4 +118,83 @@ test("route matchers extract decoded params", () => {
   assert.equal(artifactSubpath("/api/tasks/t-1/artifact/nope"), undefined);
   assert.deepEqual(containerLogSubpath("/api/tasks/t-1/containers/a%201/log"), { id: "t-1", assignment: "a 1" });
   assert.equal(containerLogSubpath("/api/tasks/t-1/containers/log"), undefined);
+});
+
+const at = (seconds: number): string => new Date(Date.parse(STAMP) + seconds * 1000).toISOString();
+type Evidence = TaskState["evidence"][number];
+const ev = (overrides: Partial<Evidence>): Evidence => ({ kind: "diagnostic", result: "pass", source: "src", recordedAt: STAMP, ...overrides });
+
+test("buildTimeline starts at creation, sorts ascending with a stable tie-break and computes elapsed", () => {
+  const task = makeTask({ evidence: [
+    ev({ kind: "test", area: "root", detail: "late", recordedAt: at(90) }),
+    ev({ kind: "lint", detail: "first tie", recordedAt: at(30) }),
+    ev({ kind: "review", detail: "second tie", recordedAt: at(30) }),
+  ] });
+  const entries = buildTimeline(task);
+  assert.deepEqual(entries.map((e) => e.description), ["", "first tie", "second tie", "root · late"]);
+  assert.equal(entries[0]?.kind, TIMELINE_KIND.CREATED);
+  assert.equal(entries[0]?.elapsedMs, undefined);
+  assert.deepEqual(entries.slice(1).map((e) => e.elapsedMs), [30000, 0, 60000]);
+});
+
+test("buildTimeline classifies approvals, feedback, reopen, verification, review, integration and pauses", () => {
+  const task = makeTask({ evidence: [
+    ev({ kind: "approval", gate: "G0_confirm", recordedAt: at(1) }),
+    ev({ detail: "Cancelled gate wait at G1_review: please <fix>", recordedAt: at(2) }),
+    ev({ kind: "approval", gate: "G1_review", result: "fail", detail: "Reopened G1: scope changed", recordedAt: at(3) }),
+    ev({ kind: "test", area: "svc", recordedAt: at(4), result: "fail" }),
+    ev({ kind: "lint", recordedAt: at(5) }),
+    ev({ kind: "review", recordedAt: at(6) }),
+    ev({ source: "Git integration abc123 for asg-1; worker commit def456", recordedAt: at(7) }),
+    ev({ source: "loop run r1", detail: "Paused while active: transport failure", recordedAt: at(8) }),
+    ev({ detail: "something else", recordedAt: at(9) }),
+  ] });
+  const kinds = buildTimeline(task).slice(1).map((e) => e.kind);
+  assert.deepEqual(kinds, [
+    TIMELINE_KIND.GATE_APPROVED, TIMELINE_KIND.GATE_FEEDBACK, TIMELINE_KIND.PLAN_REOPENED, TIMELINE_KIND.VERIFICATION,
+    TIMELINE_KIND.VERIFICATION, TIMELINE_KIND.CODE_REVIEW, TIMELINE_KIND.INTEGRATED, TIMELINE_KIND.PAUSED, TIMELINE_KIND.NOTE,
+  ]);
+  const entries = buildTimeline(task);
+  assert.equal(entries[1]?.label, "Confirm requirements approved");
+  assert.equal(entries[2]?.label, "Feedback at Approve plan");
+  assert.equal(entries[2]?.description, "please <fix>");
+  assert.equal(entries[4]?.result, "fail");
+  assert.match(entries[4]?.description ?? "", /svc/);
+});
+
+test("buildTimeline merges container turns and puts undated entries last without elapsed", () => {
+  const task = makeTask({ evidence: [ev({ kind: "test", recordedAt: "not a date" }), ev({ kind: "lint", recordedAt: at(10) })] });
+  const containers: ContainerEntry[] = [
+    { name: "n1", assignmentId: "a1", itemId: "i1", agent: "claude", mode: "local" as const, turn: 2, startedAt: at(5), endedAt: at(65), exitCode: 0, running: false, local: true },
+    { name: "n2", assignmentId: "a2", startedAt: "", running: true, local: true },
+  ];
+  const entries = buildTimeline(task, containers);
+  assert.deepEqual(entries.map((e) => e.kind), [
+    TIMELINE_KIND.CREATED, TIMELINE_KIND.WORKER_TURN, TIMELINE_KIND.VERIFICATION, TIMELINE_KIND.VERIFICATION, TIMELINE_KIND.WORKER_TURN,
+  ]);
+  assert.equal(entries[1]?.description, "i1 · claude · local · turn 2 · exit 0");
+  assert.equal(entries[3]?.elapsedMs, undefined);
+  assert.equal(entries[4]?.elapsedMs, undefined);
+  assert.equal(entries[4]?.description, "running");
+  assert.doesNotThrow(() => buildTimeline({ createdAt: "", evidence: [null as never, {} as never] }));
+});
+
+test("timelinePanel caps to the most recent entries, escapes text and shows an empty state", () => {
+  const empty = panels.timelinePanel(makeModel({ task: makeTask({ evidence: [] }) }));
+  assert.match(empty, /Nothing has happened/);
+  assert.match(empty, /data-key="panel:Timeline"/);
+  const many = makeTask({ evidence: Array.from({ length: panels.TIMELINE_LIMIT + 4 }, (_, n) => ev({ detail: `entry ${n}`, recordedAt: at(n + 1) })) });
+  const html = panels.timelinePanel(makeModel({ task: many }));
+  assert.match(html, /5 earlier entries hidden/);
+  assert.equal((html.match(/ad-timeline-item/g) ?? []).length, panels.TIMELINE_LIMIT);
+  assert.ok(!html.includes("entry 0<"));
+  assert.ok(html.includes("entry 53"));
+  const hostile = panels.timelinePanel(makeModel({ task: makeTask({ evidence: [ev({ detail: "<img onerror=x>", recordedAt: at(1) })] }) }));
+  assert.ok(!hostile.includes("<img"));
+  assert.ok(hostile.includes("&lt;img"));
+});
+
+test("the timeline renders on the full page only", () => {
+  assert.match(renderTaskBody(makeModel()), /id="task-timeline"|Nothing has happened|ad-timeline/);
+  assert.ok(!renderTaskBody(makeModel({ fragment: true, containers: undefined })).includes("panel:Timeline"));
 });
