@@ -74,3 +74,16 @@ export function migrateAllTaskRuntime(root, { dryRun = false } = {}) {
   for (const taskId of legacyTaskRuntimeIds(root)) entries.push(...migrateTaskRuntime(root, taskId, { dryRun }));
   return { dryRun, entries, moved: entries.filter((entry) => entry.action === RUNTIME_MIGRATION_ACTION.MOVED).length, skipped: entries.filter((entry) => entry.action === RUNTIME_MIGRATION_ACTION.SKIPPED).length };
 }
+
+const MIGRATE_HINT = "node .agents/aidlc/scripts/loop-entry.mjs migrate-data";
+
+/** For read-only CLI commands: move the pre-runtime files of the one task asked about before reading.
+ * Never throws and never writes to stdout; a failed or refused move prints one warning line to stderr
+ * and the caller reads on. An invalid task id is left to the caller's own validation. */
+export function migrateTaskRuntimeBeforeRead(root, taskId, warn = (line) => process.stderr.write(`${line}\n`)) {
+  if (!isTaskId(taskId)) return;
+  let problem = null;
+  try { problem = migrateTaskRuntime(root, taskId).find((entry) => entry.action === RUNTIME_MIGRATION_ACTION.SKIPPED)?.reason ?? null; }
+  catch (error) { problem = error?.message ?? String(error); }
+  if (problem !== null) warn(`warning: could not move the older task data of ${taskId} (${problem}); run ${MIGRATE_HINT}`);
+}

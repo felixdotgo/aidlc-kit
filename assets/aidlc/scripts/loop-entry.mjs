@@ -39,7 +39,7 @@ import { runLoopDaemon } from "./lib/loop-daemon.mjs";
 import { streamLog } from "./lib/loop-stream.mjs";
 import { buildWorkerImage, defaultWorkerImageTag, recordWorkerImage } from "./lib/loop-worker-image.mjs";
 import { formatLeases, runLeases } from "./lib/loop-leases.mjs";
-import { migrateAllTaskRuntime } from "./lib/task-runtime-migrate.mjs";
+import { migrateAllTaskRuntime, migrateTaskRuntimeBeforeRead } from "./lib/task-runtime-migrate.mjs";
 import { formatLoopEnvReport, loadLoopEnv, loopRoster, publicReport } from "./lib/loop-env.mjs";
 import { EXIT_CODE, FAIL_FORMAT, fail } from "./lib/cli.mjs";
 import { callRemoteTool } from "./lib/remote-state-client.mjs";
@@ -280,7 +280,9 @@ const reviewAction = (action, handler) => async (ctx) => {
 
 async function statusAction(ctx) {
   const authority = await ctx.authority({ deferValidation: true });
-  print(await authority.status(requireTaskId(), { onEvent: streamLog }));
+  const taskId = requireTaskId();
+  if (authority.mode === LOOP_MODE.LOCAL) migrateTaskRuntimeBeforeRead(root, taskId);
+  print(await authority.status(taskId, { onEvent: streamLog }));
 }
 
 /** Human guidance that keeps the task at its current gate; no reviewer credential is involved. */

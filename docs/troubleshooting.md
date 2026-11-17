@@ -173,7 +173,7 @@ What happens and how to recover:
 
 ## Task data still in the old place after an upgrade
 
-Versions before the `runtime/` layout kept per-task loop files under `.agents/data/loop/` (`assignments/<task>.json`, `events/<task>.jsonl`, `<task>.json` run record) and at the task directory root (`loop-intake.json`, `requirement.md`). No reader falls back to those locations any more: data left there is invisible to the loop, the dashboard, and diagnostics until it is moved. After upgrading from a version that used the old layout, start the daemon once or run the migration by hand:
+Versions before the `runtime/` layout kept per-task loop files under `.agents/data/loop/` (`assignments/<task>.json`, `events/<task>.jsonl`, `<task>.json` run record) and at the task directory root (`loop-intake.json`, `requirement.md`). No reader falls back to those locations any more: data left there is invisible to the loop, the dashboard, and diagnostics until it is moved. `loop status <task>`, `assignment.mjs show <task>`, and `context.mjs <task>` (local authority only) move the old files of the one task they are asked about before reading, so a clarify phase packet still shows the "User requirement". The dashboard and every other reader do not migrate. If such a move fails (a symlinked or otherwise refused file), the command still prints its normal output and writes one warning line to stderr naming the task. To move everything for a whole project, start the daemon once or run the migration by hand:
 
 ```bash
 aidlc-kit loop migrate-data --dry-run    # list what would move

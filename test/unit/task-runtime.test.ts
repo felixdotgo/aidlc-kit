@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -164,5 +164,81 @@ test("loop-entry migrate-data and aidlc-kit loop migrate-data report and move; -
     assert.match(nothing.stdout, /Nothing to migrate/);
     const badCli = spawnSync(process.execPath, [cli, "loop", "migrate-data", "--root", root, "--task-id", "x"], { encoding: "utf8" });
     assert.notEqual(badCli.status, 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("read-only commands (loop status, assignment show, context) migrate the one task they are asked about", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { applyPlan, planInit } = await import("../../src/installer.js");
+  const root = mkdtempSync(join(tmpdir(), "aidlc-migrate-read-"));
+  try {
+    applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false, loop: { mode: "local", lead: { provider: "codex" }, workers: { w1: { provider: "codex" } } } }));
+    const scripts = join(root, ".agents/aidlc/scripts");
+    const run = (script: string, args: string[]) => spawnSync(process.execPath, [join(scripts, script), ...args], { encoding: "utf8", cwd: root });
+    const created = run("state.mjs", ["task", "create", "task-a", "--title", "Task A"]);
+    assert.equal(created.status, 0, created.stderr);
+    const data = join(root, ".agents/data");
+    const runtime = (name: string) => join(data, "tasks/task-a/runtime", name);
+    const claim = JSON.stringify({ schemaVersion: 1, taskId: "task-a", assignments: [] });
+    mkdirSync(join(data, "loop/assignments"), { recursive: true });
+    mkdirSync(join(data, "tasks/task-a"), { recursive: true });
+    writeFileSync(join(data, "loop/assignments/task-a.json"), claim);
+    writeFileSync(join(data, "tasks/task-a/requirement.md"), "Legacy requirement text");
+    writeFileSync(join(data, "loop/task-a.json"), JSON.stringify({ schemaVersion: 1, taskId: "task-a", runId: "run-1", agent: "codex", status: "gate", iteration: 0, stallTurns: 0, sessionId: null, limits: {}, updatedAt: new Date().toISOString(), pausedByLoop: false, stopReason: null, checkpoint: null, lastFingerprint: null }));
+
+    const context = run("context.mjs", ["task-a", "--root", root]);
+    assert.equal(context.status, 0, context.stderr);
+    assert.equal(context.stderr, "");
+    assert.match(context.stdout, /Legacy requirement text/);
+    assert.equal(readFileSync(runtime("requirement.md"), "utf8"), "Legacy requirement text");
+    assert.equal(existsSync(join(data, "tasks/task-a/requirement.md")), false);
+
+    const show = run("assignment.mjs", ["show", "task-a", "--root", root]);
+    assert.equal(show.status, 0, show.stderr);
+    assert.equal(show.stderr, "");
+    assert.equal(readFileSync(runtime("assignments.json"), "utf8"), claim);
+    assert.equal(existsSync(join(data, "loop/assignments/task-a.json")), false);
+
+    const status = run("loop-entry.mjs", ["status", "task-a", root]);
+    assert.equal(status.status, 0, status.stderr);
+    assert.equal(status.stderr, "");
+    assert.ok(existsSync(runtime("run.json")));
+    assert.equal(existsSync(join(data, "loop/task-a.json")), false);
+
+    // A second run changes nothing and stays quiet.
+    const before = readFileSync(runtime("assignments.json"), "utf8");
+    for (const [script, args] of [["context.mjs", ["task-a", "--root", root]], ["assignment.mjs", ["show", "task-a", "--root", root]], ["loop-entry.mjs", ["status", "task-a", root]]] as const) {
+      const again = run(script, [...args]);
+      assert.equal(again.status, 0, again.stderr);
+      assert.equal(again.stderr, "");
+    }
+    assert.equal(readFileSync(runtime("assignments.json"), "utf8"), before);
+
+    // A refused migration (symlinked legacy file) warns on stderr, names the task and the fix, and still reads.
+    assert.equal(run("state.mjs", ["task", "create", "task-b", "--title", "Task B"]).status, 0);
+    writeFileSync(join(root, "outside.json"), "{}");
+    symlinkSync(join(root, "outside.json"), join(data, "loop/task-b.json"));
+    for (const [script, args] of [["context.mjs", ["task-b", "--root", root]], ["assignment.mjs", ["show", "task-b", "--root", root]], ["loop-entry.mjs", ["status", "task-b", root]]] as const) {
+      const warned = run(script, [...args]);
+      assert.equal(warned.status, 0, warned.stderr);
+      assert.match(warned.stderr, /warning: could not move the older task data of task-b .*loop-entry\.mjs migrate-data/);
+      assert.equal(warned.stderr.trim().split("\n").length, 1);
+      assert.doesNotMatch(warned.stdout, /warning/);
+    }
+
+    // Unknown or invalid tasks behave as before and create nothing.
+    const tasksBefore = readdirSync(join(data, "tasks")).sort();
+    const unknown = run("context.mjs", ["task-zzz", "--root", root]);
+    assert.notEqual(unknown.status, 0);
+    assert.match(unknown.stderr, /Unknown task: task-zzz/);
+    const unknownShow = run("assignment.mjs", ["show", "task-zzz", "--root", root]);
+    assert.equal(unknownShow.stderr.includes("warning"), false);
+    const invalidShow = run("assignment.mjs", ["show", "../bad", "--root", root]);
+    assert.notEqual(invalidShow.status, 0);
+    assert.equal(invalidShow.stderr.includes("warning"), false);
+    const invalidStatus = run("loop-entry.mjs", ["status", "bad id", root]);
+    assert.notEqual(invalidStatus.status, 0);
+    assert.deepEqual(readdirSync(join(data, "tasks")).sort(), tasksBefore);
+    assert.equal(existsSync(join(data, "tasks/task-zzz")), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

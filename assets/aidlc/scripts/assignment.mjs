@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { resolve } from "node:path";
 import { claimLocalAssignment, heartbeatLocalAssignment, reconcileLocalAssignments, releaseLocalAssignment, reportLocalAssignment, showLocalAssignments } from "./lib/assignment-store.mjs";
+import { migrateTaskRuntimeBeforeRead } from "./lib/task-runtime-migrate.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { ARG_POLICY, FAIL_FORMAT, fail, parseArguments } from "./lib/cli.mjs";
 import { ASSIGNMENT_COMMAND, CLAIM_LEASE_MS } from "./lib/constants/index.mjs";
@@ -15,7 +16,10 @@ try {
   const root = resolve(options.get("--root") ?? process.cwd());
   const number = (name, fallback) => options.has(name) ? Number(options.get(name)) : fallback;
   let result;
-  if (command === ASSIGNMENT_COMMAND.SHOW && taskId && !assignmentOrItem) result = showLocalAssignments(root, taskId);
+  if (command === ASSIGNMENT_COMMAND.SHOW && taskId && !assignmentOrItem) {
+    migrateTaskRuntimeBeforeRead(root, taskId);
+    result = showLocalAssignments(root, taskId);
+  }
   else if (command === ASSIGNMENT_COMMAND.RECONCILE && taskId && !assignmentOrItem) result = reconcileLocalAssignments(root, taskId);
   else if (command === ASSIGNMENT_COMMAND.CLAIM && taskId && assignmentOrItem) result = claimLocalAssignment(root, {
     taskId, itemId: assignmentOrItem, workerId: options.get("--worker") ?? "", ownedPaths: (options.get("--paths") ?? "").split(","), leaseMs: number("--lease-ms", CLAIM_LEASE_MS.DEFAULT), baseCommit: options.get("--base-commit") ?? null, branch: options.get("--branch") ?? null, sessionId: options.get("--session-id") ?? null
