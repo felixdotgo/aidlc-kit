@@ -284,9 +284,17 @@ async function runWorkerTurn({ entry, run, guard, workerEvent, workerLog, home, 
   }
 }
 
+/** Hand one worker turn's usage to the batch's `onUsage` sink; accounting must never fail the job. */
+function reportUsage(run, usage) {
+  try {
+    run.onUsage(usage);
+  } catch { /* usage accounting is best-effort and never fails a worker job */ }
+}
+
 /**
  * Run the worker's turns until it reports completion, stalls, or runs out of turns. Returns the last turn result.
- * Every finished turn's usage is folded into `entry.usage` (`{ inputTokens, outputTokens, costUsd, turns }`).
+ * Every finished turn's usage is folded into `entry.usage` and reported at once through `run.onUsage`, so it reaches
+ * the run record even when the job later fails, is rejected, or never integrates.
  */
 async function runWorkerTurns({ entry, run, guard, workerEvent, workerLog }) {
   const { job, snapshot, baseline } = entry;
@@ -301,7 +309,9 @@ async function runWorkerTurns({ entry, run, guard, workerEvent, workerLog }) {
     for (let turn = 0; turn < run.maxTurns; turn++) {
       guard.assertHeld();
       result = await runWorkerTurn({ entry, run, guard, workerEvent, workerLog, home, sessionId, turn });
-      entry.usage = addUsage(entry.usage, { ...result.usage, turns: WORKER_TURN_COUNT });
+      const turnUsage = { ...result.usage, turns: WORKER_TURN_COUNT };
+      entry.usage = addUsage(entry.usage, turnUsage);
+      reportUsage(run, turnUsage);
       guard.assertHeld();
       sessionId = result.sessionId;
       const changed = inspectWorkerSnapshot(snapshot, baseline, job.ownedPaths);
@@ -550,6 +560,8 @@ export async function disposeBatch(batch, results, { taskId, onEvent = () => {},
  * `build_partial` summary event) so the caller marks only those items done.
  * Claims of failed jobs the batch stopped for certain are released (see
  * releaseFailedAssignments); the rest are left for reconciliation.
+ * `onUsage(usage)` receives every finished worker turn's usage (`{ inputTokens, cachedInputTokens, outputTokens,
+ * costUsd, turns: 1 }`) as it happens, whatever the job's outcome, including when the batch throws.
  */
 export async function runLocalWorkerBatch({
   root,
@@ -567,6 +579,7 @@ export async function runLocalWorkerBatch({
   release = releaseLocalAssignment,
   recordIntegration = recordLocalIntegration,
   onEvent = () => {},
+  onUsage = () => {},
   signal,
 } = {}) {
   const batch = await prepareBatch({ root, taskId, jobs, worktreesRoot, docker, timeoutMs, leaseMs, maxTurns, maxStallTurns, claim, release });
@@ -581,6 +594,7 @@ export async function runLocalWorkerBatch({
     heartbeat,
     report,
     onEvent,
+    onUsage,
     signal,
     worker: batch.worker,
     dockerCli: batch.dockerCli,

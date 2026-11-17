@@ -65,19 +65,20 @@ test("two no-progress turns create an audited resumable pause", async () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("lead turns accumulate usage into the run record and the token budget pauses the run", async () => {
+test("lead turns accumulate usage into the run record and cached tokens drive the token budget pause", async () => {
   const { root, taskId } = fixture();
   try {
     let turns = 0;
     const driver = async ({ onSessionId }: { onSessionId: (id: string) => void }) => {
       turns++; onSessionId("session-usage");
-      return { sessionId: "session-usage", resultText: "", diagnostics: [], usage: { inputTokens: 400, outputTokens: 200, costUsd: turns === 1 ? null : 0.02 } };
+      return { sessionId: "session-usage", resultText: "", diagnostics: [], usage: { inputTokens: 10, cachedInputTokens: 500, outputTokens: 5, costUsd: turns === 1 ? null : 0.02 } };
     };
     const result = await runtime.runLoop({ root, taskId, agent: "claude", driver, limits: { maxTotalTokens: 1000, maxStallTurns: 5 } });
+    // Uncached input + output alone (30) stays far below the budget; the cached input reaches it on the second turn.
     assert.equal(turns, 2, "the second turn reaches the budget, so no third turn starts");
     assert.equal(result.status, "paused");
     assert.equal(result.stopReason, "token budget reached");
-    assert.deepEqual(result.usage, { inputTokens: 800, outputTokens: 400, costUsd: 0.02, turns: 2 });
+    assert.deepEqual(result.usage, { inputTokens: 20, cachedInputTokens: 1000, outputTokens: 10, costUsd: 0.02, turns: 2 });
     const record = runtime.readLoopRecord(root, taskId);
     assert.deepEqual(record.usage, result.usage);
     assert.equal(record.pausedByLoop, true);
@@ -91,7 +92,7 @@ test("a run without a token budget is unlimited, and a turn without reported usa
   try {
     const result = await runtime.runLoop({ root, taskId, agent: "codex", driver: async ({ onSessionId }: { onSessionId: (id: string) => void }) => { onSessionId("thread-u"); return { sessionId: "thread-u", resultText: "", diagnostics: [] }; } });
     assert.match(result.stopReason, /without observable progress/);
-    assert.deepEqual(result.usage, { inputTokens: 0, outputTokens: 0, costUsd: null, turns: 2 });
+    assert.deepEqual(result.usage, { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: null, turns: 2 });
     assert.equal(runtime.readLoopRecord(root, taskId).limits.maxTotalTokens, undefined);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -105,8 +106,16 @@ test("a run record without usage stays valid and reads as zero; malformed usage 
     writeFileSync(path, JSON.stringify(legacy));
     const record = runtime.readLoopRecord(root, taskId);
     assert.equal(record.usage, undefined);
-    assert.deepEqual(runtime.runUsage(record), { inputTokens: 0, outputTokens: 0, costUsd: null, turns: 0 });
+    assert.deepEqual(runtime.runUsage(record), { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: null, turns: 0 });
     assert.equal(runtime.tokenBudgetReached(record, { maxTotalTokens: 1 }), false);
+    // A record written before cached-token accounting has usage without cachedInputTokens: valid, read as zero cached.
+    writeFileSync(path, JSON.stringify({ ...legacy, usage: { inputTokens: 40, outputTokens: 10, costUsd: null, turns: 1 } }));
+    const preCache = runtime.readLoopRecord(root, taskId);
+    assert.deepEqual(runtime.runUsage(preCache), { inputTokens: 40, cachedInputTokens: 0, outputTokens: 10, costUsd: null, turns: 1 });
+    assert.equal(runtime.tokenBudgetReached(preCache, { maxTotalTokens: 50 }), true);
+    assert.equal(runtime.tokenBudgetReached(preCache, { maxTotalTokens: 51 }), false);
+    writeFileSync(path, JSON.stringify({ ...legacy, usage: { inputTokens: 0, cachedInputTokens: 1.5, outputTokens: 0, costUsd: null, turns: 0 } }));
+    assert.throws(() => runtime.readLoopRecord(root, taskId), /Corrupt loop usage/);
     writeFileSync(path, JSON.stringify({ ...legacy, usage: { inputTokens: -1, outputTokens: 0, costUsd: null, turns: 0 } }));
     assert.throws(() => runtime.readLoopRecord(root, taskId), /Corrupt loop usage/);
     writeFileSync(path, JSON.stringify({ ...legacy, limits: { ...legacy.limits, maxTotalTokens: 0 } }));

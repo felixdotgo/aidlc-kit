@@ -199,20 +199,15 @@ test("local dispatch marks only integrated results done when the batch is partia
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-const workerOutcome = (itemId: string, usage: unknown) => ({ assignmentId: `asg-${itemId}`, itemId, workerId: "w1", agent: "codex", baseCommit: "base", branch: `branch-${itemId}`, commit: "c1", changedPaths: [`src/${itemId}.ts`], workspace: "/tmp/ws", integrationCommit: "i1", usage });
-
-test("local dispatch returns the summed worker usage of the integrated jobs", async () => {
+test("local dispatch forwards every worker turn's usage to onUsage, even when the batch throws", async () => {
   const { root, taskId, readTask } = await buildFixture([{ id: "a", ownedPaths: ["src"] }, { id: "b", ownedPaths: ["docs"] }]);
   try {
     const { dispatchLocalBuild } = await load();
-    const outcomes = [
-      workerOutcome("a", { inputTokens: 100, outputTokens: 40, costUsd: null, turns: 2 }),
-      workerOutcome("b", { inputTokens: 20, outputTokens: 10, costUsd: 0.25, turns: 1 }),
-    ];
-    const result = await dispatchLocalBuild({ root, taskId, task: readTask(), workers: { w1: "codex", w2: "claude" }, ...dispatchHooks([]), runBatch: async () => outcomes, markDone: () => {} });
-    assert.deepEqual(result, { usage: { inputTokens: 120, outputTokens: 50, costUsd: 0.25, turns: 3 } });
-    const empty = await dispatchLocalBuild({ root, taskId, task: readTask(), workers: { w1: "codex" }, ...dispatchHooks([]) });
-    assert.deepEqual(empty, { usage: { inputTokens: 0, outputTokens: 0, costUsd: null, turns: 0 } });
+    const usages: any[] = [];
+    const turn = { inputTokens: 5, cachedInputTokens: 50, outputTokens: 2, costUsd: null, turns: 1 };
+    const failingBatch = async ({ onUsage }: any) => { onUsage(turn); onUsage(turn); throw new Error("Local worker batch failed: nothing integrated"); };
+    await assert.rejects(dispatchLocalBuild({ root, taskId, task: readTask(), workers: { w1: "codex", w2: "claude" }, ...dispatchHooks([]), onUsage: (usage: any) => { usages.push(usage); }, runBatch: failingBatch }), /nothing integrated/);
+    assert.deepEqual(usages, [turn, turn]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -221,19 +216,36 @@ test("runLoop folds a build batch's worker usage into the run record and pauses 
   try {
     const runtime: any = await import(pathToFileURL(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-runtime.mjs")).href);
     let leadTurns = 0;
-    const dispatchBuild = async () => {
+    const dispatchBuild = async ({ onUsage }: any) => {
       const task = readTask(); task.tasks[0].status = "done"; writeTask(task);
-      return { usage: { inputTokens: 90, outputTokens: 30, costUsd: 0.5, turns: 2 } };
+      onUsage({ inputTokens: 40, cachedInputTokens: 10, outputTokens: 15, costUsd: 0.5, turns: 1 });
+      onUsage({ inputTokens: 20, cachedInputTokens: 10, outputTokens: 5, costUsd: null, turns: 1 });
     };
     const result = await runtime.runLoop({ root, taskId, agent: "codex", dispatchBuild, limits: { maxTotalTokens: 100 }, driver: async () => { leadTurns++; return {}; } });
     assert.equal(leadTurns, 0, "the budget pauses the run before the next lead turn");
     assert.equal(result.status, "paused");
     assert.equal(result.stopReason, "token budget reached");
-    assert.deepEqual(result.usage, { inputTokens: 90, outputTokens: 30, costUsd: 0.5, turns: 2 });
+    assert.deepEqual(result.usage, { inputTokens: 60, cachedInputTokens: 20, outputTokens: 20, costUsd: 0.5, turns: 2 });
     const record = runtime.readLoopRecord(root, taskId);
     assert.deepEqual(record.usage, result.usage);
     assert.equal(record.limits.maxTotalTokens, 100);
     assert.equal(readTask().status, "paused");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("runLoop keeps the worker usage of a build dispatch that throws (nothing integrated)", async () => {
+  const { root, taskId } = await buildFixture([{ id: "a", ownedPaths: ["src"] }]);
+  try {
+    const runtime: any = await import(pathToFileURL(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-runtime.mjs")).href);
+    const dispatchBuild = async ({ onUsage }: any) => {
+      onUsage({ inputTokens: 30, cachedInputTokens: 300, outputTokens: 12, costUsd: null, turns: 1 });
+      throw new Error("Local worker batch failed: Worker w1 changed no files");
+    };
+    const result = await runtime.runLoop({ root, taskId, agent: "codex", dispatchBuild, driver: async () => ({}) });
+    assert.equal(result.status, "paused");
+    assert.match(result.stopReason, /build dispatch failure: .*changed no files/);
+    assert.deepEqual(result.usage, { inputTokens: 30, cachedInputTokens: 300, outputTokens: 12, costUsd: null, turns: 1 });
+    assert.deepEqual(runtime.readLoopRecord(root, taskId).usage, result.usage, "the pause persisted the failed batch's usage");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

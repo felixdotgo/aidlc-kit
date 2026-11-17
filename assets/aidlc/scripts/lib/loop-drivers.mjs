@@ -57,26 +57,55 @@ const sumPresent = (values) => {
   const present = values.filter((value) => value !== undefined);
   return present.length ? present.reduce((sum, value) => sum + value, 0) : undefined;
 };
+/** Sum of the valid token counts among `values`; undefined when none is valid (the provider reported nothing). */
+const reportedTokens = (...values) => sumPresent(values.map(usageCount));
 /** The zero usage tally of one turn: no tokens, and no cost until a provider reports one. */
-export const emptyUsage = () => ({ inputTokens: 0, outputTokens: 0, costUsd: null });
+export const emptyUsage = () => ({ inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: null });
 /** The zero usage tally of several turns (a run record, a worker job, a build batch): `emptyUsage` plus a turn count. */
 export const emptyTurnsUsage = () => ({ ...emptyUsage(), turns: 0 });
+/** Additive token fields of a usage tally: uncached input, prompt-cache input (reads and writes), and output (reasoning included). */
+const TOKEN_FIELDS = Object.freeze(["inputTokens", "cachedInputTokens", "outputTokens"]);
 /**
- * Sum two usage tallies (`{ inputTokens, outputTokens, costUsd, turns? }`). Missing or invalid fields add nothing;
- * `costUsd` stays null until either side reports a cost, and `turns` is summed only when either side carries it.
+ * Sum two usage tallies (`{ inputTokens, cachedInputTokens, outputTokens, costUsd, turns? }`). Missing or invalid
+ * fields add nothing (a tally written before `cachedInputTokens` existed reads it as zero); `costUsd` stays null until
+ * either side reports a cost, and `turns` is summed only when either side carries it.
  */
 export function addUsage(total, usage) {
   const costUsd = sumPresent([usageCost(total?.costUsd), usageCost(usage?.costUsd)]);
-  const turns = sumPresent([usageCount(total?.turns), usageCount(usage?.turns)]);
-  return {
-    inputTokens: sumPresent([usageCount(total?.inputTokens), usageCount(usage?.inputTokens)]) ?? 0,
-    outputTokens: sumPresent([usageCount(total?.outputTokens), usageCount(usage?.outputTokens)]) ?? 0,
-    costUsd: costUsd ?? null,
-    ...(turns === undefined ? {} : { turns }),
-  };
+  const turns = reportedTokens(total?.turns, usage?.turns);
+  const tokens = Object.fromEntries(TOKEN_FIELDS.map((field) => [field, reportedTokens(total?.[field], usage?.[field]) ?? 0]));
+  return { ...tokens, costUsd: costUsd ?? null, ...(turns === undefined ? {} : { turns }) };
 }
-/** Input plus output tokens of a usage tally. */
-export const totalTokens = (usage) => (usageCount(usage?.inputTokens) ?? 0) + (usageCount(usage?.outputTokens) ?? 0);
+/** Every token a usage tally counts: uncached input + cached input + output. This is what `maxTotalTokens` bounds. */
+export const totalTokens = (usage) => TOKEN_FIELDS.reduce((sum, field) => sum + (usageCount(usage?.[field]) ?? 0), 0);
+
+/**
+ * Codex `turn.completed.usage`: `input_tokens` already includes the cache subsets `cached_input_tokens` and
+ * `cache_write_input_tokens`, and `output_tokens` includes `reasoning_output_tokens` (codex-rs exec_events.rs and
+ * sse/responses.rs), so the cache subsets are split out of the input instead of being added on top.
+ */
+function codexUsage(usage) {
+  const cached = reportedTokens(usage?.cached_input_tokens, usage?.cache_write_input_tokens);
+  const input = usageCount(usage?.input_tokens);
+  return { inputTokens: input === undefined ? undefined : Math.max(0, input - (cached ?? 0)), cachedInputTokens: cached, outputTokens: usage?.output_tokens };
+}
+/** Claude `result.usage`: `input_tokens` excludes the cache reads and cache writes, which are reported beside it. */
+const claudeUsage = (usage, costUsd) => ({
+  inputTokens: usage?.input_tokens,
+  cachedInputTokens: reportedTokens(usage?.cache_read_input_tokens, usage?.cache_creation_input_tokens),
+  outputTokens: usage?.output_tokens,
+  costUsd,
+});
+/** OpenCode `step_finish.part.tokens`: cache reads/writes sit under `cache`, and reasoning tokens count as output. */
+const opencodeUsage = (tokens, costUsd) => {
+  const cache = record(tokens?.cache);
+  return {
+    inputTokens: tokens?.input,
+    cachedInputTokens: reportedTokens(cache?.read, cache?.write),
+    outputTokens: reportedTokens(tokens?.output, tokens?.reasoning),
+    costUsd,
+  };
+};
 const isId = (value) => typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\s\x00-\x1f]/.test(value);
 const emit = async (callback, event) => { if (callback) await callback(event); };
 
@@ -106,9 +135,8 @@ registerAgentAdapter(PROVIDER.CODEX, {
   parse: async (event, context) => {
     if (event.type === DRIVER_EVENT.THREAD_STARTED) await context.captureId(event.thread_id);
     if (event.type === DRIVER_EVENT.TURN_COMPLETED) {
-      // Unverified against a live codex stream: `usage` is read tolerantly and may be absent.
-      const usage = record(event.usage);
-      context.usage({ inputTokens: usage?.input_tokens, outputTokens: usage?.output_tokens });
+      // Shape from the codex-rs source, not from a captured live stream: read tolerantly, and `usage` may be absent.
+      context.usage(codexUsage(record(event.usage)));
       context.complete();
     }
     if (event.type === DRIVER_EVENT.TURN_FAILED || event.type === DRIVER_EVENT.ERROR) throw new Error(`codex reported ${event.type}: ${diagnostic(JSON.stringify(event.error ?? event.message ?? "unknown"))}`);
@@ -139,8 +167,7 @@ registerAgentAdapter(PROVIDER.CLAUDE, {
     if (event.type === DRIVER_EVENT.RESULT) {
       if (event.is_error === true) throw new Error(`claude reported an error: ${diagnostic(event.result)}`);
       context.complete();
-      const usage = record(event.usage);
-      context.usage({ inputTokens: usage?.input_tokens, outputTokens: usage?.output_tokens, costUsd: event.total_cost_usd });
+      context.usage(claudeUsage(record(event.usage), event.total_cost_usd));
       if (typeof event.result === "string") context.result(event.result);
     }
     const message = record(event.message);
@@ -184,8 +211,7 @@ registerAgentAdapter(PROVIDER.OPENCODE, {
       await context.commandEvent(metadata?.exit, state?.status === COMMAND_STATUS.ERROR ? COMMAND_STATUS.FAILED : state?.status, typeof command === "string" ? command : undefined);
     }
     if (event.type === DRIVER_EVENT.STEP_FINISH) {
-      const tokens = record(part?.tokens);
-      context.usage({ inputTokens: tokens?.input, outputTokens: tokens?.output, costUsd: part?.cost });
+      context.usage(opencodeUsage(record(part?.tokens), part?.cost));
     }
     if (event.type === DRIVER_EVENT.STEP_FINISH && part?.reason === STEP_FINISH_REASON.STOP) context.complete();
   }
@@ -195,7 +221,7 @@ registerAgentAdapter(PROVIDER.OPENCODE, {
  * Run exactly one agent turn for a registered provider. The returned session ID
  * is the CLI's exact ID; onSessionId observes it immediately. Callers decide when
  * a checkpoint is durable. Transport and protocol failures reject with a bounded,
- * redacted error message. The result carries the turn's `usage: { inputTokens, outputTokens, costUsd }`
+ * redacted error message. The result carries the turn's `usage: { inputTokens, cachedInputTokens, outputTokens, costUsd }`
  * as the provider reported it (`costUsd` is null when the provider reports none).
  */
 /** Host turn environment: drops the worker credentials `loop-env.mjs` added from the env file

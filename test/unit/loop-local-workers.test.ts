@@ -99,7 +99,7 @@ test("local worker batch labels its container and records the container index an
   assert.equal(result.length, 1); assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "isolated\n");
   assert.deepEqual(recorded, [["task", "assignment", result[0].integrationCommit]]);
   // The job outcome carries the worker's usage summed over its turns (one turn here).
-  assert.deepEqual(result[0].usage, { inputTokens: 7, outputTokens: 3, costUsd: null, turns: 1 });
+  assert.deepEqual(result[0].usage, { inputTokens: 7, cachedInputTokens: 0, outputTokens: 3, costUsd: null, turns: 1 });
   const run = docker.lines().find((line) => line.startsWith("run ") && line.includes(" exec "));
   assert.ok(run, "worker turn ran through docker");
   const name = run!.match(/--name (aidlc-worker-[0-9a-f-]+)/)![1]!;
@@ -288,11 +288,11 @@ test("batch emits integration_blocked for a dirty checkout, holds the reported c
   const { root, worktreesRoot } = fixture(t), { runLocalWorkerBatch } = await load();
   const docker = fakeDocker(join(root, "..", "fake"));
   fakeEnv(t, docker.bin);
-  const events: any[] = [], hooks = pairHooks();
+  const events: any[] = [], hooks = pairHooks(), usages: any[] = [];
   // The dirty path appears only after the worker reported, so the batch starts
   // clean and the per-result integration guard trips on it.
   hooks.report = async (_root: string, _taskId: string, assignmentId: string) => { hooks.reported.push(assignmentId); writeFileSync(join(root, "dirty.txt"), "dirty\n"); };
-  await assert.rejects(() => runLocalWorkerBatch({ root, worktreesRoot, taskId: "task", jobs, ...hooks, onEvent: (event: any) => { events.push(event); }, docker: { image: "worker:test", credentials: { codex: ["OPENAI_API_KEY"] } } }), /Local worker batch requires reconciliation: integration blocked for one: Local integration worktree must be clean outside workflow data: dirty\.txt; released: none; still held: one \(reported, not integrated\)/);
+  await assert.rejects(() => runLocalWorkerBatch({ root, worktreesRoot, taskId: "task", jobs, ...hooks, onUsage: (usage: any) => { usages.push(usage); }, onEvent: (event: any) => { events.push(event); }, docker: { image: "worker:test", credentials: { codex: ["OPENAI_API_KEY"] } } }), /Local worker batch requires reconciliation: integration blocked for one: Local integration worktree must be clean outside workflow data: dirty\.txt; released: none; still held: one \(reported, not integrated\)/);
   const blockedEvent = events.find((event) => event.type === "integration_blocked");
   assert.ok(blockedEvent, "integration_blocked event is emitted");
   assert.equal(blockedEvent.taskId, "task"); assert.equal(blockedEvent.itemId, "one"); assert.equal(blockedEvent.assignmentId, "asg-one");
@@ -300,6 +300,18 @@ test("batch emits integration_blocked for a dirty checkout, holds the reported c
   assert.deepEqual(hooks.reported, ["asg-one"]);
   assert.deepEqual(hooks.released, [], "the reported claim is held, never auto-released");
   assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "base\n", "nothing integrated");
+  assert.deepEqual(usages, [{ inputTokens: 7, cachedInputTokens: 0, outputTokens: 3, costUsd: null, turns: 1 }], "the blocked job's usage is still reported");
+});
+
+test("a rejected job reports its turn usage although the batch integrates nothing and throws", { skip: process.platform !== "linux" || !process.getuid?.() }, async (t) => {
+  const { root, worktreesRoot } = fixture(t), { runLocalWorkerBatch } = await load();
+  const docker = fakeDocker(join(root, "..", "fake"));
+  fakeEnv(t, docker.bin);
+  const usages: any[] = [];
+  // The fake worker edits a.txt, outside this job's scope, so the job is rejected after a completed turn and nothing integrates.
+  const outOfScope = [{ ...jobs[0]!, ownedPaths: ["c.txt"] }];
+  await assert.rejects(() => runLocalWorkerBatch({ root, worktreesRoot, taskId: "task", jobs: outOfScope, ...pairHooks(), onUsage: (usage: any) => { usages.push(usage); }, docker: { image: "worker:test", credentials: { codex: ["OPENAI_API_KEY"] } } }), /Local worker batch failed: Worker changed a path outside its scope: a\.txt/);
+  assert.deepEqual(usages, [{ inputTokens: 7, cachedInputTokens: 0, outputTokens: 3, costUsd: null, turns: 1 }]);
 });
 
 test("batch emits integration_blocked for a cherry-pick conflict and holds the claim", { skip: process.platform !== "linux" || !process.getuid?.() }, async (t) => {

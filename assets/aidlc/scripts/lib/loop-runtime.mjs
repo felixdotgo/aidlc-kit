@@ -62,19 +62,23 @@ export const loopRecordReadPath = (root, taskId) => resolveTaskRuntimeRead(root,
 
 const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
 const isCost = (value) => value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0);
-/** True for an absent (legacy) usage or a well-formed `{ inputTokens, outputTokens, costUsd, turns }`. */
+/**
+ * True for an absent (legacy) usage or a well-formed `{ inputTokens, cachedInputTokens?, outputTokens, costUsd, turns }`;
+ * `cachedInputTokens` is optional so records written before cached-token accounting stay valid.
+ */
 function validUsage(usage) {
   if (usage === undefined) return true;
   return Boolean(usage) && typeof usage === "object" && !Array.isArray(usage)
-    && isCount(usage.inputTokens) && isCount(usage.outputTokens) && isCount(usage.turns) && isCost(usage.costUsd);
+    && isCount(usage.inputTokens) && isCount(usage.outputTokens) && isCount(usage.turns) && isCost(usage.costUsd)
+    && (usage.cachedInputTokens === undefined || isCount(usage.cachedInputTokens));
 }
-/** The record's cumulative usage; a record written before usage accounting reads as zero. */
-export const runUsage = (record) => record?.usage ?? emptyTurnsUsage();
+/** The record's cumulative usage in its full shape; a record without usage (or without a newer field) reads it as zero. */
+export const runUsage = (record) => addUsage(emptyTurnsUsage(), record?.usage);
 /** Fold the usage of `turns` agent turns into the record (not persisted here). */
 function accumulateUsage(record, usage, turns) {
   record.usage = addUsage(runUsage(record), { ...(usage ?? {}), turns });
 }
-/** True when the run has an optional token budget and its cumulative input + output tokens reached it. */
+/** True when the run has an optional token budget and its cumulative tokens (input, cached input, output) reached it. */
 export function tokenBudgetReached(record, limits) {
   return limits.maxTotalTokens !== undefined && totalTokens(runUsage(record)) >= limits.maxTotalTokens;
 }
@@ -308,17 +312,20 @@ function hasOpenBuildItems(task) {
   return task.phase === PHASE.BUILD && task.tasks.some((item) => item.status === ITEM_STATUS.TODO || item.status === ITEM_STATUS.IN_PROGRESS);
 }
 
-/** Dispatch the build batch and fold the result (and the batch's worker usage, when reported) into the record. Returns a turn outcome. */
+/**
+ * Dispatch the build batch and fold the result into the record. Returns a turn outcome. The dispatcher reports the
+ * usage of every finished worker turn through `onUsage` as it happens, whatever the job's outcome, so the usage of
+ * rejected, blocked or failed jobs reaches the record too; it is persisted by recordTurn on success and by the
+ * pause/stop that handles a BUILD_FAILED outcome.
+ */
 async function runBuildDispatch(ctx, current, dispatchBuild) {
   const { root, taskId, record } = ctx;
-  let dispatched;
+  const onUsage = (usage) => { record.usage = addUsage(runUsage(record), usage); };
   try {
-    dispatched = await dispatchBuild({ root, taskId, task: current.task, action: current.action, record });
+    await dispatchBuild({ root, taskId, task: current.task, action: current.action, record, onUsage });
   } catch (error) {
     return { type: TURN_OUTCOME.BUILD_FAILED, error };
   }
-  // The batch usage already counts its worker turns; recordTurn below persists it.
-  if (dispatched?.usage) record.usage = addUsage(runUsage(record), dispatched.usage);
   const refreshed = readCanonical(root, taskId);
   recordTurn(root, record, refreshed);
   return { type: TURN_OUTCOME.COMPLETED, current: refreshed };

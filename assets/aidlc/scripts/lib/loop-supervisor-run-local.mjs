@@ -2,7 +2,7 @@ import { digestJson as digest } from "./util.mjs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { requireLocalAuthority } from "./authority.mjs";
-import { addUsage, emptyTurnsUsage, runAgentTurn, isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
+import { runAgentTurn, isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { readLoopRecord, runLoop, validateRoot } from "./loop-runtime.mjs";
 import { runSupervisor } from "./loop-supervisor.mjs";
 import { createLocalSupervisorAdapter } from "./loop-supervisor-local.mjs";
@@ -93,9 +93,9 @@ const markItemDone = (root, taskId, itemId) => {
 /** Fan dependency-ready build items out to Docker-isolated workers, then record
  * each integrated item as done. No worker ever marks canonical progress itself.
  * Overlapping or excess ready items are deferred to a later batch, not failed.
- * Returns `{ usage }`, the summed worker usage of the integrated jobs (undefined when nothing was dispatched).
+ * `onUsage` receives the usage of every finished worker turn, integrated or not (forwarded to the batch).
  * The trailing hooks exist for tests; production uses the defaults. */
-export async function dispatchLocalBuild({ root, taskId, task, workers, workerTags = {}, images = {}, credentials, models, worktreesRoot, onEvent = () => {}, cancelSignal, runBatch = runLocalWorkerBatch, ensureImage = ensureWorkerImage, prompt = itemPrompt, markDone = markItemDone }) {
+export async function dispatchLocalBuild({ root, taskId, task, workers, workerTags = {}, images = {}, credentials, models, worktreesRoot, onEvent = () => {}, onUsage = () => {}, cancelSignal, runBatch = runLocalWorkerBatch, ensureImage = ensureWorkerImage, prompt = itemPrompt, markDone = markItemDone }) {
   // Reconcile completed items first so their owned paths are released for the
   // next batch: an integrated item's assignment stays `reported` (still active)
   // until reconciled, and overlapping owned paths would otherwise block the next
@@ -111,9 +111,8 @@ export async function dispatchLocalBuild({ root, taskId, task, workers, workerTa
   for (const provider of new Set(jobs.map((job) => job.agent))) {
     resolvedImages[provider] = ensureImage({ root, provider, image: resolveWorkerImage({ provider, explicit: images[provider], root }).image, onEvent });
   }
-  const completed = await runBatch({ root, taskId, jobs, worktreesRoot, docker: { images: resolvedImages, credentials }, onEvent, signal: cancelSignal });
+  const completed = await runBatch({ root, taskId, jobs, worktreesRoot, docker: { images: resolvedImages, credentials }, onEvent, onUsage, signal: cancelSignal });
   for (const result of completed) markDone(root, taskId, result.itemId);
-  return { usage: completed.reduce((total, result) => addUsage(total, result.usage), emptyTurnsUsage()) };
 }
 
 /**
@@ -157,7 +156,7 @@ export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, 
           if (snapshot.task.status !== TASK_STATUS.ACTIVE || snapshot.nextAction.classification !== NEXT_ACTION.RUN_PHASE) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: "Canonical state changed before runner acquired lease" };
           expected = { taskId, phase: snapshot.task.phase, taskHash: digest(snapshot.task), evidenceHash: digest(snapshot.task.evidence), evidenceCount: snapshot.task.evidence.length };
         }
-        const dispatchBuild = async ({ root, taskId, task }) => dispatchLocalBuild({ root, taskId, task, workers, workerTags, images, credentials, models, worktreesRoot: worktrees, onEvent, cancelSignal });
+        const dispatchBuild = async ({ root, taskId, task, onUsage }) => dispatchLocalBuild({ root, taskId, task, workers, workerTags, images, credentials, models, worktreesRoot: worktrees, onEvent, onUsage, cancelSignal });
         const result = await runner({ root, taskId, agent, mode: nextMode, limits, driver, dispatchBuild, preflight, precondition: expected, onEvent, signal, cancelSignal, env: leadEnv });
         nextMode = LOOP_RUN_MODE.RESUME;
         return result;
