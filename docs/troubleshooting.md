@@ -181,7 +181,7 @@ aidlc-kit loop migrate-data              # move it (also runs when the daemon st
 ```
 
 - A file is moved only when `.agents/data/tasks/<id>/runtime/<name>` does not exist yet; an existing destination is reported `skipped` and the old file is left for inspection (`loop leases` lists such a leftover assignment file as `legacy`). Nothing is deleted or overwritten.
-- Leases, locks, and guards are not moved: locks expire on their own, leases belong to `.agents/data/loop/`. `<task>.supervisor.json` and `<task>.gate-receipt.json` stay there too.
+- Leases, locks, and guards are not moved: locks expire on their own, leases belong to `.agents/data/loop/`. `<task>.supervisor.json` stays there too; a `<task>.gate-receipt.json` from an earlier version is an obsolete leftover that can be deleted.
 
 ## `Git worktree must be clean before handoff or integration`
 

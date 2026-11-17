@@ -11,7 +11,7 @@ import { formatGateView } from "./lib/runtime.mjs";
 import { FAIL_FORMAT, fail } from "./lib/cli.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
 import { leadArtifactDigest } from "./lib/loop-lead-artifacts.mjs";
-import { readLocalGateCheckpoint, writeLocalGateReceipt } from "./lib/loop-local-gate-receipt.mjs";
+import { readLocalGateCheckpoint } from "./lib/loop-local-gate-receipt.mjs";
 import { ARTIFACTS, COMMAND_TIMEOUT_MS, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, ID_PATTERN, OUTPUT_FORMAT, TASK_STATUS } from "./lib/constants/index.mjs";
 
 /** The word typed at the terminal prompt to approve the exact review shown; anything else is feedback. */
@@ -58,10 +58,9 @@ async function main() {
     const task = state.tasks[taskId];
     const reviewHash = digest({ ...review, view: undefined });
     if (trimmed === APPROVAL_ANSWER) {
-      const checkpoint = readLocalGateCheckpoint(root, task);
+      readLocalGateCheckpoint(root, task);
       const outcome = approveAndAdvance(root, state, taskId, review.gate, `Trusted host terminal: approve (${reviewHash})`);
       saveState(root, state);
-      writeLocalGateReceipt(root, checkpoint, outcome.task, reviewHash);
       console.log(`Approved ${review.gate}; next action: ${JSON.stringify(outcome.nextAction)}`);
     } else {
       const recordedAt = new Date().toISOString();

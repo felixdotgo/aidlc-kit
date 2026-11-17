@@ -51,23 +51,3 @@ test("trusted gate command refuses piped approval outside a host terminal", asyn
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /requires the trusted host terminal/);
 });
-
-test("local approval receipt binds checkpoint, gate, exact approved state and host review identity", async () => {
-  const { mkdtempSync, mkdirSync, rmSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { writeLocalGateReceipt, verifyLocalGateReceipt } = await import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-local-gate-receipt.mjs"));
-  const root = mkdtempSync(join(tmpdir(), "gate-receipt-")), reviewHash = "c".repeat(64);
-  try {
-    mkdirSync(join(root, ".agents/data/loop"), { recursive: true });
-    const checkpoint = { taskId: "a", gate: "G0_confirm", evidenceCount: 0, taskHash: "old" };
-    const task = { id: "a", phase: "plan", evidence: [{ kind: "approval", gate: "G0_confirm", result: "pass", source: `Trusted host terminal: approve (${reviewHash})` }] };
-    const input = { root, checkpoint, snapshot: { task } };
-    assert.equal(await verifyLocalGateReceipt(input), false);
-    writeLocalGateReceipt(root, checkpoint, task, reviewHash);
-    assert.equal(await verifyLocalGateReceipt(input), true);
-    assert.equal(await verifyLocalGateReceipt({ ...input, checkpoint: { ...checkpoint, taskHash: "different" } }), false);
-    assert.equal(await verifyLocalGateReceipt({ ...input, snapshot: { task: { ...task, phase: "build" } } }), false);
-    assert.equal(await verifyLocalGateReceipt({ ...input, snapshot: { task: { ...task, evidence: [{ ...task.evidence[0], source: "forged" }] } } }), false);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});

@@ -62,7 +62,7 @@ export function legacyTaskRuntimeIds(root) {
   const add = (value) => { if (isTaskId(value)) ids.add(value); };
   for (const name of listDir(join(data, "loop", "assignments"))) { const match = /^(.+)\.json$/.exec(name); if (match) add(match[1]); }
   for (const name of listDir(join(data, "loop", "events"))) { const match = /^(.+)\.jsonl(?:\.1)?$/.exec(name); if (match) add(match[1]); }
-  // `<task>.json` run records only: `<task>.supervisor.json` (lead checkpoint), `<task>.gate-receipt.json`, `ui.json` and `cli.json` stay in the loop directory.
+  // `<task>.json` run records only: `<task>.supervisor.json` (lead checkpoint), `ui.json` and `cli.json` stay in the loop directory; a `<task>.gate-receipt.json` is an obsolete leftover from earlier versions, ignored and never migrated.
   for (const name of listDir(join(data, "loop"))) { const match = /^(.+)\.json$/.exec(name); if (match && !["ui", "cli"].includes(match[1]) && !/\.(supervisor|gate-receipt)$/.test(match[1])) add(match[1]); }
   for (const name of listDir(join(data, "tasks"))) { if (exists(join(data, "tasks", name, "loop-intake.json")) || exists(join(data, "tasks", name, "requirement.md"))) add(name); }
   return [...ids].sort();

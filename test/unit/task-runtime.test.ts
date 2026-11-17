@@ -87,7 +87,7 @@ test("migration moves every legacy file once, skips existing destinations, never
     // beta: a run record already under runtime/ and a legacy copy that must not overwrite it.
     writeFileSync(join(data, "loop/beta.json"), "old run");
     writeFileSync(join(data, "tasks/beta/runtime/run.json"), "new run");
-    // Never task run records: lead checkpoint, gate receipt, dashboard/CLI records, the daemon lock and global sidecar.
+    // Never task run records: lead checkpoint, obsolete gate receipt from earlier versions, dashboard/CLI records, the daemon lock and global sidecar.
     for (const name of ["alpha.supervisor.json", "alpha.gate-receipt.json", "ui.json", "cli.json", "daemon.lock", "ui-events.jsonl", "alpha.lease"]) writeFileSync(join(data, "loop", name), name);
     assert.deepEqual(legacyTaskRuntimeIds(root), ["alpha", "beta"]);
 

@@ -23,7 +23,7 @@ export function makeGateCheckpoint({ taskId, authority, snapshot, result }) {
 }
 
 /** Return wait/resume/blocked only from fresh canonical state, never grant approval. */
-export async function checkGateCheckpoint({ checkpoint, snapshot, verifyFleetApproval, verifyLocalApproval }) {
+export async function checkGateCheckpoint({ checkpoint, snapshot, verifyFleetApproval }) {
   if (!checkpoint || checkpoint.version !== 1 || !TARGET[checkpoint.gate] || ![LOOP_MODE.LOCAL, LOOP_MODE.FLEET].includes(checkpoint.authority) || !Number.isSafeInteger(checkpoint.evidenceCount) || checkpoint.evidenceCount < 0 || typeof checkpoint.evidenceHash !== "string" || typeof checkpoint.taskHash !== "string") throw new Error("invalid gate checkpoint");
   validId(checkpoint.taskId, "checkpoint task ID");
   validateSnapshot(snapshot, checkpoint.taskId);
@@ -39,7 +39,6 @@ export async function checkGateCheckpoint({ checkpoint, snapshot, verifyFleetApp
   const cancelled = appended.some((entry) => entry.kind === EVIDENCE_KIND.DIAGNOSTIC && entry.result === EVIDENCE_RESULT.PASS && typeof entry.source === "string" && entry.source.trim() && typeof entry.detail === "string" && entry.detail.startsWith(`Cancelled gate wait at ${checkpoint.gate}: `));
   if (task.phase === checkpoint.phase && task.gate === checkpoint.gate && task.status === TASK_STATUS.ACTIVE && nextAction.classification === NEXT_ACTION.RUN_PHASE && approvals.length === 0 && cancelled) return { status: GATE_CHECKPOINT_STATUS.REJECTED, precondition: { taskId: checkpoint.taskId, gate: checkpoint.gate, phase: task.phase, taskHash: hash(task), evidenceCount: task.evidence.length, evidenceHash: hash(task.evidence) } };
   if (task.phase !== TARGET[checkpoint.gate] || task.status !== TASK_STATUS.ACTIVE || nextAction.classification !== NEXT_ACTION.RUN_PHASE || approvals.length !== 1) return { status: GATE_VERDICT.BLOCKED, reason: "gate changed without its matching approval" };
-  if (checkpoint.authority === LOOP_MODE.LOCAL && verifyLocalApproval && !await verifyLocalApproval({ checkpoint, snapshot })) return { status: GATE_VERDICT.BLOCKED, reason: "local approval lacks the matching host receipt" };
   if (checkpoint.authority === LOOP_MODE.FLEET) {
     if (!checkpoint.snapshotId || !Number.isSafeInteger(checkpoint.revision) || !Number.isSafeInteger(snapshot.revision) || snapshot.revision <= checkpoint.revision) return { status: GATE_VERDICT.BLOCKED, reason: "fleet gate revision is stale" };
     if (!await required(verifyFleetApproval, "verifyFleetApproval")({ checkpoint, snapshot })) return { status: GATE_VERDICT.BLOCKED, reason: "fleet approval does not match review snapshot" };
@@ -58,7 +57,7 @@ export async function checkGateCheckpoint({ checkpoint, snapshot, verifyFleetApp
  * renewable exclusive supervisor lease that does not block human gate approval.
  * No callback is allowed to approve a human gate.
  */
-export async function runSupervisor({ taskId, authority, acquireSupervisor, readTask, runTurn, loadCheckpoint, saveCheckpoint, clearCheckpoint, verifyFleetApproval, verifyLocalApproval, pollMs = LOOP_POLL_MS.DEFAULT, signal, untilStop = false, onEvent = () => {} }) {
+export async function runSupervisor({ taskId, authority, acquireSupervisor, readTask, runTurn, loadCheckpoint, saveCheckpoint, clearCheckpoint, verifyFleetApproval, pollMs = LOOP_POLL_MS.DEFAULT, signal, untilStop = false, onEvent = () => {} }) {
   validId(taskId, "task ID");
   if (![LOOP_MODE.LOCAL, LOOP_MODE.FLEET].includes(authority)) throw new Error("invalid authority");
   for (const [name, value] of Object.entries({ acquireSupervisor, readTask, runTurn, loadCheckpoint, saveCheckpoint, clearCheckpoint, onEvent })) required(value, name);
@@ -72,7 +71,7 @@ export async function runSupervisor({ taskId, authority, acquireSupervisor, read
     const snapshot = validateSnapshot(await readTask({ taskId }), taskId);
     let precondition;
     if (checkpoint) {
-      const verdict = await checkGateCheckpoint({ checkpoint, snapshot, verifyFleetApproval, verifyLocalApproval });
+      const verdict = await checkGateCheckpoint({ checkpoint, snapshot, verifyFleetApproval });
       if (verdict.status === GATE_VERDICT.BLOCKED) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: verdict.reason };
       if (verdict.status === GATE_VERDICT.WAIT) {
         if (untilStop) return { status: LOOP_RUN_STATE.GATE, taskId, gate: checkpoint.gate };
