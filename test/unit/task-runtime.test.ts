@@ -221,7 +221,7 @@ test("read-only commands (loop status, assignment show, context) migrate the one
     for (const [script, args] of [["context.mjs", ["task-b", "--root", root]], ["assignment.mjs", ["show", "task-b", "--root", root]], ["loop-entry.mjs", ["status", "task-b", root]]] as const) {
       const warned = run(script, [...args]);
       assert.equal(warned.status, 0, warned.stderr);
-      assert.match(warned.stderr, /warning: could not move the older task data of task-b .*loop-entry\.mjs migrate-data/);
+      assert.match(warned.stderr, /warning: older data of task task-b could not be moved .*loop-entry\.mjs migrate-data --dry-run --json/);
       assert.equal(warned.stderr.trim().split("\n").length, 1);
       assert.doesNotMatch(warned.stdout, /warning/);
     }
@@ -240,5 +240,39 @@ test("read-only commands (loop status, assignment show, context) migrate the one
     assert.notEqual(invalidStatus.status, 0);
     assert.deepEqual(readdirSync(join(data, "tasks")).sort(), tasksBefore);
     assert.equal(existsSync(join(data, "tasks/task-zzz")), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("read-only migration stays silent when the runtime copy exists or a refused path holds nothing", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { applyPlan, planInit } = await import("../../src/installer.js");
+  const root = mkdtempSync(join(tmpdir(), "aidlc-migrate-quiet-"));
+  try {
+    applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false }));
+    const scripts = join(root, ".agents/aidlc/scripts");
+    const run = (script: string, args: string[]) => spawnSync(process.execPath, [join(scripts, script), ...args], { encoding: "utf8", cwd: root });
+    assert.equal(run("state.mjs", ["task", "create", "task-a", "--title", "Task A"]).status, 0);
+    const data = join(root, ".agents/data");
+    const reads = [["context.mjs", ["task-a", "--root", root]], ["assignment.mjs", ["show", "task-a", "--root", root]]] as const;
+
+    // Both the older file and the runtime copy exist: readers use the runtime copy, so every read is silent.
+    mkdirSync(join(data, "tasks/task-a/runtime"), { recursive: true });
+    writeFileSync(join(data, "tasks/task-a/requirement.md"), "old");
+    writeFileSync(join(data, "tasks/task-a/runtime/requirement.md"), "current");
+    for (let round = 0; round < 2; round += 1) for (const [script, args] of reads) {
+      const result = run(script, [...args]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, "");
+    }
+    assert.equal(readFileSync(join(data, "tasks/task-a/requirement.md"), "utf8"), "old");
+
+    // A symlinked .agents/data/loop with nothing to migrate is silent.
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), join(data, "loop"));
+    for (const [script, args] of reads) {
+      const result = run(script, [...args]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, "");
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -17,8 +17,8 @@
  */
 import { copyFileSync, lstatSync, readdirSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { RUNTIME_MIGRATION_ACTION } from "./constants/index.mjs";
-import { ensureTaskRuntimeDir, isRegularFile, isTaskId, legacyTaskRuntimePath, MIGRATED_TASK_RUNTIME_FILES, taskRuntimePath } from "./task-runtime.mjs";
+import { LOOP_ACTION, RUNTIME_MIGRATION_ACTION } from "./constants/index.mjs";
+import { ensureTaskRuntimeDir, isRegularFile, isTaskId, legacyTaskRuntimePath, MIGRATED_TASK_RUNTIME_FILES, TASK_RUNTIME_FILES, taskRuntimePath } from "./task-runtime.mjs";
 
 const exists = (path) => { try { lstatSync(path); return true; } catch (error) { if (error?.code === "ENOENT") return false; throw error; } };
 
@@ -75,15 +75,27 @@ export function migrateAllTaskRuntime(root, { dryRun = false } = {}) {
   return { dryRun, entries, moved: entries.filter((entry) => entry.action === RUNTIME_MIGRATION_ACTION.MOVED).length, skipped: entries.filter((entry) => entry.action === RUNTIME_MIGRATION_ACTION.SKIPPED).length };
 }
 
-const MIGRATE_HINT = "node .agents/aidlc/scripts/loop-entry.mjs migrate-data";
+const MIGRATE_INSPECT_COMMAND = ["node .agents/aidlc/scripts/loop-entry.mjs", LOOP_ACTION.MIGRATE_DATA, "--dry-run", "--json"].join(" ");
+const DATA_DIR = [".agents", "data"];
+
+/** A skipped entry that matters to a reader: the older file is really there (looked up without following
+ * symlinks, so a refused path with nothing behind it does not count) and the runtime copy readers use is not. */
+function strandedLegacyFile(root, entry) {
+  const legacy = join(root, ...DATA_DIR, ...TASK_RUNTIME_FILES[entry.name](entry.taskId));
+  const current = join(root, ...DATA_DIR, "tasks", entry.taskId, "runtime", entry.name);
+  return exists(legacy) && !exists(current);
+}
 
 /** For read-only CLI commands: move the pre-runtime files of the one task asked about before reading.
- * Never throws and never writes to stdout; a failed or refused move prints one warning line to stderr
- * and the caller reads on. An invalid task id is left to the caller's own validation. */
+ * Never throws and never writes to stdout. It warns (one stderr line) only when an older file demonstrably
+ * exists, has no runtime copy, and could not be moved; the caller reads on either way. An invalid task id is
+ * left to the caller's own validation. */
 export function migrateTaskRuntimeBeforeRead(root, taskId, warn = (line) => process.stderr.write(`${line}\n`)) {
   if (!isTaskId(taskId)) return;
   let problem = null;
-  try { problem = migrateTaskRuntime(root, taskId).find((entry) => entry.action === RUNTIME_MIGRATION_ACTION.SKIPPED)?.reason ?? null; }
-  catch (error) { problem = error?.message ?? String(error); }
-  if (problem !== null) warn(`warning: could not move the older task data of ${taskId} (${problem}); run ${MIGRATE_HINT}`);
+  try {
+    const stuck = migrateTaskRuntime(root, taskId).find((entry) => entry.action === RUNTIME_MIGRATION_ACTION.SKIPPED && strandedLegacyFile(root, entry));
+    if (stuck) problem = stuck.reason;
+  } catch (error) { problem = error?.message ?? String(error); }
+  if (problem !== null) warn(`warning: older data of task ${taskId} could not be moved to runtime/ (${problem}); see what is refused with: ${MIGRATE_INSPECT_COMMAND}, then inspect or move the file by hand`);
 }
