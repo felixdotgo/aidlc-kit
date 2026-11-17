@@ -6,9 +6,11 @@
  * with `?ws=ignore`, which the server maps to `git diff -w`).
  */
 import { ID_PATTERN, INTEGRATION_ITEM, MAX_FILES, MAX_PATCH_BYTES, MAX_TASK_PATCH_BYTES, TASK_RANGE_ITEM, taskChanges, WORKING_TREE_ITEM, type ChangedFile, type ChangeItem, type ChangesPayload, type ChangesQuery } from "../changes.js";
-import { CHANGE_FILE_STATUS, CHANGE_SOURCE, DIFF_WHITESPACE, CLIENT_SCRIPT } from "../ui-constants.js";
+import { CHANGE_FILE_STATUS, CHANGE_SOURCE, DIFF_SIDE, DIFF_WHITESPACE, CLIENT_SCRIPT } from "../ui-constants.js";
 import { readUiState } from "../data.js";
 import { escapeHtml, HTTP_STATUS } from "../http.js";
+import { UI_BODY_LIMIT_BYTES } from "../../model.js";
+import { isWaitingAtGate } from "../task-state.js";
 import { authorityOf } from "../authority-factory.js";
 import type { UiOptions } from "../options.js";
 import { gatePill, statusPill } from "./components.js";
@@ -45,12 +47,17 @@ const itemTitle = (item: ChangeItem): string =>
       : item.itemId === TASK_RANGE_ITEM ? `Task range · base ${short(item.base ?? "")} → ${item.workingTree ? "HEAD + working tree" : short(item.commit)}`
         : `Item · ${item.itemId}`;
 
-const lineClass = (line: string): string =>
+const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+const ADDED_MARK = "+";
+const REMOVED_MARK = "-";
+const CONTEXT_MARK = " ";
+
+const lineClass = (line: string, inHunk: boolean): string =>
   line.startsWith("@@") ? "ad-diff-hunk"
-    : line.startsWith("+++ ") || line.startsWith("--- ") || line === "+++" || line === "---" ? "ad-diff-meta"
-      : line.startsWith("+") ? "ad-diff-add"
-        : line.startsWith("-") ? "ad-diff-del"
-          : line.startsWith(" ") || line === "" ? "ad-diff-ctx"
+    : !inHunk && (line.startsWith("+++ ") || line.startsWith("--- ") || line === "+++" || line === "---") ? "ad-diff-meta"
+      : line.startsWith(ADDED_MARK) ? "ad-diff-add"
+        : line.startsWith(REMOVED_MARK) ? "ad-diff-del"
+          : line.startsWith(CONTEXT_MARK) || line === "" ? "ad-diff-ctx"
             : "ad-diff-meta";
 
 /** Splits a unified patch into per-file sections (each starts at `diff --git`). */
@@ -65,20 +72,63 @@ export const patchSections = (patch: string): string[][] => {
   return sections;
 };
 
-const renderLines = (lines: string[]): string =>
-  `<div class="ad-diff" role="presentation">${lines.map((line) => `<div class="ad-diff-line ${lineClass(line)}">${escapeHtml(line)}</div>`).join("")}</div>`;
+/** A diff line's position in the file it belongs to. */
+export interface DiffLineRef { line: number; side: (typeof DIFF_SIDE)[keyof typeof DIFF_SIDE] }
 
-const fileBody = (file: ChangedFile, section: string[] | undefined, truncated: boolean, omitted = false): string => {
+/** Walks a file's patch lines, tracking old/new line numbers from the `@@ -a,b +c,d @@` headers. Lines before any hunk header (truncated patch, file metadata) and `\ No newline` markers get none. */
+export const numberDiffLines = (lines: string[]): Array<DiffLineRef | undefined> => {
+  let oldNo: number | undefined;
+  let newNo: number | undefined;
+  return lines.map((line) => {
+    const header = HUNK_HEADER.exec(line);
+    if (header) {
+      oldNo = Number(header[1]);
+      newNo = Number(header[2]);
+      return undefined;
+    }
+    if (oldNo === undefined || newNo === undefined) return undefined;
+    if (line.startsWith(ADDED_MARK)) return { line: newNo++, side: DIFF_SIDE.NEW };
+    if (line.startsWith(REMOVED_MARK)) return { line: oldNo++, side: DIFF_SIDE.OLD };
+    if (line.startsWith(CONTEXT_MARK) || line === "") {
+      oldNo++;
+      return { line: newNo++, side: DIFF_SIDE.NEW };
+    }
+    return undefined;
+  });
+};
+
+const gutter = (ref: DiffLineRef | undefined, path: string, commentable: boolean): string => {
+  if (!ref) return '<span class="ad-diff-num" aria-hidden="true"></span>';
+  const where = `${ref.side === DIFF_SIDE.OLD ? "removed line " : "line "}${ref.line}`;
+  return commentable
+    ? `<button type="button" class="ad-diff-num is-commentable" data-diff-note aria-label="${escapeHtml(`Add note on ${path}, ${where}`)}">${ref.line}</button>`
+    : `<span class="ad-diff-num" aria-hidden="true">${ref.line}</span>`;
+};
+
+const renderLines = (lines: string[], path: string, commentable: boolean): string => {
+  const refs = numberDiffLines(lines);
+  let inHunk = false;
+  const rows = lines.map((line, index) => {
+    if (line.startsWith("@@")) inHunk = true;
+    const ref = refs[index];
+    const attrs = ref ? ` data-path="${escapeHtml(path)}" data-line="${ref.line}" data-side="${ref.side}"` : "";
+    return `<div class="ad-diff-line ${lineClass(line, inHunk)}"${attrs}>${gutter(ref, path, commentable)}<span class="ad-diff-text">${escapeHtml(line)}</span></div>`;
+  });
+  return `<div class="ad-diff" role="presentation">${rows.join("")}</div>`;
+};
+
+const fileBody = (file: ChangedFile, section: string[] | undefined, truncated: boolean, omitted: boolean, commentable: boolean): string => {
   if (file.status === CHANGE_FILE_STATUS.UNTRACKED) return '<p class="ad-diff-note">Untracked file: not in git yet, content not shown.</p>';
   if (file.binary) return '<p class="ad-diff-note">Binary file changed.</p>';
   if (file.whitespaceOnly) return '<p class="ad-diff-note">Whitespace-only changes (hidden while whitespace is ignored).</p>';
   if (!section && omitted) return '<p class="ad-diff-note">Diff not loaded in the whole-task view: select this item to see it.</p>';
   if (!section) return `<p class="ad-diff-note">${truncated ? "Diff not shown: the patch exceeds the display limit." : "No textual changes."}</p>`;
   const changed = section.some((line) => line.startsWith("@@"));
-  return changed ? renderLines(section) : `${renderLines(section)}<p class="ad-diff-note">No textual changes (mode or metadata only).</p>`;
+  const diff = renderLines(section, file.path, commentable);
+  return changed ? diff : `${diff}<p class="ad-diff-note">No textual changes (mode or metadata only).</p>`;
 };
 
-const renderItem = (item: ChangeItem, index: number, hidden: boolean): string => {
+const renderItem = (item: ChangeItem, index: number, hidden: boolean, commentable: boolean): string => {
   const sections = patchSections(item.patch);
   const added = item.files.reduce((sum, file) => sum + file.added, 0);
   const removed = item.files.reduce((sum, file) => sum + file.removed, 0);
@@ -100,7 +150,7 @@ const renderItem = (item: ChangeItem, index: number, hidden: boolean): string =>
   const blocks = item.files.map((file, fileIndex) => {
     const section = file.status === CHANGE_FILE_STATUS.UNTRACKED || file.whitespaceOnly ? undefined : sections[sectionIndex++];
     const head = `${statusBadge(file.status)}<code class="ad-diff-path">${file.oldPath ? `${escapeHtml(file.oldPath)} → ` : ""}${escapeHtml(file.path)}</code>`;
-    return `<article class="ad-diff-file" id="${anchor(fileIndex)}"><header class="ad-diff-file-head">${head}</header>${fileBody(file, section, item.truncated, item.patchOmitted)}</article>`;
+    return `<article class="ad-diff-file" id="${anchor(fileIndex)}"><header class="ad-diff-file-head">${head}</header>${fileBody(file, section, item.truncated, Boolean(item.patchOmitted), commentable)}</article>`;
   }).join("");
   return `<section class="ad-panel ad-changes-item" data-change-item="${escapeHtml(item.itemId)}"${item.patchOmitted ? " data-patch-omitted" : ""}${hidden ? " hidden" : ""}>
   <header class="ad-panel-head"><h2>${escapeHtml(itemTitle(item))}</h2>${worker}<span class="ad-changes-commit">${base}${commit}</span><span class="ad-count ad-panel-tools">${item.files.length} file${item.files.length === 1 ? "" : "s"} · +${added} −${removed}</span></header>
@@ -113,6 +163,15 @@ const renderItem = (item: ChangeItem, index: number, hidden: boolean): string =>
   </div>
 </section>`;
 };
+
+/** Sticky bar for line-anchored feedback; only rendered while the task waits at a gate. `changes-feedback.js` drives it. */
+const feedbackBar = (taskId: string): string => `<div class="ad-feedback-bar" data-feedback-bar data-task-id="${escapeHtml(taskId)}" data-body-limit="${UI_BODY_LIMIT_BYTES}" role="region" aria-label="Review feedback">
+  <span class="ad-feedback-count" data-feedback-count></span>
+  <label class="is-sr-only" for="changes-feedback-general">General note (optional)</label>
+  <textarea id="changes-feedback-general" class="textarea is-small ad-feedback-general" rows="1" placeholder="General note (optional)" data-feedback-general></textarea>
+  <span class="ad-feedback-status" role="status" data-feedback-status></span>
+  <button type="button" class="button is-small is-link" data-feedback-send disabled>Send feedback</button>
+</div>`;
 
 const errorPage = (options: UiOptions, title: string, message: string, reviews: ReturnType<typeof reviewQueue>): string =>
   `${pageHead(`${title} · Loop`)}${renderHeader(options.root, authorityOf(options).mode, reviews)}<main class="section ad-main"><div class="container is-fluid"><div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><a class="button" href="/">← Back to dashboard</a></div></div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
@@ -147,8 +206,9 @@ export const renderChangesPage = async (options: UiOptions, taskId: string, item
     : "";
   const toolbar = selector || displayOptions ? `<div class="ad-changes-toolbar">${selector}${displayOptions}</div>` : "";
   const note = payload.note ? `<div class="ad-callout is-info ad-changes-banner" data-changes-note><span aria-hidden="true">ℹ</span><span>${escapeHtml(payload.note)}</span></div>` : "";
+  const commentable = isWaitingAtGate(task) && payload.items.length > 0;
   const items = payload.items.length
-    ? payload.items.map((item, index) => renderItem(item, index, itemId !== null && item.itemId !== itemId)).join("\n")
+    ? payload.items.map((item, index) => renderItem(item, index, itemId !== null && item.itemId !== itemId, commentable)).join("\n")
     : '<div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">∅</div><h2>No changes to show</h2><p>No commits are recorded for this task yet.</p></div>';
   const html = `${pageHead(`Changes · ${task.title} · Loop`, task.id)}
 ${renderHeader(options.root, authorityOf(options).mode, reviews, task.id)}
@@ -160,10 +220,11 @@ ${renderHeader(options.root, authorityOf(options).mode, reviews, task.id)}
     ${note}
     ${toolbar}
     ${items}
+    ${commentable ? feedbackBar(task.id) : ""}
   </div>
 </main>
 ${renderModals()}
-${pageScripts(CLIENT_SCRIPT.COMMON, CLIENT_SCRIPT.CHANGES, CLIENT_SCRIPT.LIVE_LOG)}
+${pageScripts(CLIENT_SCRIPT.COMMON, CLIENT_SCRIPT.CHANGES, CLIENT_SCRIPT.CHANGES_FEEDBACK, CLIENT_SCRIPT.LIVE_LOG)}
 </body>
 </html>`;
   return { status: HTTP_STATUS.OK, html };

@@ -523,7 +523,11 @@ html[data-view="list"] #kanban-view { display: none; }
 .ad-diff-file-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.45rem 0.75rem; background: var(--ad-subtle); border-bottom: 1px solid var(--bulma-border-weak); }
 .ad-diff-file-head code { background: transparent; padding: 0; color: var(--bulma-text-strong); white-space: normal; word-break: break-all; }
 .ad-diff { overflow-x: auto; font-family: var(--bulma-family-code); font-size: 0.78rem; line-height: 1.45; }
-.ad-diff-line { white-space: pre; min-height: 1.45em; padding: 0 0.75rem; min-width: max-content; }
+.ad-diff-line { display: flex; min-height: 1.45em; min-width: max-content; }
+.ad-diff-text { white-space: pre; padding: 0 0.75rem 0 0.4rem; flex: 1; }
+.ad-diff-num { flex: none; width: 3.4rem; padding: 0 0.5rem; border: 0; background: transparent; color: var(--ad-muted); font: inherit; text-align: right; user-select: none; }
+.ad-diff-num.is-commentable { cursor: pointer; }
+.ad-diff-num.is-commentable:hover, .ad-diff-num.is-commentable:focus-visible { background: var(--bulma-link); color: var(--bulma-link-invert, #fff); outline: none; }
 .ad-diff-add { background: var(--bulma-success-soft); color: var(--bulma-success-bold, inherit); }
 .ad-diff-del { background: var(--bulma-danger-soft); color: var(--bulma-danger-bold, inherit); }
 .ad-diff-hunk { background: var(--bulma-info-soft); color: var(--bulma-info-bold, var(--ad-muted)); }
@@ -631,7 +635,15 @@ html[data-view="list"] #kanban-view { display: none; }
 .ad-container-log [data-container-log-name] { font-family: var(--bulma-family-code); }
 
 /* ---------- Code changes page: wrap toggle and toolbar options ---------- */
-.ad-changes-diff.is-wrapped .ad-diff-line { white-space: pre-wrap; word-break: break-word; min-width: 0; }
+.ad-changes-diff.is-wrapped .ad-diff-line { min-width: 0; }
+.ad-changes-diff.is-wrapped .ad-diff-text { white-space: pre-wrap; word-break: break-word; min-width: 0; }
+.ad-diff-note-box { display: flex; gap: 0.5rem; align-items: flex-start; padding: 0.5rem 0.75rem 0.5rem 3.9rem; background: var(--ad-subtle); border-top: 1px solid var(--bulma-border-weak); border-bottom: 1px solid var(--bulma-border-weak); font-family: var(--bulma-family-primary); }
+.ad-diff-note-box .textarea { flex: 1; min-width: 12rem; }
+.ad-feedback-bar { position: sticky; bottom: 0; z-index: 20; display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-top: 1rem; padding: 0.6rem 0.9rem; border-radius: var(--ad-radius); background: var(--bulma-scheme-main); box-shadow: var(--ad-ring); }
+.ad-feedback-count { font-size: 0.85rem; font-weight: 600; }
+.ad-feedback-general { flex: 1; min-width: 12rem; }
+.ad-feedback-status { font-size: 0.8rem; color: var(--ad-muted); }
+.ad-feedback-status.is-error { color: var(--bulma-danger-bold, var(--bulma-danger)); }
 .ad-changes-form { display: inline-flex; align-items: center; gap: 0.6rem; }
 .ad-changes-options { display: inline-flex; align-items: center; gap: 0.9rem; margin-left: auto; font-size: 0.8rem; }
 .ad-changes-options label { display: inline-flex; align-items: center; gap: 0.3rem; cursor: pointer; }

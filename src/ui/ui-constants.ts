@@ -39,12 +39,15 @@ export const CHANGE_FILE_STATUS = Object.freeze({
 export const LOG_LINES = Object.freeze({ FULL: 2000, DRAWER: 20 } as const);
 export const LOG_ACTOR = Object.freeze({ LEAD: "lead", LOOP: "loop" } as const);
 export const LOG_TONE = Object.freeze({ ERROR: "error", WARN: "warn", OK: "ok", MUTED: "muted" } as const);
+/** Which file version a diff line number refers to: the new file (added and context lines) or the old one (removed lines). */
+export const DIFF_SIDE = Object.freeze({ NEW: "new", OLD: "old" } as const);
 export const CLIENT_SCRIPT = Object.freeze({
   COMMON: "common",
   DASHBOARD: "dashboard",
   DETAIL: "detail",
   LIVE_LOG: "live-log",
   CHANGES: "changes",
+  CHANGES_FEEDBACK: "changes-feedback",
   CONSTANTS: "constants",
   SETTINGS: "settings",
   HTTP: "http",
@@ -89,5 +92,6 @@ export const CLIENT_SCRIPT_DEPENDENCIES: Readonly<Record<ClientScriptName, reado
     CLIENT_SCRIPT.SETTINGS, CLIENT_SCRIPT.HTTP, CLIENT_SCRIPT.NOTIFY, CLIENT_SCRIPT.MODAL, CLIENT_SCRIPT.DRAWER, CLIENT_SCRIPT.LIVE
   ],
   [CLIENT_SCRIPT.LIVE_LOG]: [CLIENT_SCRIPT.SETTINGS, CLIENT_SCRIPT.LIVE],
-  [CLIENT_SCRIPT.CHANGES]: [CLIENT_SCRIPT.SETTINGS]
+  [CLIENT_SCRIPT.CHANGES]: [CLIENT_SCRIPT.SETTINGS],
+  [CLIENT_SCRIPT.CHANGES_FEEDBACK]: [CLIENT_SCRIPT.HTTP, CLIENT_SCRIPT.NOTIFY]
 });

@@ -147,9 +147,10 @@ test("local assignments: integration commit, base..commit fallback, missing obje
     const html = await page.text();
     assert.match(html, /<a class="ad-breadcrumb" href="\/tasks\/task-a">/);
     assert.match(html, /Item · item-a/);
-    assert.match(html, /<div class="ad-diff-line ad-diff-add">\+export const hello = 1;<\/div>/);
-    assert.match(html, /<div class="ad-diff-line ad-diff-hunk">@@ /);
-    assert.match(html, /<div class="ad-diff-line ad-diff-meta">diff --git a\/README\.md b\/README\.md<\/div>/);
+    assert.match(html, /<div class="ad-diff-line ad-diff-add" data-path="src\/a\.ts" data-line="1" data-side="new"><span class="ad-diff-num" aria-hidden="true">1<\/span><span class="ad-diff-text">\+export const hello = 1;<\/span><\/div>/);
+    assert.match(html, /<div class="ad-diff-line ad-diff-hunk"><span class="ad-diff-num" aria-hidden="true"><\/span><span class="ad-diff-text">@@ /);
+    assert.match(html, /<div class="ad-diff-line ad-diff-meta"><span class="ad-diff-num" aria-hidden="true"><\/span><span class="ad-diff-text">diff --git a\/README\.md b\/README\.md<\/span><\/div>/);
+    assert.ok(!html.includes("data-feedback-bar") && !html.includes("data-diff-note"), "not waiting at a gate: numbers only");
     assert.match(html, /Binary file changed\./);
     assert.match(html, /commit not available in the local repository/);
     assert.match(html, /<option value="item-b">/, "item selector");
@@ -591,4 +592,45 @@ test("the HTTP routes pass ?ws= through: ignore flags whitespace-only files, oth
     const page = await (await fetch(`${fixture.base}/tasks/task-a/changes?ws=ignore`)).text();
     assert.ok(page.includes("data-changes-ws checked"), "the page keeps the ws selection");
   } finally { await fixture.close(); }
+});
+
+test("numberDiffLines tracks old/new numbers across hunks and leaves uncommentable lines unnumbered", async () => {
+  const { numberDiffLines } = await import("../../src/ui/views/changes.js");
+  const lines = [
+    "diff --git a/f.ts b/f.ts", "index 1..2 100644", "--- a/f.ts", "+++ b/f.ts",
+    "@@ -3,3 +3,4 @@ fn", " ctx", "-gone", "+new1", "+new2", " tail",
+    "\\ No newline at end of file",
+    "@@ -20 +21 @@", "-x", "+++y",
+  ];
+  const refs = numberDiffLines(lines).map((ref) => (ref ? `${ref.side}:${ref.line}` : "-"));
+  assert.deepEqual(refs, ["-", "-", "-", "-", "-", "new:3", "old:4", "new:4", "new:5", "new:6", "-", "-", "old:20", "new:21"]);
+  assert.deepEqual(numberDiffLines(["+orphan", " ctx", "-gone"]), [undefined, undefined, undefined], "no preceding hunk header (truncated patch)");
+});
+
+test("changes page numbers lines, escapes them, and offers notes only while the task waits at a gate", async () => {
+  const lines = (n: number): string => Array.from({ length: n }, (_, i) => `line${i + 1}`).join("\n") + "\n";
+  const edited = lines(30).replace("line2\n", "<b>2</b>\n").replace("line25\n", "changed25\n");
+  for (const waiting of [false, true]) {
+    const fixture = await startFixture((root) => {
+      commit(root, "add file", { "src/f.ts": lines(30) });
+      return [makeTask({ baseCommit: git(root, "rev-parse", "HEAD"), ...(waiting ? { status: "blocked_on_user" as const } : {}) })];
+    });
+    try {
+      commit(fixture.root, "edit file", { "src/f.ts": edited });
+      const html = await (await fetch(`${fixture.base}/tasks/task-a/changes`)).text();
+      assert.match(html, /data-path="src\/f\.ts" data-line="2" data-side="old"/, "removed line carries its old number");
+      assert.match(html, /data-path="src\/f\.ts" data-line="2" data-side="new"/);
+      assert.match(html, /data-line="25" data-side="old"/, "second hunk keeps counting from its own header");
+      assert.match(html, /<span class="ad-diff-text">\+&lt;b&gt;2&lt;\/b&gt;<\/span>/, "text stays escaped");
+      assert.ok(!html.includes("<b>2</b>"));
+      if (waiting) {
+        assert.match(html, /<button type="button" class="ad-diff-num is-commentable" data-diff-note aria-label="Add note on src\/f\.ts, removed line 2">2<\/button>/);
+        assert.match(html, /data-feedback-bar data-task-id="task-a" data-body-limit="8192"/);
+        assert.match(html, /<script src="\/assets\/changes-feedback\.js\?v=/);
+      } else {
+        assert.ok(!html.includes("data-diff-note") && !html.includes("data-feedback-bar"));
+        assert.match(html, /<span class="ad-diff-num" aria-hidden="true">2<\/span>/);
+      }
+    } finally { await fixture.close(); }
+  }
 });
