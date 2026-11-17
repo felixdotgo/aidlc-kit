@@ -118,9 +118,27 @@ Give the lead or any named worker its own model with an optional `model` next to
 
 - A `model` on the lead or a worker always beats the shared fallback; without one it keeps the provider's own default (for `opencode`: `AIDLC_OPENCODE_MODEL`, then `"model"` in `opencode.json`).
 - `opencode` models use `provider/model[#variant]`; `codex` and `claude` use the model name their CLI accepts (passed as `--model`). Model names are not secrets, so they belong in this committed file; credentials stay in `.agents/loop.env`.
-- The lead and each worker accept only `provider` and `model`; any other key, or a malformed model, fails `loop start`/`loop env` and names the entry (for example `loop.workers.coder.model`).
+- The lead accepts only `provider` and `model`; a worker also accepts `tags` ([Worker tags](#worker-tags)). Any other key, or a malformed model, fails `loop start`/`loop env` and names the entry (for example `loop.workers.coder.model`).
 - Fleet mode does not read the per-entry `model` yet: fleet agents keep the shared `AIDLC_OPENCODE_MODEL`.
 - Editing models requires a daemon restart (`loop.sh down`, then `up`).
+
+### Worker tags
+
+A build item can require worker capabilities with `task item <task-id> <item-id> ... --requires <tag,...>`; only a worker carrying every required tag takes it. Declare capabilities with an optional `tags` list on a worker:
+
+```json
+"workers": {
+  "gpu-box": { "provider": "claude", "tags": ["gpu", "cuda"] },
+  "coder": { "provider": "codex" }
+}
+```
+
+- Each tag matches `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`; at most 16 distinct tags per worker (the same limit applies to an item's `--requires`). The lead takes no tags.
+- Every worker also carries two implicit tags: its own worker ID and its provider name. `--requires claude` therefore means "any Claude worker", and `--requires coder` pins the item to that worker.
+- Among the eligible workers the least-loaded one is chosen (ties: roster order); an item without `--requires` can go to any worker, exactly as before.
+- An item whose eligible workers are all busy waits for a later batch (`build_deferred` with reason `capacity`). An item no configured worker can take is deferred with reason `no eligible worker`; when nothing else can run, the run pauses with an error naming the item and its required tags. Fix the roster or the item's `--requires`.
+- Fleet mode passes the tags to the coordinator as `AIDLC_FLEET_WORKER_TAGS` (JSON `{ "<worker-id>": ["<tag>", …] }`), derived from `loop.workers` like `AIDLC_FLEET_WORKER_PROVIDERS`; an explicitly set value must match the configuration, and every key must be a configured worker ID. Absent means no configured tags. The provider tag is known only when `AIDLC_FLEET_WORKER_PROVIDERS` is set.
+- Editing tags requires a daemon restart.
 
 ### Polling and limits
 

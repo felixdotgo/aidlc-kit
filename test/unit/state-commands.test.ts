@@ -75,3 +75,22 @@ test("one round trip per command group", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("task item --requires round-trips worker tags through the CLI and is validated", async () => {
+  const { commands } = await load();
+  assert.ok(commands["task item"].schema.valueOptions.includes("--requires"));
+  const root = scratch();
+  const id = "2026-0002-requires";
+  try {
+    ok(root, ["task", "create", id, "--title", "Requires task"]);
+    const created = ok(root, ["task", "item", id, "T1", "--status", "todo", "--owns", "src", "--requires", "gpu, claude"]).result.task.tasks[0];
+    assert.deepEqual(created.requires, ["gpu", "claude"]);
+    assert.deepEqual(ok(root, ["task", "item", id, "T1", "--status", "todo"]).result.task.tasks[0].requires, ["gpu", "claude"], "an omitted flag keeps the tags");
+    assert.deepEqual(ok(root, ["task", "show", id]).result.tasks[0].requires, ["gpu", "claude"]);
+    const refused = run(root, ["task", "item", id, "T1", "--status", "todo", "--requires", "gpu,gpu"]);
+    assert.notEqual(refused.status, 0);
+    assert.match(`${refused.stdout}${refused.stderr}`, /Invalid required worker tags/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

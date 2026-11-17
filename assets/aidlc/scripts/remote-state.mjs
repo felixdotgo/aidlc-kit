@@ -51,7 +51,7 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
   const allowed = {
     "task show": [], "task next": [], "task ready": [], "gate check": ["--gate"], "phase context": ["--phase", "--mode", "--item"],
     "task create": ["--title", "--type", "--language", "--risk", "--area", "--feature", "--base-commit", "--switch-from"],
-    "task status": ["--status", "--mode", "--reason", "--source"], "task item": ["--status", "--label", "--depends-on", "--owns"],
+    "task status": ["--status", "--mode", "--reason", "--source"], "task item": ["--status", "--label", "--depends-on", "--owns", "--requires"],
     "task transition": ["--to", "--mode", "--reason", "--source", "--final-commit"],
     "task handoff": ["--kind", "--reason", "--source"], "task close": ["--reason", "--source"], "task reopen": ["--to", "--reason", "--source"],
     "decision set": ["--status", "--label", "--resolution"],

@@ -300,6 +300,8 @@ export const FLEET_LIMIT_BOUNDS = Object.freeze({ maxWorkers: 100, leaseMs: 3600
  * default in LOOP_LIMIT_DEFAULTS is optional: absent means unlimited. `maxTotalTokens` caps the cumulative
  * input + output tokens of a local run record. */
 export const LOOP_LIMIT_BOUNDS = Object.freeze({ maxTurns: 1000, turnTimeoutMs: 3600000, maxStallTurns: 20, maxTotalTokens: 1000000000000 });
+/** Maximum number of worker tags a build item may require (`requires`) or a worker may declare (`tags`). */
+export const WORKER_TAGS_MAX = 16;
 /** Local daemon poll interval bounds and default, in milliseconds. */
 export const LOOP_POLL_MS = Object.freeze({ MIN: 1000, MAX: 300000, DEFAULT: 5000 });
 /** Required shape of an opencode model: provider/model with an optional #variant. */

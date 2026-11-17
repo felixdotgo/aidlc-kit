@@ -157,9 +157,10 @@ export const setTaskStatus = (state, id, input, recordedAt = new Date().toISOStr
   return task;
 };
 
-/** Create or update an execution item. input: status, label, dependsOn[], ownedPaths[] (undefined leaves an existing field unchanged). */
+/** Create or update an execution item. input: status, label, dependsOn[], ownedPaths[], requires[] (worker tags;
+ * undefined leaves an existing field unchanged, an empty list clears it). */
 export const setItem = (task, itemId, input, recordedAt = new Date().toISOString()) => {
-  const { status, label, dependsOn, ownedPaths } = input;
+  const { status, label, dependsOn, ownedPaths, requires } = input;
   if (!task || !itemId || !ITEM_STATUSES.includes(status)) throw new Error("task item requires active task id, item id, and valid --status");
   const item = task.tasks.find((entry) => entry.id === itemId);
   if (item) {
@@ -167,7 +168,13 @@ export const setItem = (task, itemId, input, recordedAt = new Date().toISOString
     if (label !== undefined) item.label = label;
     if (dependsOn) item.dependsOn = dependsOn;
     if (ownedPaths) item.ownedPaths = ownedPaths;
-  } else task.tasks.push({ id: itemId, label: label ?? itemId, status, ...(dependsOn ? { dependsOn } : {}), ...(ownedPaths ? { ownedPaths } : {}) });
+    if (requires) item.requires = requires;
+  } else {
+    task.tasks.push({
+      id: itemId, label: label ?? itemId, status,
+      ...(dependsOn ? { dependsOn } : {}), ...(ownedPaths ? { ownedPaths } : {}), ...(requires ? { requires } : {})
+    });
+  }
   readyTaskItems(task);
   task.updatedAt = recordedAt;
   return task;

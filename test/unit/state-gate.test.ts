@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { approveAndAdvance, checkGate, gateView } from "../../src/state.js";
+import { WORKER_TAGS_MAX } from "../../src/model.js";
 import type { TaskState, WorkflowState } from "../../src/model.js";
 import { acquireStateLock, closeTask, handoffTask, legacyG2WaitSource, nextAction, recordNoLessons, reopenTask, renderWorkplan, stampLegacyG2Waits, stateLockPath, supersedeTask, transitionTask, validateState } from "../../src/state.js";
 
@@ -474,4 +475,47 @@ test("rendered workplan lines show owned paths and dependencies", async () => {
   assert.match(markdown, /- \[ \] a — Core — owns: src\/a\.ts, test\/a\.test\.ts\n/);
   assert.match(markdown, /- \[x\] b — Docs — owns: docs · after: a\n/);
   assert.match(markdown, /- \[ \] c — Plain\n/);
+});
+
+test("rendered workplan lines show required worker tags after paths and dependencies", async () => {
+  const core = await loadCore();
+  const markdown = core.renderWorkplan(partitionTask([{ id: "a", label: "Core", status: "todo", ownedPaths: ["src"], requires: ["gpu", "claude"] }, { id: "b", label: "Docs", status: "todo", ownedPaths: ["docs"], dependsOn: ["a"], requires: [] }]));
+  assert.match(markdown, /- \[ \] a — Core — owns: src · requires: gpu, claude\n/);
+  assert.match(markdown, /- \[ \] b — Docs — owns: docs · after: a\n/);
+});
+
+test("item requires is validated and stored like dependsOn and ownedPaths", async () => {
+  const core = await loadCore();
+  const current = partitionTask([]);
+  core.setItem(current, "a", { status: "todo", ownedPaths: ["src"], requires: ["gpu", "db.v2"] }, "2026-01-02T00:00:00.000Z");
+  assert.deepEqual(current.tasks[0]!.requires, ["gpu", "db.v2"]);
+  core.setItem(current, "a", { status: "in_progress" });
+  assert.deepEqual(current.tasks[0]!.requires, ["gpu", "db.v2"], "omitted requires leaves the tags unchanged");
+  core.setItem(current, "a", { status: "todo", requires: [] });
+  assert.deepEqual(current.tasks[0]!.requires, [], "an empty list clears the tags");
+  core.setItem(current, "b", { status: "todo" });
+  assert.equal("requires" in current.tasks[1]!, false, "a new item without requires has no field");
+  const tooMany = Array.from({ length: WORKER_TAGS_MAX + 1 }, (_, index) => `t${index}`);
+  for (const requires of [["gpu", "gpu"], ["-bad"], [""], [1], tooMany]) {
+    assert.throws(() => core.readyTaskItems({ ...partitionTask([{ id: "x", label: "x", status: "todo", requires } as any]) }), /Invalid required worker tags/);
+  }
+  assert.throws(() => core.setItem(partitionTask([]), "x", { status: "todo", requires: ["bad tag"] }), /Invalid required worker tags/);
+});
+
+test("assignWorkers pairs items with the least-loaded unused worker carrying every required tag", async () => {
+  const core = await loadCore();
+  const workers = core.effectiveWorkers({ w1: "codex", w2: "claude", w3: "claude" }, { w2: ["gpu"], w3: ["gpu", "db"] });
+  assert.deepEqual(workers, [{ id: "w1", tags: ["w1", "codex"] }, { id: "w2", tags: ["gpu", "w2", "claude"] }, { id: "w3", tags: ["gpu", "db", "w3", "claude"] }]);
+  assert.deepEqual(core.effectiveWorkers({ w1: undefined }), [{ id: "w1", tags: ["w1"] }], "an unknown provider adds no provider tag");
+  assert.deepEqual(core.assignWorkers([{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }], workers), {
+    assigned: [{ itemId: "a", workerId: "w1" }, { itemId: "b", workerId: "w2" }, { itemId: "c", workerId: "w3" }],
+    deferred: [{ id: "d", reason: "capacity" }]
+  }, "no requirements keeps roster order");
+  assert.deepEqual(core.assignWorkers([{ id: "a", requires: ["gpu"] }, { id: "b", requires: ["db"] }, { id: "c", requires: ["claude"] }, { id: "d", requires: ["tpu"] }, { id: "e", requires: ["w1"] }], workers), {
+    assigned: [{ itemId: "a", workerId: "w2" }, { itemId: "b", workerId: "w3" }, { itemId: "e", workerId: "w1" }],
+    deferred: [{ id: "c", reason: "capacity" }, { id: "d", reason: "no eligible worker" }]
+  }, "implicit provider and ID tags count; an unknown tag has no eligible worker");
+  assert.deepEqual(core.assignWorkers([{ id: "a", requires: ["gpu"] }], workers, { w2: 2, w3: 1 }).assigned, [{ itemId: "a", workerId: "w3" }], "the least-loaded eligible worker wins");
+  assert.deepEqual(core.assignWorkers([{ id: "a", requires: ["gpu"] }], workers, { w2: 1, w3: 1 }).assigned, [{ itemId: "a", workerId: "w2" }], "ties keep roster order");
+  assert.match(core.noEligibleWorkerError("t", [{ id: "d", requires: ["tpu", "gpu"] }]).message, /build item d \(requires tpu, gpu\)/);
 });

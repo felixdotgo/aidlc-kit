@@ -21,7 +21,8 @@ import { isLoopProvider } from "./loop-drivers.mjs";
 import { defaultWorkerImageTag } from "./loop-worker-image.mjs";
 import { envWithModel, providerOf, requiresModel } from "./loop-providers.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
-import { ENV, ENV_SOURCE, LOOP_MODE, LOOP_ROLE, PROBLEM_LEVEL } from "./constants/index.mjs";
+import { invalidWorkerTags } from "./store.mjs";
+import { ENV, ENV_SOURCE, LOOP_MODE, LOOP_ROLE, PROBLEM_LEVEL, WORKER_TAGS_MAX } from "./constants/index.mjs";
 
 export const DEFAULT_ENV_FILE = ".agents/loop.env";
 /** Source label of a value passed programmatically (tests, callers); it beats every other source. */
@@ -118,36 +119,44 @@ const readJson = (path, context, { jsonc = false } = {}) => {
 };
 
 const ENTRY_SHAPE = '{ "provider": "<codex|claude|opencode>", "model"?: "<model>" }';
+const WORKER_ENTRY_SHAPE = '{ "provider": "<codex|claude|opencode>", "model"?: "<model>", "tags"?: ["<tag>", …] }';
+/** Keys of a lead entry; a worker entry also accepts WORKER_TAGS_KEY. */
+const PROVIDER_ENTRY_KEYS = Object.freeze(["provider", "model"]);
+const WORKER_TAGS_KEY = "tags";
 
 /**
- * The single reader of `config.loop.lead` / `config.loop.workers`, each entry `{ provider, model? }`.
- * Returns the runtime roster shape the supervisor and drivers use: `lead` (provider),
- * `workers` (`{ id: provider }`), and `models` (`{ lead?: { model }, workers: { id: { model } } }`),
- * plus human-readable `problems` for invalid or legacy entries (a bare provider string, or the
- * old `loop.agents` wrapper). Invalid entries are left out; model formats are checked by `loadLoopEnv`.
+ * The single reader of `config.loop.lead` / `config.loop.workers`, each entry `{ provider, model? }` (a worker
+ * may add `tags`). Returns the runtime roster shape the supervisor and drivers use: `lead` (provider),
+ * `workers` (`{ id: provider }`), `models` (`{ lead?: { model }, workers: { id: { model } } }`), and `tags`
+ * (`{ id: configured tags }`, implicit tags not included), plus human-readable `problems` for invalid or legacy
+ * entries (a bare provider string, or the old `loop.agents` wrapper). Invalid entries are left out; model
+ * formats are checked by `loadLoopEnv`.
  */
 export function loopRoster(config) {
   const loop = config?.loop;
   const problems = [];
-  const result = { lead: undefined, workers: {}, models: { workers: {} }, problems };
+  const result = { lead: undefined, workers: {}, models: { workers: {} }, tags: {}, problems };
   if (!loop || typeof loop !== "object" || Array.isArray(loop)) return result;
   if (loop.agents !== undefined) problems.push('loop.agents is the legacy roster; move lead and workers up into "loop", each { "provider": … }, in .agents/config.json (aidlc-kit init/upgrade migrates it)');
-  const read = (entry, label) => {
+  const read = (entry, label, keys, shape) => {
     if (typeof entry === "string") { problems.push(`${label} is a bare provider string; write it as { "provider": ${JSON.stringify(entry)} } in .agents/config.json (aidlc-kit init/upgrade migrates this legacy form)`); return undefined; }
-    if (!entry || typeof entry !== "object" || Array.isArray(entry) || !isLoopProvider(entry.provider) || Object.keys(entry).some((key) => key !== "provider" && key !== "model")) { problems.push(`${label} must be an object ${ENTRY_SHAPE} (.agents/config.json)`); return undefined; }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || !isLoopProvider(entry.provider) || Object.keys(entry).some((key) => !keys.includes(key))) { problems.push(`${label} must be an object ${shape} (.agents/config.json)`); return undefined; }
     return entry;
   };
   if (loop.lead !== undefined) {
-    const lead = read(loop.lead, "loop.lead");
+    const lead = read(loop.lead, "loop.lead", PROVIDER_ENTRY_KEYS, ENTRY_SHAPE);
     if (lead) { result.lead = lead.provider; if (lead.model !== undefined) result.models.lead = { model: lead.model }; }
   }
   const workers = loop.workers;
-  if (workers !== undefined && (!workers || typeof workers !== "object" || Array.isArray(workers))) problems.push(`loop.workers must be an object mapping worker IDs to ${ENTRY_SHAPE} (.agents/config.json)`);
+  if (workers !== undefined && (!workers || typeof workers !== "object" || Array.isArray(workers))) problems.push(`loop.workers must be an object mapping worker IDs to ${WORKER_ENTRY_SHAPE} (.agents/config.json)`);
   else for (const [id, value] of Object.entries(workers ?? {})) {
-    const entry = read(value, `loop.workers.${id}`);
+    const label = `loop.workers.${id}`;
+    const entry = read(value, label, [...PROVIDER_ENTRY_KEYS, WORKER_TAGS_KEY], WORKER_ENTRY_SHAPE);
     if (!entry) continue;
+    if (entry.tags !== undefined && invalidWorkerTags(entry.tags)) { problems.push(`${label}.tags must be a list of at most ${WORKER_TAGS_MAX} distinct tags (letters, digits, ".", "_", "-") (.agents/config.json)`); continue; }
     result.workers[id] = entry.provider;
     if (entry.model !== undefined) result.models.workers[id] = { model: entry.model };
+    if (entry.tags?.length) result.tags[id] = [...entry.tags];
   }
   return result;
 }

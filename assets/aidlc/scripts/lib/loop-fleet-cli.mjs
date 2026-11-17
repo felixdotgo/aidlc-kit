@@ -89,6 +89,7 @@ function createLeadTaskFactory(config, deps) {
     ownerId: config.leadId,
     workerIds: config.workerIds,
     workerProviders: config.workerProviders,
+    workerTags: config.workerTags,
     allowCodeOnlyRetry: config.allowCodeOnlyRetry,
     pollMs: config.pollMs,
     limits: config.limits,

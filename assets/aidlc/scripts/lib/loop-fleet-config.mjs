@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { validateFleetLimits } from "./loop-fleet.mjs";
 import { resolveRevisionRetries } from "./loop-fleet-remote.mjs";
+import { invalidWorkerTags } from "./store.mjs";
 import { ENV, FLEET_PROCESS_ROLE, LOOP_POLL_MS, PROVIDER } from "./constants/index.mjs";
 
 /** Lead provider used when AIDLC_FLEET_AGENT is not set. */
@@ -64,6 +65,23 @@ function workerMapping(env, workerIds, defaultAgent) {
     && Object.keys(mapping).every((id) => workerIds.includes(id));
   if (!exact) throw new Error(`AIDLC_FLEET_WORKER_PROVIDERS must map every configured worker ID to ${LOOP_PROVIDER_LIST}`);
   return mapping;
+}
+
+/** Configured worker tags from AIDLC_FLEET_WORKER_TAGS (JSON `{ workerId: string[] }`): absent means no configured
+ * tags; every key must be a configured worker ID and every list valid worker tags. Implicit tags are not included. */
+function workerTagMapping(env, workerIds) {
+  const raw = env[ENV.AIDLC_FLEET_WORKER_TAGS];
+  if (!raw) return {};
+  let mapping;
+  try {
+    mapping = JSON.parse(raw);
+  } catch {
+    mapping = null;
+  }
+  const valid = mapping && typeof mapping === "object" && !Array.isArray(mapping)
+    && Object.entries(mapping).every(([id, tags]) => workerIds.includes(id) && !invalidWorkerTags(tags));
+  if (!valid) throw new Error(`${ENV.AIDLC_FLEET_WORKER_TAGS} must be a JSON object mapping configured worker IDs to lists of distinct worker tags`);
+  return Object.fromEntries(Object.entries(mapping).map(([id, tags]) => [id, Object.freeze([...tags])]));
 }
 
 /** This worker's provider: AIDLC_FLEET_WORKER_AGENT, else its entry in
@@ -127,8 +145,9 @@ function leadSettings(env) {
     .filter(Boolean));
   const agent = provider(env[ENV.AIDLC_FLEET_AGENT] ?? DEFAULT_LEAD_PROVIDER, ENV.AIDLC_FLEET_AGENT);
   const workerProviders = Object.freeze(workerMapping(env, workerIds, agent));
+  const workerTags = Object.freeze(workerTagMapping(env, workerIds));
   const integrationBranch = requireConfigValue(env[ENV.AIDLC_FLEET_INTEGRATION_BRANCH], ENV.AIDLC_FLEET_INTEGRATION_BRANCH);
-  return { workerIds, agent, workerProviders, integrationBranch, leadId: env[ENV.AIDLC_FLEET_LEAD_ID] ?? DEFAULT_LEAD_ID };
+  return { workerIds, agent, workerProviders, workerTags, integrationBranch, leadId: env[ENV.AIDLC_FLEET_LEAD_ID] ?? DEFAULT_LEAD_ID };
 }
 
 /**

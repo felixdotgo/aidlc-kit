@@ -5,11 +5,14 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { CONTEXT_MAX_CHARS, LOOP_LIMIT_BOUNDS, LOOP_MODE, LOOP_MODES, LOOP_POLL_MS, LOOP_PROVIDERS, MCP_POLL_MS, OPENCODE_MODEL_PATTERN, PHASES, PROVIDER, RISK_LEVEL, RISK_LEVELS, STATE_MUTATION_MODE, TRACKER_PROVIDER, TRACKER_WORKFLOWS, WORK_ITEM_PROVIDER } from "./model.js";
+import { CONTEXT_MAX_CHARS, ID_PATTERN, LOOP_LIMIT_BOUNDS, LOOP_MODE, LOOP_MODES, LOOP_POLL_MS, LOOP_PROVIDERS, MCP_POLL_MS, OPENCODE_MODEL_PATTERN, PHASES, PROVIDER, RISK_LEVEL, RISK_LEVELS, STATE_MUTATION_MODE, TRACKER_PROVIDER, TRACKER_WORKFLOWS, WORK_ITEM_PROVIDER, WORKER_TAGS_MAX } from "./model.js";
 import * as runtime from "./context-runtime.js";
-import type { AgentId, LoopConfig, LoopAgent, LoopLimits, LoopProviderEntry, McpConfig, Profile, ProjectConfig, RiskLevel, StateMutationMode, TrackerConfig } from "./model.js";
+import type { AgentId, LoopConfig, LoopAgent, LoopLimits, LoopProviderEntry, LoopWorkerEntry, McpConfig, Profile, ProjectConfig, RiskLevel, StateMutationMode, TrackerConfig } from "./model.js";
 
 const LOOP_CONFIG_KEYS = Object.freeze(["mode", "lead", "workers", "workerImage", "pollMs", "limits"]);
+/** Keys of a lead or worker provider entry; a worker additionally accepts WORKER_TAGS_KEY. */
+const PROVIDER_ENTRY_KEYS: readonly string[] = Object.freeze(["provider", "model"]);
+const WORKER_TAGS_KEY = "tags";
 
 const loopProviderNames = `${LOOP_PROVIDERS.slice(0, -1).join(", ")}, or ${LOOP_PROVIDERS[LOOP_PROVIDERS.length - 1]}`;
 const isLoopProvider = (value: unknown): value is LoopAgent => typeof value === "string" && (LOOP_PROVIDERS as readonly string[]).includes(value);
@@ -33,10 +36,10 @@ export const validateLoopConfig = (value: unknown): LoopConfig => {
   if (item.lead === undefined && item.workers === undefined) return { mode: item.mode as LoopConfig["mode"], ...optional };
   const lead = validateLoopProviderEntry(item.lead, "config.loop.lead");
   const rawWorkers = object(item.workers, "config.loop.workers");
-  const workers: Record<string, LoopProviderEntry> = {};
+  const workers: Record<string, LoopWorkerEntry> = {};
   for (const [id, raw] of Object.entries(rawWorkers)) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error(`config.loop.workers has an invalid worker ID: ${JSON.stringify(id)}`);
-    workers[id] = validateLoopProviderEntry(raw, `config.loop.workers.${id}`);
+    workers[id] = validateLoopWorkerEntry(raw, `config.loop.workers.${id}`);
   }
   return { mode: item.mode as LoopConfig["mode"], lead, workers, ...optional };
 };
@@ -47,17 +50,30 @@ const MODEL_NAME_PATTERN = /^[^\s\x00-\x1f\x7f]{1,128}$/;
 /** Validates the lead or one worker: an object with a `provider` and an optional
  *  `model` (opencode models must match `provider/model[#variant]`). A bare provider
  *  string is rejected; init/upgrade migrate that legacy form. */
-const validateLoopProviderEntry = (raw: unknown, label: string): LoopProviderEntry => {
-  const shape = `${label} must be an object { "provider": "${LOOP_PROVIDERS.join("|")}", "model"?: "<model>" }`;
+const validateLoopProviderEntry = (raw: unknown, label: string, extraKeys: readonly string[] = []): LoopProviderEntry => {
+  const extra = extraKeys.map((key) => `, "${key}"?: […]`).join("");
+  const shape = `${label} must be an object { "provider": "${LOOP_PROVIDERS.join("|")}", "model"?: "<model>"${extra} }`;
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error(shape);
   const entry = raw as Record<string, unknown>;
-  if (Object.keys(entry).some((key) => key !== "provider" && key !== "model") || !isLoopProvider(entry.provider)) throw new Error(shape);
+  if (Object.keys(entry).some((key) => !PROVIDER_ENTRY_KEYS.includes(key) && !extraKeys.includes(key)) || !isLoopProvider(entry.provider)) throw new Error(shape);
   const provider = entry.provider as LoopAgent;
   if (entry.model === undefined) return { provider };
   if (typeof entry.model !== "string" || !entry.model.trim()) throw new Error(`${label}.model must be a non-empty string`);
   const model = entry.model.trim();
   if (provider === PROVIDER.OPENCODE ? !OPENCODE_MODEL_PATTERN.test(model) : !MODEL_NAME_PATTERN.test(model)) throw new Error(provider === PROVIDER.OPENCODE ? `${label}.model must look like provider/model[#variant]` : `${label}.model must be a non-empty model name (at most 128 characters, no spaces)`);
   return { provider, model };
+};
+
+/** Validates one worker: a provider entry plus optional `tags`, at most WORKER_TAGS_MAX distinct ID-shaped
+ *  capability tags matched against a build item's `requires`. */
+const validateLoopWorkerEntry = (raw: unknown, label: string): LoopWorkerEntry => {
+  const entry = validateLoopProviderEntry(raw, label, [WORKER_TAGS_KEY]);
+  const tags = (raw as Record<string, unknown>)[WORKER_TAGS_KEY];
+  if (tags === undefined) return entry;
+  if (!Array.isArray(tags) || tags.length > WORKER_TAGS_MAX || new Set(tags).size !== tags.length || tags.some((tag) => typeof tag !== "string" || !ID_PATTERN.test(tag))) {
+    throw new Error(`${label}.tags must be a list of at most ${WORKER_TAGS_MAX} distinct tags, each matching ${ID_PATTERN}`);
+  }
+  return { ...entry, tags: [...tags] as string[] };
 };
 
 const validateLoopLimits = (value: unknown): LoopLimits | undefined => {

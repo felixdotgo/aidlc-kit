@@ -14,7 +14,8 @@ export {
   createLessonIndex, lessonStateDigest, rebuildLessonIndex, recordLesson, recordNoLessons, searchLessons
 } from "./core/lessons.mjs";
 export {
-  concurrentItemPairs, loopPartitionStrict, partitionDiagnostics, pathOverlaps, pathsOverlap, readyTaskItems, selectBuildBatch
+  assignWorkers, concurrentItemPairs, DEFER_REASON, effectiveWorkers, invalidWorkerTags, loopPartitionStrict, noEligibleWorkerError,
+  partitionDiagnostics, pathOverlaps, pathsOverlap, readyTaskItems, selectBuildBatch
 } from "./core/items.mjs";
 export { acquireStateLock } from "./core/lock.mjs";
 export {

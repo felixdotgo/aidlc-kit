@@ -5,16 +5,17 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
-  DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, ITEM_STATUS, LOOP_MODE, OPEN_ITEM_STATUSES, SETTLED_ITEM_STATUSES,
-  TERMINAL_TASK_STATUSES
+  DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, ID_PATTERN, ITEM_STATUS, LOOP_MODE, OPEN_ITEM_STATUSES, SETTLED_ITEM_STATUSES,
+  TERMINAL_TASK_STATUSES, WORKER_TAGS_MAX
 } from "../constants/index.mjs";
 
-/** Defer reasons reported by `selectBuildBatch`. */
-const DEFER_REASON = Object.freeze({
+/** Defer reasons reported by `selectBuildBatch` and `assignWorkers`. */
+export const DEFER_REASON = Object.freeze({
   UNRESOLVED_ASSIGNMENT: "unresolved assignment",
   NO_OWNED_PATHS: "no owned paths",
   BUSY_PATH: "busy path held by an active assignment",
-  CAPACITY: "capacity"
+  CAPACITY: "capacity",
+  NO_ELIGIBLE_WORKER: "no eligible worker"
 });
 /** Project-relative location of the project config read by `loopPartitionStrict`. */
 const PROJECT_CONFIG_SEGMENTS = Object.freeze([".agents", "config.json"]);
@@ -43,13 +44,24 @@ const invalidOwnedPaths = (ownedPaths) => {
   return !Array.isArray(ownedPaths) || hasDuplicates(ownedPaths) || ownedPaths.some(invalidOwnedPath);
 };
 
-/** Reject an item whose declared dependencies or owned paths are malformed. */
+/** True when `tags` is not a list of at most `WORKER_TAGS_MAX` distinct ID-shaped worker tags. */
+export const invalidWorkerTags = (tags) => {
+  return !Array.isArray(tags)
+    || tags.length > WORKER_TAGS_MAX
+    || hasDuplicates(tags)
+    || tags.some((tag) => typeof tag !== "string" || !ID_PATTERN.test(tag));
+};
+
+/** Reject an item whose declared dependencies, owned paths or required worker tags are malformed. */
 const assertItemDeclarations = (task, item) => {
   if (item.dependsOn !== undefined && invalidDependsOn(item.dependsOn)) {
     throw new Error(`Invalid execution dependencies: ${task.id}/${item.id}`);
   }
   if (item.ownedPaths !== undefined && invalidOwnedPaths(item.ownedPaths)) {
     throw new Error(`Invalid owned paths: ${task.id}/${item.id}`);
+  }
+  if (item.requires !== undefined && invalidWorkerTags(item.requires)) {
+    throw new Error(`Invalid required worker tags (at most ${WORKER_TAGS_MAX} distinct IDs): ${task.id}/${item.id}`);
   }
 };
 
@@ -256,4 +268,61 @@ export const selectBuildBatch = (task, { capacity = Infinity, busyPaths = [], ex
     taken.push({ id, owned });
   }
   return { selected, deferred };
+};
+
+/* Worker selection by tags: a worker can take an item when its effective tags include every tag in `requires`. */
+
+/** Effective workers in roster order: configured tags plus the implicit tags, the worker's own ID and its
+ * provider name. `providers` maps worker ID -> provider (undefined when unknown); `configuredTags` maps
+ * worker ID -> configured tags. */
+export const effectiveWorkers = (providers = {}, configuredTags = {}) => {
+  return Object.entries(providers).map(([id, provider]) => {
+    const implicit = provider ? [id, provider] : [id];
+    return { id, tags: [...new Set([...(configuredTags[id] ?? []), ...implicit])] };
+  });
+};
+
+/** True when `worker` (`{ id, tags }`) carries every tag in `requires`. */
+export const workerSatisfies = (worker, requires = []) => requires.every((tag) => worker.tags.includes(tag));
+
+/** The worker with the lowest load among `candidates`; ties keep roster order. */
+const leastLoaded = (candidates, load) => {
+  let best;
+  for (const worker of candidates) {
+    if (!best || (load[worker.id] ?? 0) < (load[best.id] ?? 0)) best = worker;
+  }
+  return best;
+};
+
+/** Pair items (`{ id, requires? }`, priority order) with workers (`{ id, tags }`, effective tags) for one
+ * dispatch pass; `load` maps worker ID -> active jobs. Each worker takes at most one item per call: among the
+ * unused workers carrying every required tag the least loaded wins, ties in roster order. An item whose
+ * eligible workers are all taken is deferred for capacity; an item no worker of the roster can take is
+ * deferred as `no eligible worker`. Pure. */
+export const assignWorkers = (items, workers, load = {}) => {
+  const used = new Set();
+  const assigned = [];
+  const deferred = [];
+  for (const item of items) {
+    const eligible = workers.filter((worker) => workerSatisfies(worker, item.requires));
+    if (!eligible.length) {
+      deferred.push({ id: item.id, reason: DEFER_REASON.NO_ELIGIBLE_WORKER });
+      continue;
+    }
+    const worker = leastLoaded(eligible.filter((entry) => !used.has(entry.id)), load);
+    if (!worker) {
+      deferred.push({ id: item.id, reason: DEFER_REASON.CAPACITY });
+      continue;
+    }
+    used.add(worker.id);
+    assigned.push({ itemId: item.id, workerId: worker.id });
+  }
+  return { assigned, deferred };
+};
+
+/** Dispatch error for items no worker of the roster can take, naming each item and its required tags. */
+export const noEligibleWorkerError = (taskId, items) => {
+  const details = items.map((item) => `${item.id} (requires ${(item.requires ?? []).join(", ")})`).join("; ");
+  return new Error(`No configured worker of ${taskId} carries every tag required by build item ${details}; `
+    + "add the tags to a worker (loop.workers.<id>.tags in .agents/config.json) or change the item's --requires");
 };

@@ -6,7 +6,7 @@ import { addUsage, emptyTurnsUsage, runAgentTurn, isLoopProvider, LOOP_PROVIDER_
 import { readLoopRecord, runLoop, validateRoot } from "./loop-runtime.mjs";
 import { runSupervisor } from "./loop-supervisor.mjs";
 import { createLocalSupervisorAdapter } from "./loop-supervisor-local.mjs";
-import { pathsOverlap, readyTaskItems, selectBuildBatch } from "./store.mjs";
+import { assignWorkers, DEFER_REASON, effectiveWorkers, noEligibleWorkerError, pathsOverlap, readyTaskItems, selectBuildBatch } from "./store.mjs";
 import { runLocalWorkerBatch } from "./loop-local-workers.mjs";
 import { ASSIGNMENT_STATE_LABELS, effectiveAssignmentState, reconcileLocalAssignments } from "./assignment-store.mjs";
 import { ensureWorkerImage } from "./loop-worker-image.mjs";
@@ -27,16 +27,28 @@ const itemPrompt = (root, taskId, itemId) => {
 const ACTIVE_ASSIGNMENT_STATES = new Set([CLAIM_STATUS.LEASED, CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN]);
 const UNRESOLVED_ASSIGNMENT_STATES = new Set([CLAIM_STATUS.REPORTED, CLAIM_STATUS.UNCERTAIN]);
 
+/** Selection capacity: one item per worker unless some ready item requires worker tags, in which case every
+ * path-compatible item is a candidate and `assignWorkers` enforces one item per worker. */
+const selectionCapacity = (readyItems, workerCount) => (readyItems.some((item) => item.requires?.length) ? Infinity : workerCount);
+
+/** Ready-list order of a deferred entry, so path and worker deferrals are reported in plan order. */
+const byReadyOrder = (ready) => (a, b) => ready.indexOf(a.id) - ready.indexOf(b.id);
+
 /**
  * Pure batch planner for local build dispatch. Selects at most one item per
  * worker from the dependency-ready items, skipping (deferring) items whose
  * owned paths overlap each other or an active assignment, and items whose own
- * prior assignment is unresolved. Overlap never throws: an overlapping item
- * simply waits for a later batch. Throws only for a plan error (ready item
- * without owned paths) or when every ready item is blocked by an active
- * assignment, naming those assignments so a human can inspect them.
+ * prior assignment is unresolved. Each selected item goes to a free worker
+ * carrying every tag in its `requires` (`assignWorkers`; implicit tags are the
+ * worker ID and provider, `workerTags` holds the configured ones); an item left
+ * without a worker is deferred. Overlap never throws: an overlapping item
+ * simply waits for a later batch. Throws for a plan error (ready item
+ * without owned paths), when every ready item is blocked by an active
+ * assignment, naming those assignments so a human can inspect them, or when
+ * nothing can be dispatched because no worker of the roster carries the tags
+ * a ready item requires.
  */
-export function planLocalBuildBatch({ taskId, task, workers, assignments = [] }) {
+export function planLocalBuildBatch({ taskId, task, workers, workerTags = {}, assignments = [] }) {
   const ready = readyTaskItems(task).ready;
   if (!ready.length) return { jobs: [], deferred: [] };
   const providers = Object.entries(workers ?? {});
@@ -49,7 +61,8 @@ export function planLocalBuildBatch({ taskId, task, workers, assignments = [] })
   const active = assignments.filter((entry) => ACTIVE_ASSIGNMENT_STATES.has(entry.state));
   const busyPaths = active.flatMap((entry) => entry.ownedPaths ?? []);
   const unresolvedItems = [...new Set(active.filter((entry) => UNRESOLVED_ASSIGNMENT_STATES.has(entry.state) && byId.get(entry.itemId)?.status !== ITEM_STATUS.DONE).map((entry) => entry.itemId))];
-  const { selected, deferred } = selectBuildBatch(task, { capacity: providers.length, busyPaths, exclude: unresolvedItems });
+  const capacity = selectionCapacity(ready.map((itemId) => byId.get(itemId)), providers.length);
+  const { selected, deferred: pathDeferred } = selectBuildBatch(task, { capacity, busyPaths, exclude: unresolvedItems });
   if (!selected.length) {
     // Every ready item is held back by an assignment; never auto-release it.
     const blocking = active.filter((entry) => ready.some((itemId) => entry.itemId === itemId || pathsOverlap(byId.get(itemId).ownedPaths, entry.ownedPaths ?? [])));
@@ -62,11 +75,14 @@ export function planLocalBuildBatch({ taskId, task, workers, assignments = [] })
     const releaseTarget = blocking.length === 1 ? blocking[0].id : "<assignment-id>";
     throw new Error(`${details || `No ready build item of ${taskId} could be dispatched`}; inspect it (node .agents/aidlc/scripts/assignment.mjs show ${taskId}), then run node .agents/aidlc/scripts/assignment.mjs reconcile ${taskId} once the item is done, or node .agents/aidlc/scripts/assignment.mjs release ${taskId} ${releaseTarget} to drop the claim (discards the worker's unintegrated result)`);
   }
-  const jobs = selected.map((itemId, index) => {
-    const [workerId, agent] = providers[index];
-    return { itemId, workerId, agent, ownedPaths: [...byId.get(itemId).ownedPaths] };
-  });
-  return { jobs, deferred };
+  const candidates = selected.map((itemId) => byId.get(itemId));
+  const { assigned, deferred: workerDeferred } = assignWorkers(candidates, effectiveWorkers(workers, workerTags));
+  if (!assigned.length) {
+    const unsatisfiable = new Set(workerDeferred.filter((entry) => entry.reason === DEFER_REASON.NO_ELIGIBLE_WORKER).map((entry) => entry.id));
+    throw noEligibleWorkerError(taskId, candidates.filter((item) => unsatisfiable.has(item.id)));
+  }
+  const jobs = assigned.map(({ itemId, workerId }) => ({ itemId, workerId, agent: workers[workerId], ownedPaths: [...byId.get(itemId).ownedPaths] }));
+  return { jobs, deferred: [...pathDeferred, ...workerDeferred].sort(byReadyOrder(ready)) };
 }
 
 const markItemDone = (root, taskId, itemId) => {
@@ -79,13 +95,13 @@ const markItemDone = (root, taskId, itemId) => {
  * Overlapping or excess ready items are deferred to a later batch, not failed.
  * Returns `{ usage }`, the summed worker usage of the integrated jobs (undefined when nothing was dispatched).
  * The trailing hooks exist for tests; production uses the defaults. */
-export async function dispatchLocalBuild({ root, taskId, task, workers, images = {}, credentials, models, worktreesRoot, onEvent = () => {}, cancelSignal, runBatch = runLocalWorkerBatch, ensureImage = ensureWorkerImage, prompt = itemPrompt, markDone = markItemDone }) {
+export async function dispatchLocalBuild({ root, taskId, task, workers, workerTags = {}, images = {}, credentials, models, worktreesRoot, onEvent = () => {}, cancelSignal, runBatch = runLocalWorkerBatch, ensureImage = ensureWorkerImage, prompt = itemPrompt, markDone = markItemDone }) {
   // Reconcile completed items first so their owned paths are released for the
   // next batch: an integrated item's assignment stays `reported` (still active)
   // until reconciled, and overlapping owned paths would otherwise block the next
   // claim even though the item is already done.
   const { assignments } = reconcileLocalAssignments(root, taskId);
-  const { jobs: planned, deferred } = planLocalBuildBatch({ taskId, task, workers, assignments });
+  const { jobs: planned, deferred } = planLocalBuildBatch({ taskId, task, workers, workerTags, assignments });
   if (!planned.length) return;
   for (const { id, reason } of deferred) await onEvent({ type: LOOP_EVENT.BUILD_DEFERRED, taskId, itemId: id, reason });
   const jobs = planned.map((job) => ({ ...job, model: agentModel({ agentId: job.workerId, provider: job.agent, models }), prompt: prompt(root, taskId, job.itemId) }));
@@ -108,7 +124,7 @@ export async function dispatchLocalBuild({ root, taskId, task, workers, images =
  * receive environment credentials; the host lead and the trusted terminal own
  * gates and lifecycle state.
  */
-export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, workers = {}, limits, models, docker, worktreesRoot, workerImages = {}, pollMs, signal, cancelSignal, untilStop = false, onEvent = () => {}, runner = runLoop, driver = runAgentTurn, preflight = true } = {}) {
+export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, workers = {}, workerTags = {}, limits, models, docker, worktreesRoot, workerImages = {}, pollMs, signal, cancelSignal, untilStop = false, onEvent = () => {}, runner = runLoop, driver = runAgentTurn, preflight = true } = {}) {
   requireLocalAuthority();
   const root = validateRoot(rootInput);
   if (!isLoopProvider(agent)) throw new Error(`local lead agent must be ${LOOP_PROVIDER_LIST}`);
@@ -141,7 +157,7 @@ export function createIsolatedLocalSupervisor({ root: rootInput, taskId, agent, 
           if (snapshot.task.status !== TASK_STATUS.ACTIVE || snapshot.nextAction.classification !== NEXT_ACTION.RUN_PHASE) return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: "Canonical state changed before runner acquired lease" };
           expected = { taskId, phase: snapshot.task.phase, taskHash: digest(snapshot.task), evidenceHash: digest(snapshot.task.evidence), evidenceCount: snapshot.task.evidence.length };
         }
-        const dispatchBuild = async ({ root, taskId, task }) => dispatchLocalBuild({ root, taskId, task, workers, images, credentials, models, worktreesRoot: worktrees, onEvent, cancelSignal });
+        const dispatchBuild = async ({ root, taskId, task }) => dispatchLocalBuild({ root, taskId, task, workers, workerTags, images, credentials, models, worktreesRoot: worktrees, onEvent, cancelSignal });
         const result = await runner({ root, taskId, agent, mode: nextMode, limits, driver, dispatchBuild, preflight, precondition: expected, onEvent, signal, cancelSignal, env: leadEnv });
         nextMode = LOOP_RUN_MODE.RESUME;
         return result;

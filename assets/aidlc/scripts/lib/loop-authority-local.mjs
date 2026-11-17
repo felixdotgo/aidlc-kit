@@ -55,6 +55,7 @@ export function assembleLocalAuthority({
   root,
   agent,
   workers = {},
+  workerTags = {},
   workerImages = {},
   limits,
   pollMs,
@@ -129,7 +130,7 @@ export function assembleLocalAuthority({
     },
     async runTask({ taskId, signal, cancelSignal, onEvent }) {
       strict();
-      const run = supervisor({ root, taskId, agent, workers, workerImages, limits, pollMs, models, signal, cancelSignal, untilStop: true, onEvent });
+      const run = supervisor({ root, taskId, agent, workers, workerTags, workerImages, limits, pollMs, models, signal, cancelSignal, untilStop: true, onEvent });
       return readLoopRecord(root, taskId) ? run.resume() : run.start();
     },
     async intake(input) {

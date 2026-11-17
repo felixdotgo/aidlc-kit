@@ -11,12 +11,17 @@ export interface LoopProviderEntry {
   provider: LoopAgent;
   model?: string;
 }
+/** One worker: a provider entry plus optional capability tags matched against a build item's `requires`.
+ *  Every worker also carries two implicit tags: its own worker ID and its provider name. */
+export interface LoopWorkerEntry extends LoopProviderEntry {
+  tags?: string[];
+}
 export interface LoopConfig {
   mode: LoopMode;
   /** The lead, `{ provider, model? }`; set together with `workers`. */
   lead?: LoopProviderEntry;
-  /** Named workers, each `{ provider, model? }`; set together with `lead`. */
-  workers?: Record<string, LoopProviderEntry>;
+  /** Named workers, each `{ provider, model?, tags? }`; set together with `lead`. */
+  workers?: Record<string, LoopWorkerEntry>;
   workerImage?: Partial<Record<LoopAgent, string>>;
   /** Local daemon canonical-state poll interval (1000–300000 ms). */
   pollMs?: number;

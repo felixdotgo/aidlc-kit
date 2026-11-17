@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { compileContextIn as compileContext } from "./context-fixture.js";
-import { LOOP_PROVIDERS } from "../../src/model.js";
+import { ID_PATTERN, LOOP_PROVIDERS, WORKER_TAGS_MAX } from "../../src/model.js";
 import type { TaskState } from "../../src/model.js";
 import { defaultConfig, includedRuleFiles, loadProjectConfig, resolveEffectiveConfig, resolveProfiles, validateLoopConfig, validateProfile } from "../../src/profiles.js";
 
@@ -22,10 +22,25 @@ test("loop provider validation uses the shared enumeration and deterministic mes
   const roster = { lead: { provider: "opencode" as const }, workers: { worker: { provider: "opencode" as const } } };
   assert.deepEqual(validateLoopConfig({ mode: "local", ...roster }), { mode: "local", ...roster });
   assert.throws(() => validateLoopConfig({ mode: "local", lead: { provider: "gemini" }, workers: { worker: { provider: "codex" } } }), (error: unknown) => error instanceof Error && error.message === 'config.loop.lead must be an object { "provider": "codex|claude|opencode", "model"?: "<model>" }');
-  assert.throws(() => validateLoopConfig({ mode: "local", lead: { provider: "codex" }, workers: { worker: { provider: "gemini" } } }), (error: unknown) => error instanceof Error && error.message === 'config.loop.workers.worker must be an object { "provider": "codex|claude|opencode", "model"?: "<model>" }');
+  assert.throws(() => validateLoopConfig({ mode: "local", lead: { provider: "codex" }, workers: { worker: { provider: "gemini" } } }), (error: unknown) => error instanceof Error && error.message === 'config.loop.workers.worker must be an object { "provider": "codex|claude|opencode", "model"?: "<model>", "tags"?: […] }');
   assert.throws(() => validateLoopConfig({ mode: "local", lead: { provider: "codex" }, workers: { "-bad": { provider: "codex" } } }), /config\.loop\.workers has an invalid worker ID/);
   assert.throws(() => validateLoopConfig({ mode: "local", lead: { provider: "codex" } }), /config\.loop\.workers must be an object/, "lead requires workers");
   assert.throws(() => validateLoopConfig({ mode: "local", workers: { w: { provider: "codex" } } }), /config\.loop\.lead must be an object/, "workers require a lead");
+});
+
+test("loop worker tags are validated by the TS validator and mirrored by the config schema", () => {
+  const lead = { provider: "codex" as const };
+  assert.deepEqual(validateLoopConfig({ mode: "local", lead, workers: { gpu: { provider: "claude", tags: ["gpu", "db.v2"] } } }).workers, { gpu: { provider: "claude", tags: ["gpu", "db.v2"] } });
+  assert.throws(() => validateLoopConfig({ mode: "local", lead: { provider: "codex", tags: ["gpu"] }, workers: { w: { provider: "codex" } } }), /config\.loop\.lead must be an object/, "the lead takes no tags");
+  for (const tags of [["gpu", "gpu"], ["-bad"], [""], "gpu", Array.from({ length: WORKER_TAGS_MAX + 1 }, (_, index) => `t${index}`)]) {
+    assert.throws(() => validateLoopConfig({ mode: "local", lead, workers: { w: { provider: "codex", tags } } }), /config\.loop\.workers\.w\.tags must be a list/);
+  }
+  const schema = JSON.parse(readFileSync("assets/aidlc/schemas/config.schema.json", "utf8"));
+  const tagsSchema = schema.$defs.loopWorkerEntry.properties.tags;
+  assert.equal(tagsSchema.maxItems, WORKER_TAGS_MAX);
+  assert.equal(tagsSchema.items.pattern, ID_PATTERN.source);
+  assert.equal(schema.$defs.loop.properties.workers.additionalProperties.$ref, "#/$defs/loopWorkerEntry");
+  assert.equal(schema.$defs.loopProviderEntry.properties.tags, undefined);
 });
 
 test("loop lead/workers are { provider, model? } objects; bare strings, loop.agents and loop.models are rejected", () => {

@@ -92,6 +92,17 @@ test("lead provider mapping must cover exactly the configured workers and errors
   }
 });
 
+test("lead worker tags come from AIDLC_FLEET_WORKER_TAGS and must name configured workers", async () => {
+  const { fleetConfigFromEnv } = await load();
+  assert.deepEqual({ ...fleetConfigFromEnv(lead, ["coordinator", "t"]).workerTags }, {}, "absent means no configured tags");
+  const tagged = fleetConfigFromEnv({ ...lead, AIDLC_FLEET_WORKER_TAGS: "{\"w2\":[\"gpu\",\"db\"]}" }, ["coordinator", "t"]);
+  assert.deepEqual(tagged.workerTags.w2, ["gpu", "db"]);
+  assert.ok(Object.isFrozen(tagged.workerTags));
+  for (const raw of ["not json", "[]", "{\"w9\":[\"gpu\"]}", "{\"w1\":\"gpu\"}", "{\"w1\":[\"gpu\",\"gpu\"]}", "{\"w1\":[\"bad tag\"]}"]) {
+    assert.throws(() => fleetConfigFromEnv({ ...lead, AIDLC_FLEET_WORKER_TAGS: raw }, ["coordinator", "t"]), /AIDLC_FLEET_WORKER_TAGS must be a JSON object/, raw);
+  }
+});
+
 test("revision retries come from AIDLC_FLEET_REVISION_RETRIES, default to two, and are validated", async () => {
   const { fleetConfigFromEnv } = await load();
   assert.equal(fleetConfigFromEnv(lead, ["coordinator", "t"]).revisionRetries, 2);

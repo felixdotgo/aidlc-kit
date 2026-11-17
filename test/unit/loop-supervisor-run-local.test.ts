@@ -71,7 +71,7 @@ test("isolated local facade requires workers and wires a build dispatcher into t
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-type Item = { id: string; ownedPaths?: string[]; dependsOn?: string[]; status?: string };
+type Item = { id: string; ownedPaths?: string[]; dependsOn?: string[]; requires?: string[]; status?: string };
 const buildTask = (items: Item[]) => ({ id: "build-task", title: "Build", type: "infra", phase: "build", gate: "G2_codereview", status: "active", language: "en", risk: "normal", areas: ["root"], branch: "—", artifacts: { intent: ".agents/data/tasks/build-task/intent.md", design: ".agents/data/tasks/build-task/design.md", workplan: ".agents/data/tasks/build-task/workplan.md" }, decisions: [], tasks: items.map((item) => ({ label: item.id, area: "root", status: "todo", ...item })), evidence: [], createdAt: "2026-10-22T00:00:00.000Z", updatedAt: "2026-10-22T00:00:00.000Z" });
 const buildFixture = async (items: Item[]) => {
   const root = mkdtempSync(join(tmpdir(), "aidlc-local-dispatch-"));
@@ -234,5 +234,41 @@ test("runLoop folds a build batch's worker usage into the run record and pauses 
     assert.deepEqual(record.usage, result.usage);
     assert.equal(record.limits.maxTotalTokens, 100);
     assert.equal(readTask().status, "paused");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("batch planner gives each item a worker carrying its required tags and defers the rest", async () => {
+  const { planLocalBuildBatch } = await load();
+  const workers = { w1: "codex", w2: "claude", w3: "codex" };
+  const workerTags = { w3: ["gpu"] };
+  const task = buildTask([{ id: "a", ownedPaths: ["src/a"], requires: ["claude"] }, { id: "b", ownedPaths: ["src/b"], requires: ["claude"] }, { id: "c", ownedPaths: ["src/c"], requires: ["gpu"] }, { id: "d", ownedPaths: ["src/d"] }, { id: "e", ownedPaths: ["src/a/x"] }]);
+  const plan = planLocalBuildBatch({ taskId: "build-task", task, workers, workerTags });
+  assert.deepEqual(plan.jobs.map((job: any) => [job.itemId, job.workerId, job.agent]), [["a", "w2", "claude"], ["c", "w3", "codex"], ["d", "w1", "codex"]]);
+  assert.deepEqual(plan.deferred, [{ id: "b", reason: "capacity" }, { id: "e", reason: "overlaps a" }]);
+  const byId = planLocalBuildBatch({ taskId: "build-task", task: buildTask([{ id: "a", ownedPaths: ["src"], requires: ["w3"] }]), workers, workerTags });
+  assert.deepEqual(byId.jobs.map((job: any) => job.workerId), ["w3"], "a worker's ID is an implicit tag");
+});
+
+test("batch planner defers an untakeable item while others run and fails clearly when nothing can run", async () => {
+  const { planLocalBuildBatch } = await load();
+  const workers = { w1: "codex", w2: "claude" };
+  const partial = planLocalBuildBatch({ taskId: "build-task", task: buildTask([{ id: "a", ownedPaths: ["src/a"], requires: ["tpu"] }, { id: "b", ownedPaths: ["src/b"] }]), workers });
+  assert.deepEqual(partial.jobs.map((job: any) => [job.itemId, job.workerId]), [["b", "w1"]]);
+  assert.deepEqual(partial.deferred, [{ id: "a", reason: "no eligible worker" }]);
+  const blocked = buildTask([{ id: "a", ownedPaths: ["src/a"], requires: ["tpu", "codex"] }, { id: "b", ownedPaths: ["src/b"], dependsOn: ["a"] }]);
+  assert.throws(() => planLocalBuildBatch({ taskId: "build-task", task: blocked, workers }), /No configured worker of build-task carries every tag required by build item a \(requires tpu, codex\)/);
+});
+
+test("local dispatch reports items without an eligible worker as build_deferred", async () => {
+  const { root, taskId, readTask } = await buildFixture([{ id: "a", ownedPaths: ["src"], requires: ["gpu"] }, { id: "b", ownedPaths: ["docs"] }]);
+  try {
+    const { dispatchLocalBuild } = await load();
+    const batches: any[][] = [], events: any[] = [];
+    await dispatchLocalBuild({ root, taskId, task: readTask(), workers: { w1: "codex", w2: "claude" }, workerTags: { w2: ["gpu"] }, onEvent: (event: any) => { events.push(event); }, ...dispatchHooks(batches) });
+    assert.deepEqual(batches[0]!.map((job: any) => [job.itemId, job.workerId]), [["a", "w2"], ["b", "w1"]]);
+    batches.length = 0;
+    await dispatchLocalBuild({ root, taskId, task: readTask(), workers: { w1: "codex" }, onEvent: (event: any) => { events.push(event); }, ...dispatchHooks(batches) });
+    assert.deepEqual(batches[0]!.map((job: any) => job.itemId), ["b"]);
+    assert.deepEqual(events.filter((event) => event.type === "build_deferred"), [{ type: "build_deferred", taskId, itemId: "a", reason: "no eligible worker" }]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

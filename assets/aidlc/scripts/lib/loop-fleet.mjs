@@ -3,7 +3,7 @@
  * for multi-host AI-DLC execution.
  */
 import { randomUUID } from "node:crypto";
-import { readyTaskItems, formatGateView, pathsOverlap } from "./store.mjs";
+import { assignWorkers, effectiveWorkers, formatGateView, invalidWorkerTags, noEligibleWorkerError, pathsOverlap, readyTaskItems } from "./store.mjs";
 import { digestJson, sleep } from "./util.mjs";
 import { assertLimitSet, boundedInteger, runWithHeartbeat, workerInstructionFooter } from "./loop-shared.mjs";
 import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
@@ -107,6 +107,18 @@ function withHeartbeat(renew, intervalMs, work) {
   return runWithHeartbeat(renew, intervalMs, work, (failure) => new Error(`Fleet lease renewal failed: ${explainFleetConflict(failure.message)}`));
 }
 
+/** Validate the configured worker tag map (`{ workerId: tags }`) against the worker IDs. */
+const assertWorkerTags = (workerTags, workerIds) => {
+  const valid = workerTags && typeof workerTags === "object" && !Array.isArray(workerTags)
+    && Object.entries(workerTags).every(([workerId, tags]) => workerIds.includes(workerId) && !invalidWorkerTags(tags));
+  if (!valid) throw new Error("workerTags must map configured worker IDs to lists of distinct worker tags");
+};
+
+/** Effective worker tags in `workerIds` order; the provider tag is known only when `workerProviders` is given. */
+const fleetRoster = (workerIds, workerProviders, workerTags) => {
+  return effectiveWorkers(Object.fromEntries(workerIds.map((workerId) => [workerId, workerProviders?.[workerId]])), workerTags);
+};
+
 /**
  * One fenced coordinator invocation. The repository is the remote authority;
  * no local lifecycle file or PID lease is consulted in fleet mode.
@@ -115,12 +127,17 @@ function withHeartbeat(renew, intervalMs, work) {
  * fails). `stopSignal` requests a graceful stop at the next turn boundary;
  * `cancelSignal` additionally aborts the in-flight lead turn. Both end as
  * `{ status: "stopped" }` without changing canonical task state.
+ * Each ready item goes to the least-loaded worker carrying every tag in its `requires` (`workerTags` holds the
+ * configured tags; the worker ID and provider are implicit); an item no worker can take fails the run once
+ * nothing else is in flight.
  */
-export async function runFleetCoordinator({ repository, taskId, ownerId = randomUUID(), workerIds = [], workerProviders, reservedJobs = [], allowCodeOnlyRetry = false, limits: inputLimits, pollMs = LOOP_POLL_MS.DEFAULT, pickupTimeoutMs: inputPickupTimeout, packet, driver, gateView, handoff, completeItem, claimedLead, supervisorSignal, stopSignal, cancelSignal, onEvent = () => {} }) {
+export async function runFleetCoordinator({ repository, taskId, ownerId = randomUUID(), workerIds = [], workerProviders, workerTags = {}, reservedJobs = [], allowCodeOnlyRetry = false, limits: inputLimits, pollMs = LOOP_POLL_MS.DEFAULT, pickupTimeoutMs: inputPickupTimeout, packet, driver, gateView, handoff, completeItem, claimedLead, supervisorSignal, stopSignal, cancelSignal, onEvent = () => {} }) {
   assertId(taskId, "task ID"); assertId(ownerId, "owner ID");
   if (!Array.isArray(workerIds) || new Set(workerIds).size !== workerIds.length) throw new Error("workerIds must be distinct IDs");
   for (const workerId of workerIds) assertId(workerId, "worker ID");
   if (workerProviders !== undefined && (!workerProviders || typeof workerProviders !== "object" || Array.isArray(workerProviders) || Object.keys(workerProviders).length !== workerIds.length || workerIds.some((workerId) => !isLoopProvider(workerProviders[workerId])) || Object.keys(workerProviders).some((workerId) => !workerIds.includes(workerId)))) throw new Error(`workerProviders must map each configured worker ID to ${LOOP_PROVIDER_LIST}`);
+  assertWorkerTags(workerTags, workerIds);
+  const roster = fleetRoster(workerIds, workerProviders, workerTags);
   const limits = validateFleetLimits(inputLimits);
   // --- Validate limits and normalize inputs ---------------------------------
   integer(pollMs, "pollMs", LOOP_POLL_MS.MAX);
@@ -192,14 +209,18 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
           const pathClaims = [...active, ...reservedJobs].filter((job) => ACTIVE_JOB_STATES.includes(job.state));
           const reserved = new Set(active.map((job) => job.itemId));
           const load = new Map(workerIds.map((id) => [id, active.filter((job) => job.workerId === id).length]));
+          const unsatisfiable = [];
           for (const item of readyItems(snapshot.task)) {
             if (active.length >= limits.maxWorkers) break;
             if (reserved.has(item.id)) continue;
             if (!workerIds.length) throw new Error("Fleet dispatch requires at least one configured worker ID");
+            // Least-loaded worker carrying every required tag; an item no worker can take is skipped this pass.
+            const [choice] = assignWorkers([item], roster, Object.fromEntries(load)).assigned;
+            if (!choice) { unsatisfiable.push(item); continue; }
             if (typeof handoff?.prepare !== "function") throw new Error("Fleet dispatch requires Git handoff prepare adapter");
             const artifact = await handoff.prepare({ taskId, item, snapshot });
             if (pathClaims.some((job) => pathsOverlap(artifact.ownedPaths, job.ownedPaths))) continue;
-            const workerId = [...load].sort((a, b) => a[1] - b[1])[0][0];
+            const { workerId } = choice;
             const agent = workerProviders ? workerProviders[workerId] : artifact.agent;
             if (!isLoopProvider(agent)) throw new Error(`Invalid provider for worker ${workerId}`);
             const job = await scheduleJob({ taskId, itemId: item.id, workerId, leadEpoch: epoch, expectedRevision: snapshot.revision, baseCommit: artifact.baseCommit, branch: artifact.branch, ownedPaths: artifact.ownedPaths, agent, idempotencyKey: randomUUID() });
@@ -208,6 +229,8 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
             load.set(workerId, load.get(workerId) + 1);
             onEvent({ type: LOOP_EVENT.JOB_SCHEDULED, taskId, itemId: item.id, assignmentId: job.assignmentId });
           }
+          // The roster never changes during a run: with nothing in flight, an untakeable item stops the coordinator.
+          if (!active.length && unsatisfiable.length) throw noEligibleWorkerError(taskId, unsatisfiable);
           if (active.length) {
             for (const job of active) {
               if (job.state !== JOB_STATUS.READY) { readySeen.delete(job.assignmentId); continue; }

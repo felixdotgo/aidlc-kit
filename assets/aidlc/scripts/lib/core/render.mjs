@@ -29,11 +29,12 @@ const GATE_META = Object.freeze({
   }
 });
 
-/** The ` — owns: … · after: …` suffix of a workplan item line (empty when it has neither). */
+/** The ` — owns: … · after: … · requires: …` suffix of a workplan item line (empty when it has none of them). */
 export const workplanScope = (item) => {
   const parts = [
     item.ownedPaths?.length ? `owns: ${item.ownedPaths.join(", ")}` : "",
-    item.dependsOn?.length ? `after: ${item.dependsOn.join(", ")}` : ""
+    item.dependsOn?.length ? `after: ${item.dependsOn.join(", ")}` : "",
+    item.requires?.length ? `requires: ${item.requires.join(", ")}` : ""
   ].filter(Boolean);
   return parts.length ? ` — ${parts.join(" · ")}` : "";
 };

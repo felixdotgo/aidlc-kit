@@ -58,10 +58,25 @@ const sameWorkerProviders = (raw, workers) => {
     && Object.entries(workers).every(([id, provider]) => mapping[id] === provider);
 };
 
+/** Canonical form of a worker tag map: worker IDs sorted, empty tag lists dropped. */
+const canonicalWorkerTags = (tags) => Object.fromEntries(Object.entries(tags).filter(([, list]) => list.length).sort(([a], [b]) => a.localeCompare(b)));
+
+/** The configured worker tags must match the content of `AIDLC_FLEET_WORKER_TAGS`; key order and spacing do not matter. */
+const sameWorkerTags = (raw, tags) => {
+  let mapping;
+  try {
+    mapping = JSON.parse(raw);
+  } catch {
+    mapping = null;
+  }
+  if (!mapping || typeof mapping !== "object" || Array.isArray(mapping) || Object.values(mapping).some((list) => !Array.isArray(list))) return false;
+  return JSON.stringify(canonicalWorkerTags(mapping)) === JSON.stringify(canonicalWorkerTags(tags));
+};
+
 /** Build the lead environment for fleet runs: validated service settings, the
- * configured roster, `loop.limits`/`loop.pollMs` as defaults (explicit
+ * configured roster and worker tags, `loop.limits`/`loop.pollMs` as defaults (explicit
  * `AIDLC_FLEET_*` env wins), and no reviewer credentials. */
-export function fleetLeadEnv({ root, agent, workers, limits, pollMs, env = process.env }) {
+export function fleetLeadEnv({ root, agent, workers, workerTags = {}, limits, pollMs, env = process.env }) {
   for (const name of FLEET_REQUIRED) {
     if (typeof env[name] !== "string" || !env[name].trim()) throw new Error(`Fleet loop requires ${name} for the configured remote authority`);
   }
@@ -75,11 +90,15 @@ export function fleetLeadEnv({ root, agent, workers, limits, pollMs, env = proce
   if (env[ENV.AIDLC_FLEET_WORKER_PROVIDERS] && !sameWorkerProviders(env[ENV.AIDLC_FLEET_WORKER_PROVIDERS], workers)) {
     throw new Error("AIDLC_FLEET_WORKER_PROVIDERS does not match the configured loop workers");
   }
+  if (env[ENV.AIDLC_FLEET_WORKER_TAGS] && !sameWorkerTags(env[ENV.AIDLC_FLEET_WORKER_TAGS], workerTags)) {
+    throw new Error("AIDLC_FLEET_WORKER_TAGS does not match the configured loop worker tags");
+  }
   const lead = {
     ...env,
     [ENV.AIDLC_FLEET_PROJECT_ROOT]: root,
     [ENV.AIDLC_FLEET_WORKER_IDS]: workerIds,
     [ENV.AIDLC_FLEET_WORKER_PROVIDERS]: JSON.stringify(workers),
+    [ENV.AIDLC_FLEET_WORKER_TAGS]: JSON.stringify(workerTags),
     [ENV.AIDLC_FLEET_AGENT]: agent
   };
   for (const name of REVIEWER_SECRETS) delete lead[name];
@@ -102,6 +121,7 @@ export async function assembleFleetAuthority({
   root,
   agent,
   workers = {},
+  workerTags = {},
   limits,
   pollMs,
   env = process.env,
@@ -112,7 +132,7 @@ export async function assembleFleetAuthority({
   leadCommandTimeoutMs = LEAD_COMMAND_TIMEOUT_MS
 } = {}) {
   if (!isLoopProvider(agent)) throw new Error("Loop requires a configured lead and worker providers");
-  const leadEnv = fleetLeadEnv({ root, agent, workers, limits, pollMs, env });
+  const leadEnv = fleetLeadEnv({ root, agent, workers, workerTags, limits, pollMs, env });
   const url = leadEnv[ENV.AIDLC_FLEET_URL];
   const token = leadEnv[ENV.AIDLC_FLEET_TOKEN];
   const workspace = leadEnv[ENV.AIDLC_FLEET_WORKSPACE];

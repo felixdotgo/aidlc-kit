@@ -74,6 +74,16 @@ test("the lead command timeout is shorter than the lead lease", async () => {
   assert.ok(LEAD_COMMAND_TIMEOUT_MS < 60000 && LEAD_COMMAND_TIMEOUT_MS > 0);
 });
 
+test("fleet lead env carries the configured worker tags and rejects a mismatching preset", async () => {
+  const { fleetLeadEnv } = await load();
+  const workers = { w1: "codex", w2: "claude" };
+  const env = fleetLeadEnv({ root: "/repo", agent: "codex", workers, workerTags: { w2: ["gpu"] }, env: fleetEnv });
+  assert.deepEqual(JSON.parse(env.AIDLC_FLEET_WORKER_TAGS), { w2: ["gpu"] });
+  assert.deepEqual(JSON.parse(fleetLeadEnv({ root: "/repo", agent: "codex", workers, env: fleetEnv }).AIDLC_FLEET_WORKER_TAGS), {}, "no configured tags");
+  assert.doesNotThrow(() => fleetLeadEnv({ root: "/repo", agent: "codex", workers, workerTags: { w2: ["gpu"] }, env: { ...fleetEnv, AIDLC_FLEET_WORKER_TAGS: "{ \"w2\": [\"gpu\"], \"w1\": [] }" } }), "spacing and empty lists do not matter");
+  assert.throws(() => fleetLeadEnv({ root: "/repo", agent: "codex", workers, workerTags: { w2: ["gpu"] }, env: { ...fleetEnv, AIDLC_FLEET_WORKER_TAGS: "{\"w1\":[\"gpu\"]}" } }), /AIDLC_FLEET_WORKER_TAGS does not match/);
+});
+
 test("transport tunables are read once at assembly and rejected with a clear error", async (t) => {
   const root = fixture(t, "console.log('{}');\n");
   await assert.rejects(() => assemble(root, {}, { ...fleetEnv, AIDLC_MCP_TIMEOUT_MS: "5" }), /AIDLC_MCP_TIMEOUT_MS must be an integer from 1000 to 600000/);

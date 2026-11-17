@@ -51,7 +51,7 @@ export interface TaskState {
   branch: string;
   artifacts: { intent?: string; design?: string; workplan?: string };
   decisions: TaskDecision[];
-  tasks: Array<{ id: string; label: string; status: "todo" | "in_progress" | "done" | "deferred"; dependsOn?: string[]; ownedPaths?: string[] }>;
+  tasks: Array<{ id: string; label: string; status: "todo" | "in_progress" | "done" | "deferred"; dependsOn?: string[]; ownedPaths?: string[]; requires?: string[] }>;
   evidence: Evidence[];
   lessons?: LessonRecord[];
   lessonDisposition?: LessonDisposition;

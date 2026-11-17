@@ -33,6 +33,16 @@
         "model": { "type": "string", "minLength": 1, "maxLength": 128 }
       }
     },
+    "loopWorkerEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider"],
+      "properties": {
+        "provider": { "$ref": "#/$defs/loopProviderEntry/properties/provider" },
+        "model": { "$ref": "#/$defs/loopProviderEntry/properties/model" },
+        "tags": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" } }
+      }
+    },
     "loop": {
       "type": "object",
       "additionalProperties": false,
@@ -41,7 +51,7 @@
       "properties": {
         "mode": { "enum": ["off", "local", "fleet"] },
         "lead": { "$ref": "#/$defs/loopProviderEntry" },
-        "workers": { "type": "object", "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }, "additionalProperties": { "$ref": "#/$defs/loopProviderEntry" } },
+        "workers": { "type": "object", "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }, "additionalProperties": { "$ref": "#/$defs/loopWorkerEntry" } },
         "workerImage": { "type": "object", "additionalProperties": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$" } },
         "pollMs": { "type": "integer", "minimum": 1000, "maximum": 300000 },
         "limits": {

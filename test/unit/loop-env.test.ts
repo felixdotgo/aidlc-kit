@@ -43,6 +43,19 @@ test("parseJsonc strips comments and trailing commas but keeps strings", async (
   assert.deepEqual(parseJsonc('{\n // model\n "model": "a/b", /* x */ "url": "http://x//y",\n}'), { model: "a/b", url: "http://x//y" });
 });
 
+test("loopRoster returns configured worker tags and reports invalid ones", async () => {
+  const { loopRoster } = await loopEnv();
+  const roster = loopRoster({ loop: { mode: "local", lead: { provider: "codex" }, workers: { w1: { provider: "codex" }, w2: { provider: "claude", model: "m", tags: ["gpu", "db"] } } } });
+  assert.deepEqual(roster.workers, { w1: "codex", w2: "claude" });
+  assert.deepEqual(roster.tags, { w2: ["gpu", "db"] });
+  assert.deepEqual(roster.problems, []);
+  const bad = loopRoster({ loop: { mode: "local", lead: { provider: "codex", tags: ["gpu"] }, workers: { w1: { provider: "codex", tags: ["gpu", "gpu"] }, w2: { provider: "codex" } } } });
+  assert.equal(bad.lead, undefined, "the lead takes no tags");
+  assert.deepEqual(bad.workers, { w2: "codex" });
+  assert.equal(bad.problems.length, 2);
+  assert.match(bad.problems[1], /loop\.workers\.w1\.tags must be a list/);
+});
+
 test("loadLoopEnv: shell beats file beats derived, and secrets never reach the report", async () => {
   const { loadLoopEnv, publicReport, formatLoopEnvReport } = await loopEnv();
   const box = sandbox();

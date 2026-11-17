@@ -23,6 +23,39 @@ test("coordinator schedules independent jobs with each worker's configured provi
   await assert.rejects(runFleetCoordinator({ repository, taskId: "task-a", workerIds: ["worker-a", "worker-b"], workerProviders: { "worker-a": "codex" } }), /map each configured worker/);
 });
 
+/** Repository that runs one build pass over `items` and then waits at a gate once `stopAfter` jobs are scheduled. */
+const taggedRepository = (items: any[], assigned: any[], stopAfter: number) => ({
+  readTask: async () => ({ task: { id: "task-a", phase: "build", tasks: items }, nextAction: assigned.length >= stopAfter ? { classification: "await_user", gate: "G1_review" } : action, revision: 1 }),
+  claimLead: async () => ({ epoch: 1 }), renewLead: async () => {}, releaseLead: async () => {}, listJobs: async () => [],
+  scheduleJob: async (input: any) => { assigned.push(input); return { assignmentId: `job-${input.itemId}`, itemId: input.itemId, workerId: input.workerId, state: "ready" }; },
+  saveGateSnapshot: async () => ({ snapshotId: "snap" })
+});
+const taggedHandoff = { prepare: async ({ item }: any) => ({ baseCommit: "a".repeat(40), branch: `branch/${item.id}`, ownedPaths: [`src/${item.id}.ts`], agent: "codex" }) };
+
+test("coordinator picks the least-loaded worker carrying every tag an item requires", async () => {
+  const { runFleetCoordinator } = await load();
+  const assigned: any[] = [];
+  const items = [{ id: "T1", status: "todo", requires: ["gpu"] }, { id: "T2", status: "todo", requires: ["gpu"] }, { id: "T3", status: "todo", requires: ["claude"] }, { id: "T4", status: "todo" }];
+  const result = await runFleetCoordinator({ repository: taggedRepository(items, assigned, 4), taskId: "task-a", workerIds: ["worker-a", "worker-b", "worker-c"], workerProviders: { "worker-a": "codex", "worker-b": "claude", "worker-c": "codex" }, workerTags: { "worker-a": ["gpu"], "worker-c": ["gpu"] }, handoff: taggedHandoff, pollMs: 1, gateView: async () => "Review" });
+  assert.equal(result.status, "gate");
+  assert.deepEqual(assigned.map(({ itemId, workerId }: any) => [itemId, workerId]), [["T1", "worker-a"], ["T2", "worker-c"], ["T3", "worker-b"], ["T4", "worker-a"]]);
+  await assert.rejects(runFleetCoordinator({ repository: taggedRepository(items, [], 4), taskId: "task-a", workerIds: ["worker-a"], workerTags: { "worker-z": ["gpu"] } }), /workerTags must map configured worker IDs/);
+});
+
+test("coordinator skips an item no worker can take and fails clearly once nothing else is in flight", async () => {
+  const { runFleetCoordinator } = await load();
+  const assigned: any[] = [];
+  const items = [{ id: "T1", status: "todo", requires: ["tpu"] }, { id: "T2", status: "todo" }];
+  const base = taggedRepository(items, assigned, 99);
+  // The scheduled item completes before the next pass, leaving only the untakeable one.
+  const repository = { ...base, scheduleJob: async (input: any) => { const job = await base.scheduleJob(input); items.find((item) => item.id === input.itemId)!.status = "done"; return job; } };
+  const lone = await runFleetCoordinator({ repository: taggedRepository([items[0]], [], 99), taskId: "task-a", workerIds: ["worker-a"], workerProviders: { "worker-a": "codex" }, handoff: taggedHandoff, pollMs: 1 }).catch((error: Error) => error);
+  assert.match(String(lone), /No configured worker of task-a carries every tag required by build item T1 \(requires tpu\)/);
+  const mixed = await runFleetCoordinator({ repository, taskId: "task-a", workerIds: ["worker-a"], workerProviders: { "worker-a": "codex" }, handoff: taggedHandoff, pollMs: 1, limits: { maxTurns: 2 } }).catch((error: Error) => error);
+  assert.deepEqual(assigned.map(({ itemId }: any) => itemId), ["T2"], "the takeable item is still scheduled");
+  assert.match(String(mixed), /build item T1 \(requires tpu\)/);
+});
+
 test("worker rejects a job from a different provider before running it", async () => {
   const { runFleetWorker } = await load();
   let invoked = false;

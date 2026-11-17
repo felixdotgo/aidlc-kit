@@ -306,7 +306,8 @@ const itemCommand = async (context) => {
     status: value("--status"),
     label: value("--label"),
     dependsOn: splitCsv(value("--depends-on")),
-    ownedPaths: splitCsv(value("--owns"))
+    ownedPaths: splitCsv(value("--owns")),
+    requires: splitCsv(value("--requires"))
   };
   const { task: current } = await store.beginUpdate(id);
   const task = setItem(current, args[3], input, now());
@@ -506,7 +507,7 @@ export const commands = {
     run: sharedHandlers[commandKey(CLI_GROUP.TASK, CLI_ACTION.STATUS)]
   },
   [commandKey(CLI_GROUP.TASK, CLI_ACTION.ITEM)]: {
-    schema: { minPositionals: 4, valueOptions: ["--status", "--label", "--depends-on", "--owns"], requiredOptions: ["--status"] },
+    schema: { minPositionals: 4, valueOptions: ["--status", "--label", "--depends-on", "--owns", "--requires"], requiredOptions: ["--status"] },
     lock: true,
     run: sharedHandlers[commandKey(CLI_GROUP.TASK, CLI_ACTION.ITEM)]
   },

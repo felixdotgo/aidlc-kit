@@ -58,7 +58,7 @@ export const createFleetAuthority = (options = {}) => assembleFleetAuthority({ .
 export async function createLoopAuthority({ root, config, env = process.env, deferValidation = false, ...overrides }) {
   const mode = config?.loop?.mode;
   // `loop.lead` / `loop.workers` entries are `{ provider, model? }`; loopRoster() maps them to the runtime roster.
-  const { lead: agent, workers, models, problems } = loopRoster(config);
+  const { lead: agent, workers, models, tags: workerTags, problems } = loopRoster(config);
   // Fail fast on a bad roster or `loop.limits` instead of failing every task run.
   if (problems.length) throw new Error(`Loop requires a configured lead and worker providers: ${problems.join("; ")}`);
   if (!isLoopProvider(agent) || !Object.keys(workers).length) throw new Error("Loop requires a configured lead and worker providers");
@@ -69,7 +69,7 @@ export async function createLoopAuthority({ root, config, env = process.env, def
     if (config?.loop?.limits !== undefined) validateLimits(config.loop.limits);
   };
   if (!(deferValidation && mode === LOOP_MODE.LOCAL)) validate();
-  const options = { root, agent, workers, workerImages: config?.loop?.workerImage ?? {}, limits: config?.loop?.limits, pollMs: config?.loop?.pollMs, models, env, ...overrides };
+  const options = { root, agent, workers, workerTags, workerImages: config?.loop?.workerImage ?? {}, limits: config?.loop?.limits, pollMs: config?.loop?.pollMs, models, env, ...overrides };
   if (mode === LOOP_MODE.LOCAL) return createLocalAuthority({ ...createLocalEnvLoaders({ root, config }), validate, ...options });
   if (mode === LOOP_MODE.FLEET) return createFleetAuthority({ ...options, env });
   throw new Error("Loop mode is off; configure an enabled loop mode first");
