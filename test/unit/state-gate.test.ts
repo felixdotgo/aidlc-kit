@@ -588,6 +588,107 @@ test("assignWorkers weights later demand by scarcity and never assigns fewer ite
   }
 });
 
+/** Reference oracle: the `assignWorkers` implementation before the precomputation (recomputes eligibility and demand per call). */
+const oracleSatisfies = (worker: any, requires: string[] = []) => requires.every((tag) => worker.tags.includes(tag));
+const oracleGcd = (a: bigint, b: bigint): bigint => (b === 0n ? a : oracleGcd(b, a % b));
+const oracleScale = (count: number) => {
+  let scale = 1n;
+  for (let k = 2n; k <= BigInt(count); k += 1n) scale = (scale / oracleGcd(scale, k)) * k;
+  return scale;
+};
+const oracleLaterDemand = (worker: any, laterItems: any[], workers: any[], scale: bigint) => {
+  let demand = 0n;
+  for (const item of laterItems) {
+    if (!item.requires?.length || !oracleSatisfies(worker, item.requires)) continue;
+    demand += scale / BigInt(workers.filter((entry) => oracleSatisfies(entry, item.requires)).length);
+  }
+  return demand;
+};
+const oracleLeastLoaded = (candidates: any[], load: Record<string, number>) => {
+  let best: any;
+  for (const worker of candidates) if (!best || (load[worker.id] ?? 0) < (load[best.id] ?? 0)) best = worker;
+  return best;
+};
+const oraclePickConstrainedLast = (candidates: any[], laterItems: any[], load: Record<string, number>, workers: any[]) => {
+  const scale = oracleScale(workers.length);
+  let best: any;
+  let bestDemand = 0n;
+  for (const worker of candidates) {
+    const demand = oracleLaterDemand(worker, laterItems, workers, scale);
+    if (!best || demand < bestDemand || (demand === bestDemand && (load[worker.id] ?? 0) < (load[best.id] ?? 0))) { best = worker; bestDemand = demand; }
+  }
+  return best;
+};
+const oracleGreedy = (items: any[], workers: any[], choose: (candidates: any[], later: any[]) => any) => {
+  const used = new Set<string>();
+  const assigned: any[] = [];
+  const deferred: any[] = [];
+  items.forEach((item, index) => {
+    const eligible = workers.filter((worker) => oracleSatisfies(worker, item.requires));
+    if (!eligible.length) { deferred.push({ id: item.id, reason: "no eligible worker" }); return; }
+    const worker = choose(eligible.filter((entry) => !used.has(entry.id)), items.slice(index + 1));
+    if (!worker) { deferred.push({ id: item.id, reason: "capacity" }); return; }
+    used.add(worker.id);
+    assigned.push({ itemId: item.id, workerId: worker.id });
+  });
+  return { assigned, deferred };
+};
+const oracleAssignWorkers = (items: any[], workers: any[], load: Record<string, number> = {}) => {
+  const constrained = oracleGreedy(items, workers, (candidates, later) => oraclePickConstrainedLast(candidates, later, load, workers));
+  const previous = oracleGreedy(items, workers, (candidates) => oracleLeastLoaded(candidates, load));
+  return previous.assigned.length > constrained.assigned.length ? previous : constrained;
+};
+
+const DIFFERENTIAL_ROUNDS = 4000;
+const DIFFERENTIAL_SEED = 20260718;
+const DIFFERENTIAL_TAGS = ["t0", "t1", "t2", "t3"];
+
+test("assignWorkers gives exactly the result of the reference implementation on seeded random inputs", async () => {
+  const core = await loadCore();
+  let seed = DIFFERENTIAL_SEED;
+  const rand = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >>> 8) % n; };
+  for (let round = 0; round < DIFFERENTIAL_ROUNDS; round += 1) {
+    const workers = Array.from({ length: 1 + rand(8) }, (_, index) => ({ id: `w${index}`, tags: [`w${index}`, ...DIFFERENTIAL_TAGS.filter(() => rand(2) === 1)] }));
+    const load: Record<string, number> = {};
+    for (const w of workers) if (rand(4) !== 0) load[w.id] = rand(4);
+    const items = Array.from({ length: rand(13) }, (_, index) => {
+      const kind = rand(6);
+      if (kind === 0) return { id: `i${index}` };
+      if (kind === 1) return { id: `i${index}`, requires: [] as string[] };
+      if (kind === 2) return { id: `i${index}`, requires: ["nobody-has-this"] };
+      if (kind === 3) return { id: `i${index}`, requires: [`w${rand(9)}`] };
+      return { id: `i${index}`, requires: DIFFERENTIAL_TAGS.filter(() => rand(3) === 0).slice(0, 1 + rand(3)) };
+    });
+    assert.deepEqual(core.assignWorkers(items, workers, load), oracleAssignWorkers(items, workers, load), `round ${round}`);
+  }
+});
+
+test("assignWorkers checks tags a number of times that grows linearly with the item count", async () => {
+  const core = await loadCore();
+  const ROSTER_SIZE = 12;
+  const SLACK = 64;
+  const ITEM_COUNT = 40;
+  const REQUIRED = "shared";
+  let calls = 0;
+  class CountingTags extends Array<string> {
+    override includes(value: string, from?: number) { calls += 1; return super.includes(value, from); }
+  }
+  const roster = () => Array.from({ length: ROSTER_SIZE }, (_, index) => {
+    const tags = new CountingTags();
+    tags.push(`w${index}`, REQUIRED);
+    return { id: `w${index}`, tags };
+  });
+  const items = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `i${index}`, requires: [REQUIRED] }));
+  const count = (run: (workers: any[], list: any[]) => unknown, n: number) => { calls = 0; run(roster(), items(n)); return calls; };
+  const actual = (workers: any[], list: any[]) => core.assignWorkers(list, workers);
+  const oracle = (workers: any[], list: any[]) => oracleAssignWorkers(list, workers);
+  const single = count(actual, ITEM_COUNT);
+  const double = count(actual, 2 * ITEM_COUNT);
+  assert.ok(single > 0, "the counter observes tag checks");
+  assert.ok(double <= 2 * single + SLACK, `2N items cost ${double} checks, N items ${single}`);
+  assert.ok(double * ITEM_COUNT < count(oracle, 2 * ITEM_COUNT), "far fewer checks than the reference implementation");
+});
+
 /* Small-change track: one human confirmation at Confirm requirements also records Approve plan. */
 const { buildBoundary, formatGateView, setTaskTrackStandard }: any = smallCore;
 const INTENT_TEXT = "## 📋 Problem\nx\n## 🗺️ Affected areas\nx\n## 💭 Assumptions\nx\n## ❓ Open questions\nnone\n## 🎯 Scope\nx\n";

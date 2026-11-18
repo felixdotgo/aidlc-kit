@@ -292,61 +292,64 @@ const scaleFor = (count) => {
   return scale;
 };
 
-/** Scarcity-weighted later demand of `worker`: the sum over `laterItems` with a non-empty `requires` that it
- * satisfies of `1 / (roster workers eligible for that item)`, as an exact integer scaled by `scale`. */
-const laterDemand = (worker, laterItems, workers, scale) => {
-  let demand = 0n;
-  for (const item of laterItems) {
-    if (!item.requires?.length || !workerSatisfies(worker, item.requires)) continue;
-    const eligible = workers.filter((entry) => workerSatisfies(entry, item.requires)).length;
-    demand += scale / BigInt(eligible);
-  }
-  return demand;
-};
+/** Indices into `workers` (roster order) of the workers satisfying each item's `requires`; built once per call. */
+const eligibleIndicesByItem = (items, workers) => items.map((item) => {
+  const indices = [];
+  workers.forEach((worker, index) => { if (workerSatisfies(worker, item.requires)) indices.push(index); });
+  return indices;
+});
 
-/** The worker with the lowest load among `candidates`; ties keep roster order (the previous rule). */
-const leastLoaded = (candidates, load) => {
+/** Scarcity weight of each item: `scale / eligible workers` for an item with a non-empty `requires` that some
+ * worker can take, else 0n (an item without `requires` creates no demand). Exact integers scaled by `scale`. */
+const itemWeights = (items, eligibleByItem, scale) => items.map((item, index) => {
+  const eligible = eligibleByItem[index].length;
+  return item.requires?.length && eligible ? scale / BigInt(eligible) : 0n;
+});
+
+/** The worker with the lowest load among `candidates` (worker indices); ties keep roster order (the previous rule). */
+const leastLoaded = (candidates, workers, load) => {
   let best;
-  for (const worker of candidates) {
-    if (!best || (load[worker.id] ?? 0) < (load[best.id] ?? 0)) best = worker;
+  for (const index of candidates) {
+    if (best === undefined || (load[workers[index].id] ?? 0) < (load[workers[best].id] ?? 0)) best = index;
   }
   return best;
 };
 
-/** The best worker among `candidates`: lowest scarcity-weighted later demand, then lowest load; ties keep
- * roster order. */
-const pickConstrainedLast = (candidates, laterItems, load, workers) => {
-  const scale = scaleFor(workers.length);
-  let best;
-  let bestDemand = 0n;
-  for (const worker of candidates) {
-    const demand = laterDemand(worker, laterItems, workers, scale);
-    if (!best || demand < bestDemand || (demand === bestDemand && (load[worker.id] ?? 0) < (load[best.id] ?? 0))) {
-      best = worker;
-      bestDemand = demand;
+/** Chooser for the scarcity rule. `demand[w]` starts as the weighted demand of every item `w` is eligible for and
+ * loses an item's weight when the pass reaches that item, so at each choice it is the weighted demand of the items
+ * after the current one. Picks the lowest demand, then the lowest load; ties keep roster order. */
+const constrainedChooser = (eligibleByItem, weights, workers, load) => {
+  const demand = workers.map(() => 0n);
+  eligibleByItem.forEach((eligible, item) => { for (const index of eligible) demand[index] += weights[item]; });
+  return (candidates, item) => {
+    for (const index of eligibleByItem[item]) demand[index] -= weights[item];
+    let best;
+    for (const index of candidates) {
+      if (best === undefined || demand[index] < demand[best]
+        || (demand[index] === demand[best] && (load[workers[index].id] ?? 0) < (load[workers[best].id] ?? 0))) best = index;
     }
-  }
-  return best;
+    return best;
+  };
 };
 
-/** One greedy pass in item order; `choose(candidates, laterItems)` picks the worker among the unused eligible ones. */
-const greedyAssign = (items, workers, choose) => {
+/** One greedy pass in item order; `choose(candidates, itemIndex)` picks a worker index among the unused eligible ones. */
+const greedyAssign = (items, workers, eligibleByItem, choose) => {
   const used = new Set();
   const assigned = [];
   const deferred = [];
   items.forEach((item, index) => {
-    const eligible = workers.filter((worker) => workerSatisfies(worker, item.requires));
+    const eligible = eligibleByItem[index];
     if (!eligible.length) {
       deferred.push({ id: item.id, reason: DEFER_REASON.NO_ELIGIBLE_WORKER });
       return;
     }
-    const worker = choose(eligible.filter((entry) => !used.has(entry.id)), items.slice(index + 1));
-    if (!worker) {
+    const worker = choose(eligible.filter((entry) => !used.has(workers[entry].id)), index);
+    if (worker === undefined) {
       deferred.push({ id: item.id, reason: DEFER_REASON.CAPACITY });
       return;
     }
-    used.add(worker.id);
-    assigned.push({ itemId: item.id, workerId: worker.id });
+    used.add(workers[worker].id);
+    assigned.push({ itemId: item.id, workerId: workers[worker].id });
   });
   return { assigned, deferred };
 };
@@ -359,10 +362,14 @@ const greedyAssign = (items, workers, choose) => {
  * stays free for them; (2) the lowest load; (3) roster order. The result is never worse than the previous rule
  * (least loaded, roster order): if that rule assigns strictly more items its result is returned. Without any
  * `requires` both rules coincide. An item whose eligible workers are all taken is deferred for capacity; an
- * item no worker of the roster can take is deferred as `no eligible worker`. Pure. */
+ * item no worker of the roster can take is deferred as `no eligible worker`. Cost: eligibility is computed once
+ * per call (items x workers x tags, shared by both passes) and the later demand is kept incrementally, so the two
+ * passes cost items x workers instead of recomputing the demand per candidate. Pure. */
 export const assignWorkers = (items, workers, load = {}) => {
-  const constrained = greedyAssign(items, workers, (candidates, later) => pickConstrainedLast(candidates, later, load, workers));
-  const previous = greedyAssign(items, workers, (candidates) => leastLoaded(candidates, load));
+  const eligibleByItem = eligibleIndicesByItem(items, workers);
+  const weights = itemWeights(items, eligibleByItem, scaleFor(workers.length));
+  const constrained = greedyAssign(items, workers, eligibleByItem, constrainedChooser(eligibleByItem, weights, workers, load));
+  const previous = greedyAssign(items, workers, eligibleByItem, (candidates) => leastLoaded(candidates, workers, load));
   return previous.assigned.length > constrained.assigned.length ? previous : constrained;
 };
 
