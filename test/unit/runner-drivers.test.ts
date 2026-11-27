@@ -217,6 +217,7 @@ console.log(JSON.stringify({type:"text",timestamp:4,sessionID:sid,part:{type:"te
     assert.equal(observed.args[observed.args.indexOf("--model") + 1], "opencode-go/fixture");
     assert.ok(!observed.args.includes("--session"));
     assert.match(observed.args.at(-1) ?? "", /Evaluator workspace contract/); assert.match(observed.args.at(-1) ?? "", /Reply OK 1/);
+    assert.match(observed.args.at(-1) ?? "", /Never search or list outside the workspace/);
     assert.ok(payload.events.some((event) => event.type === "command")); assert.ok(payload.events.some((event) => event.type === "step_finish"));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -270,7 +271,7 @@ test("development-only evaluator runners use the approved timeouts", () => {
   assert.equal(config.runners["codex-luna"].version, "codex-cli-0.156.1");
   assert.equal(config.runners["opencode-beam"].adapter, "opencode");
   assert.equal(config.runners["opencode-beam"].model, "opencode-go/beam-free");
-  assert.equal(config.runners["opencode-beam"].version, "opencode-2.2.0");
+  assert.equal(config.runners["opencode-beam"].version, "opencode-2.4.1");
   assert.equal(config.runners["opencode-beam"].evidenceKind, "real");
   assert.deepEqual(Object.keys(config.runners["opencode-beam"].modelsByCategory).sort(), Object.keys(config.runners["codex-luna"].modelsByCategory).sort());
 });

@@ -10,7 +10,9 @@ const MISSING_SESSION_DETAIL = "OpenCode resume requires an explicit captured se
 const MISSING_MODEL_DETAIL = "OpenCode requires an explicit AIDLC_EVAL_MODEL";
 const OPENCODE_NETWORK_TOOL = Object.freeze({ WEBFETCH: "webfetch", WEBSEARCH: "websearch", FETCH: "fetch", NETWORK: "network" } as const);
 const OPENCODE_SHELL_RULE = "Run shell commands in the current workspace directory only: never pass an absolute path, a workdir/cwd override, "
-  + "or reuse a workspace path from another session, because each run uses a new temporary directory.";
+  + "or reuse a workspace path from another session, because each run uses a new temporary directory. "
+  + "Never search or list outside the workspace: no find, grep, or ls rooted at /, /tmp, /home, /mnt, or any parent directory. "
+  + "A file or task that is not in the workspace does not exist; report that instead of looking elsewhere.";
 const TURN_COMPLETE_REASON = "exit-code";
 
 if (process.argv.includes("--doctor")) runDoctor(PROVIDER.OPENCODE);

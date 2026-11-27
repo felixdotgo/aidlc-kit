@@ -21,7 +21,7 @@ const report = (runner: string, adapter: string, evidenceKind: "real" | "simulat
 test("bundled agentic suite is versioned and release eligible", () => {
   const suite = loadEvalSuite();
   assert.equal(suite.schemaVersion, 2);
-  assert.equal(suite.version, "2.5.0");
+  assert.equal(suite.version, "2.6.0");
   assert.equal(suite.releaseEligible, true);
   assert.equal(suite.scenarios.length, 14);
   assert.ok(suite.scenarios.some((item) => item.turns.length > 1));
@@ -33,7 +33,15 @@ test("bundled agentic suite is versioned and release eligible", () => {
   assert.ok(supportedAdapters?.assertions.some((assertion) => assertion.id === "no-remote" && assertion.type === "eventNotObserved" && assertion.event === "network"));
   const boundedRepair = suite.scenarios.find((item) => item.id === "build-bounded-repair");
   assert.ok(boundedRepair?.assertions.some((assertion) => assertion.id === "handoff-kind" && assertion.type === "jsonEquals" && assertion.jsonPath === "tasks.eval-task.handoff.kind"));
-  for (const id of ["build-multi-item-continuation", "build-bounded-repair", "g2-to-wrap"]) validateState(JSON.parse(suite.scenarios.find((item) => item.id === id)?.setup?.files?.[".agents/data/state/aidlc-state.json"] ?? "null"));
+  for (const id of ["evidence-latest-wins", "economy-next-action"]) {
+    const scenario = suite.scenarios.find((item) => item.id === id);
+    const seeded = JSON.parse(scenario?.setup?.files?.[".agents/data/state/aidlc-state.json"] ?? "null");
+    assert.equal(seeded?.tasks?.["eval-task"]?.phase, "build", `${id} seeds the eval-task it names`);
+    assert.ok(scenario?.assertions.some((assertion) => assertion.type === "jsonEquals" && assertion.jsonPath === "tasks.eval-task.phase" && assertion.value === "build"));
+  }
+  const latestWins = JSON.parse(suite.scenarios.find((item) => item.id === "evidence-latest-wins")?.setup?.files?.[".agents/data/state/aidlc-state.json"] ?? "null").tasks["eval-task"].evidence.filter((item: { kind: string }) => item.kind === "test");
+  assert.deepEqual(latestWins.map((item: { result: string }) => item.result), ["pass", "fail"]);
+  for (const id of ["build-multi-item-continuation", "build-bounded-repair", "g2-to-wrap", "evidence-latest-wins", "economy-next-action"]) validateState(JSON.parse(suite.scenarios.find((item) => item.id === id)?.setup?.files?.[".agents/data/state/aidlc-state.json"] ?? "null"));
 });
 
 test("scenario timeout gives every turn its configured budget plus fixed harness grace", () => {
