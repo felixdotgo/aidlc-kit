@@ -38,6 +38,10 @@ test("packed tarball initializes a clean local project without a registry instal
     assert.ok(existsSync(join(project, ".agents", "aidlc", "scripts", "loop.mjs")));
     const cli = join(extracted, "package", "dist", "src", "cli.js");
     assert.ok(existsSync(join(extracted, "package", "docs", "architecture.md")));
+    const changelogPath = join(extracted, "package", "CHANGELOG.md");
+    assert.ok(existsSync(changelogPath), "CHANGELOG.md must ship in the published tarball");
+    const versionHeading = `## [${packageVersion()}]`;
+    assert.ok(readFileSync(changelogPath, "utf8").split("\n").some((line) => line.startsWith(versionHeading)), `CHANGELOG.md needs a ${versionHeading} section`);
     const status = spawnSync(process.execPath, [cli, "status", project], { cwd: root, encoding: "utf8" });
     assert.equal(status.status, 0, status.stderr); assert.match(status.stdout, new RegExp(`installed version: ${packageVersion().replaceAll(".", "\\.")}`));
     const doctor = spawnSync(process.execPath, [cli, "doctor", project, "--strict"], { cwd: root, encoding: "utf8" });

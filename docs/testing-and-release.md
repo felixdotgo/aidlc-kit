@@ -95,7 +95,7 @@ AIDLC_TEST_PROJECT="$(mktemp -d /tmp/aidlc-project.XXXXXX)"
 
 npm run build
 npm pack --pack-destination "$AIDLC_PACK_DIR"
-tar -xzf "$AIDLC_PACK_DIR/felixdotgo-aidlc-kit-0.6.0.tgz" -C "$AIDLC_EXTRACT_DIR"
+tar -xzf "$AIDLC_PACK_DIR/felixdotgo-aidlc-kit-0.7.0.tgz" -C "$AIDLC_EXTRACT_DIR"
 node "$AIDLC_EXTRACT_DIR/package/dist/src/cli.js" init "$AIDLC_TEST_PROJECT" --agent codex --dry-run
 node "$AIDLC_EXTRACT_DIR/package/dist/src/cli.js" init "$AIDLC_TEST_PROJECT" --agent codex --yes
 node "$AIDLC_EXTRACT_DIR/package/dist/src/cli.js" status "$AIDLC_TEST_PROJECT"
@@ -152,12 +152,15 @@ Update together:
 | `docs/development.md`, `docs/testing-and-release.md` | Local archive name `felixdotgo-aidlc-kit-<version>.tgz`. |
 | `test/unit/installer.test.ts` | Expected manifest `packageVersion` and `installed version:` status output. |
 | `test/unit/eval.test.ts` | `packageVersion` constant. |
+| `CHANGELOG.md` | Add a `## [<version>]` thematic summary from `git log <prev-tag>..HEAD` — no per-commit lines, short hashes only for notable changes — above the previous version's section, plus its compare link at the end of the file. |
 
-Confirm no old-version references remain:
+Confirm no old-version references remain (use `-F` so `.` is a literal):
 
 ```sh
-grep -rn "<old-version>" README.md DEVELOPMENT.md docs test src
+grep -rnF "<old-version>" README.md DEVELOPMENT.md docs test src
 ```
+
+`CHANGELOG.md` is covered by the package smoke test instead: the sections of earlier releases intentionally name past versions, while the new `## [<version>]` section must not pin the old one.
 
 ## Publishing a release
 

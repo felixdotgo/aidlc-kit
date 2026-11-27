@@ -1,0 +1,159 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Every released version has its own section, newest first. Entries are thematic summaries, not per-commit lists; short hashes mark only notable changes. Sections before 0.7.0 were reconstructed from the git history and the annotated release tags.
+
+> [!WARNING]
+> Pre-1.0 (`0.x`): minor releases may contain breaking changes; see the Upgrade notes of each release. Annotated git tags remain the authoritative release history.
+
+## [0.7.0] - 2026-11-27
+
+### Added
+- **Small-change track (opt-in).** With `smallChange.enabled`, `task create --small` lets one human confirmation at Confirm requirements also record Approve plan. Eligibility is machine-checked, and Review implementation still needs its own approval (`b19be02`).
+- **Worker tags.** A build item can declare `--requires <tag,...>`; only a worker carrying every tag takes it, and tagged workers are kept free for the items that need them (`6017100`).
+- **Token accounting.** The loop records token usage per turn, cached tokens included, and stops at an optional `limits.maxTotalTokens` budget (`47b070c`).
+- **Cross-task path warning.** Approve plan warns when another task owns the same paths (`b8ff702`).
+- **Stop hook for Claude Code.** The adapter installs a Stop hook that runs the continuation guard and blocks only for the task the conversation is driving (`3148630`).
+- **`workspace_wait` for fleet clients.** Clients wake when the workspace changes instead of polling (`56a5fe7`).
+- **Dashboard.** A per-task timeline, and review feedback anchored to diff lines (`9a024bf`, `0e4d4ff`).
+
+### Changed
+- Task runtime data (assignments, event logs, run records, intake) is read only from `.agents/data/tasks/<id>/runtime/`; the fallback to the older locations is gone (`7c37c4a`).
+- The local gate receipt, which was written but never verified, is no longer produced (`6f10528`).
+- The Claude adapter merges its entries into `.claude/settings.local.json` and manages only the lifecycle permission and the Stop hook; every other key is kept.
+
+### Fixed
+- Concurrent loop processes no longer lose worker index updates (`f0ee90f`).
+
+### Upgrade notes
+- No breaking changes and no required action. Requirements are unchanged from 0.6.0.
+- The small-change track, worker tags, and the token budget are off until configured.
+- Loop data that a version before the `runtime/` layout left under `.agents/data/loop/` or at the task directory root is moved automatically; `aidlc-kit loop migrate-data` does it on demand.
+
+## [0.6.0] - 2026-11-16
+
+### Added
+- **Per-agent models.** The lead and each worker are `{ provider, model? }` entries under `loop.lead` and `loop.workers` (`820a3a5`, `890ccdc`).
+- **Disposable workers.** Worker artifacts are cleaned up, worker logs are private and redacted, lead commands are bounded, and worker images can be pinned and are content-addressed (`f04d1fb`, `9d7e03b`).
+- **Coordination service operations.** Validated configuration, versioned migrations, graceful shutdown, a readiness endpoint, and a pinned image (`0319e18`).
+- **Checkpoint check.** The state store detects a committed checkpoint that differs from the local database (`5e9aa71`).
+- **Dashboard operations.** Dashboard logs, environment defaults, configurable origins, and bounded shutdown (`2578c4e`).
+
+### Changed
+- Internal restructuring with no intended behaviour change: shared domain constants across scripts, CLI, service and browser; one argument parser, path-safety check and MCP transport; the lifecycle core, loop, dashboard and service split into smaller modules.
+- Regenerated state projections are written without `fsync` (`5dad358`).
+
+### Fixed
+- The coordination service behaves the same on Postgres as on SQLite: state shape, board conflict payload, negative revisions, database-clock leases, and gate inbox revision type.
+- Fleet retries and the MCP timeout take effect, lead commands are serialized, and fleet logs redact credentials (`735e488`).
+- The start-up sweep keeps unmerged, dirty, and human-named work (`819efb0`).
+- CLI: a root path after a command name, the loop resume tombstone, and the Node version text (`b71856b`).
+
+### Upgrade notes
+- `loop.agents` and `loop.models` are replaced by `loop.lead` and `loop.workers`. `init` and `upgrade` migrate an existing configuration; a configuration left in the old form fails validation with a migration hint.
+
+## [0.5.0] - 2026-11-10
+
+### Added
+- **Terminal confirmations.** Every confirmation is a Yes/No selection with a labelled default; plan previews are grouped with per-action counts, and `--verbose` shows the detail (`ad96252`).
+- **Per-worker integration.** Each worker's result is integrated on its own and blockers are visible; closed tasks appear in a done/closed column (`545d667`).
+
+### Changed
+- Task titles are normalized to at most 100 characters in one shared place, and the dashboard derives agent identity from the model (`545d667`).
+
+## [0.4.0] - 2026-11-09
+
+### Added
+- **Unified SQLite state store.** One store backs both the embedded workflow and the coordination server. JSON checkpoint projections are regenerated on save so state can still be recovered through git, and archive records stay digest-verified (`e2fa3bb`).
+- **Concurrent tasks.** `task create` no longer refuses while another task is actionable; `--switch-from` is optional provenance.
+
+### Changed
+- The coordination service reuses the synced lifecycle core instead of its own copy of the logic.
+
+### Upgrade notes
+- **Node.js 24 or later is required** (stable `node:sqlite`).
+- Existing JSON state is imported into the database once, on first use.
+
+## [0.3.0] - 2026-11-08
+
+### Added
+- **Task detail as the work hub.** Containers, logs, durable changes, and settings on one page, with no session token (`e99685a`).
+- **Dashboard.** Regions update in place instead of reloading, gate reviews sit in a header bell, a code changes page and a readable live log were added, and gate feedback can be sent without approving (`3a0b1a3`, `72033b9`, `b9f95a1`, `7824223`).
+- **One-command local loop** with a zero-configuration environment (`783a4c9`).
+- **Leases diagnostic.** Loop leases and locks share one holder primitive (`c97c6e4`).
+
+### Changed
+- Per-task loop data moved under `.agents/data/tasks/<id>/runtime/`; `.agents/data/loop/` keeps only daemon state and leases (`60e203f`).
+
+### Fixed
+- Claims of failed local workers are released when the batch stops (`239519b`).
+- `loop.sh` and `loop.cmd` run the CLI that installed the workflow (`8afe2de`).
+- The coordination service's Postgres board watch filter, cursor, and claim-expiry notices match SQLite (`155bc5a`).
+
+### Upgrade notes
+- Loop files from 0.2.0 are moved to the `runtime/` directory at daemon start, or on demand with `aidlc-kit loop migrate-data`; nothing is overwritten or deleted.
+
+## [0.2.0] - 2026-11-06
+
+### Added
+- **End-to-end local loop.** A 24/7 multi-task daemon with an OpenCode lead and Docker-isolated workers; per-provider worker images are built automatically (`a1c6e54`, `a41fe77`, `325a0a6`).
+- **Web dashboard (Loop UI).** Kanban board, task drawer, live log streaming, gate approval, and system dark mode (`4ff5b98`, `025a08f`, `0986b8a`).
+- **Fleet mode** shares the local daemon and dashboard, and work partitions are checked for parallel safety (`9216800`).
+- **Reviewer feedback at the approve gate**, in local and fleet mode (`2fe2a94`).
+- **CLI.** `--version`, strict argument parsing, `--json` for `status` and `doctor`, and `$schema` in the generated project configuration (`965aa9f`, `c9c4f7f`).
+- Loop tasks get a memorable ID and title derived from the requirement, and worker commits follow Conventional Commits (`63567f2`, `c24d46f`).
+- Runbooks, a troubleshooting guide, and a design-decisions page.
+
+### Changed
+- The coordination service was hardened (`8389c64`).
+
+### Fixed
+- Sequential build items that share a path can be dispatched (`22fb265`).
+- Archived done tasks stay on the dashboard after a reload (`575e5ec`).
+
+### Upgrade notes
+- The loop is experimental: local mode is usable, fleet mode and the coordination service are still in development.
+
+## [0.1.1] - 2026-10-30
+
+### Changed
+- The CLI command and the ownership marker are renamed to `aidlc-kit` (`1641ad3`).
+- Internal restructuring: state, CLI, installer, and upgrade code split into focused modules.
+
+### Upgrade notes
+- Invoke the CLI as `aidlc-kit`.
+
+## [0.1.0] - 2026-10-29
+
+### Added
+- **OpenCode adapter** (`7593b36`).
+- **Loop orchestration.** A supervised loop in local and fleet mode with an isolated lead (`4bac0d9`, `98f326d`).
+- **Descriptive review step names:** Confirm requirements, Approve plan, Review implementation (`262863f`).
+
+## [0.0.1] - 2026-10-29
+
+### Added
+- Initial release: a CLI that installs the AI-DLC workflow into a project, with interactive multi-select prompts (`ff0fb42`).
+- Adapters configure scoped agent permissions for the lifecycle scripts (`2a580b4`).
+- Lifecycle state with a concurrency lock, enforced gate transitions, and provenance for archive and pause (`9fae433`, `27cacd7`).
+- An opt-in coordination service over MCP that enforces lifecycle state transactions (`e585365`, `e70bf71`, `fa333e4`).
+- Parallel subagent work within a task (`fa0e09e`).
+
+## Related
+
+- [Testing and release](./docs/testing-and-release.md) — verification and the version bump checklist.
+- [Design decisions](./docs/design-decisions.md) — D13 records the changelog convention.
+
+[0.7.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/felixdotgo/aidlc-kit/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.0.1...v0.1.0
+[0.0.1]: https://github.com/felixdotgo/aidlc-kit/releases/tag/v0.0.1

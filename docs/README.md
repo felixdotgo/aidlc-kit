@@ -34,6 +34,7 @@ Pick a page by what you want to do. New here? Install with the [README](../READM
 | --- | --- |
 | [Development](./development.md) | You are setting up this repository, dogfooding its workflow, or changing source. |
 | [Testing and release](./testing-and-release.md) | You are verifying a change or preparing a release. |
+| [Changelog](../CHANGELOG.md) | You need the release history of a version, or are adding a version entry. |
 | [Architecture](./architecture.md) | You are changing a package boundary, installed runtime, migration, or asset layout. |
 | [Design decisions](./design-decisions.md) | You need the reasoning behind a project-wide decision, or must record one. |
 

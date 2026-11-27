@@ -74,6 +74,12 @@ Numbered decisions that constrain future changes across modules or releases (run
 - **Decision:** Non-fleet coordination auth uses the same timing-safe comparison as the fleet path.
 - **Consequences:** One auth implementation; no fast-path bypass; consistent with the service's credential model.
 
+## D13. CHANGELOG.md is the release-notes source of truth
+
+- **Context:** Release history previously lived only in annotated git tags, and an ad-hoc "Recent changes" README section was removed because it went stale.
+- **Decision:** `CHANGELOG.md` at the repository root is the release-notes source of truth. Every released version has its own `## [<version>]` section, newest first. Each version bump adds one, built as a thematic summary from `git log <prev-tag>..HEAD`: no per-commit lines, short hashes only for notable changes. It is published via `package.json` `files` and guarded by the version bump checklist and a package smoke-test assertion.
+- **Consequences:** The file stays concise as releases accumulate. Every bump must add an entry or `test/unit/package-smoke.test.ts` fails. Sections for releases before 0.7.0 were reconstructed from the git history and the annotated tags.
+
 ## How to add a decision
 
 1. Record it in canonical state via `decision set`, tracked with its task.
