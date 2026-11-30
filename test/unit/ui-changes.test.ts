@@ -634,3 +634,110 @@ test("changes page numbers lines, escapes them, and offers notes only while the 
     } finally { await fixture.close(); }
   }
 });
+
+const PATCH_CALL = /diff .*--patch/;
+const patchCalls = (log: string[]): number => log.filter((line) => PATCH_CALL.test(line)).length;
+
+test("a diff between two resolved commits is cached; working-tree diffs never are", { skip: process.platform === "win32" }, async () => {
+  const { taskChanges } = await import("../../src/ui/changes.js");
+  const { clearDiffCache } = await import("../../src/ui/change-sources.js");
+  const fixture = await startFixture((root) => {
+    const start = git(root, "rev-parse", "HEAD");
+    const c1 = commit(root, "task work", { "src/a.ts": "export const hello = 1;\n" });
+    return [makeDoneTask({ id: "done-a", baseCommit: start, finalCommit: c1 }), makeTask({ id: "open-a", baseCommit: start })];
+  });
+  const trace = traceGit(fixture.root);
+  try {
+    clearDiffCache();
+    const options = { root: fixture.root, host: "127.0.0.1", port: 0, mode: "local" as const };
+    const first = await taskChanges(options, "done-a", null);
+    assert.equal(patchCalls(trace.log()), 1, "the first request runs the patch diff");
+    const before = trace.log().length;
+    const second = await taskChanges(options, "done-a", null);
+    assert.equal(patchCalls(trace.log()), 1, "the second request is answered from the cache");
+    assert.equal(trace.log().slice(before).filter((line) => /(^| )diff( |$)/.test(line)).length, 0, "no diff command ran for the cached range");
+    assert.deepEqual(second.status === 200 ? second.payload.items : undefined, first.status === 200 ? first.payload.items : undefined);
+    assert.equal((await taskChanges(options, "done-a", null, undefined, null, { ws: "ignore" })).status, 200);
+    assert.equal(patchCalls(trace.log()), 2, "other diff flags are a different cache entry");
+    // Working-tree diffs (an open task) ask git every time.
+    await taskChanges(options, "open-a", null);
+    const afterOpen = patchCalls(trace.log());
+    writeFile(fixture.root, "README.md", "# Fixture\nedited\n");
+    const reread = await taskChanges(options, "open-a", null);
+    assert.equal(patchCalls(trace.log()), afterOpen + 1, "the working tree is diffed again");
+    assert.match(reread.status === 200 ? reread.payload.items[0]!.patch : "", /^\+edited$/m);
+  } finally { trace.restore(); await fixture.close(); }
+});
+
+test("the diff cache is bounded", { skip: process.platform === "win32" }, async () => {
+  const { DIFF_CACHE_MAX_ENTRIES, clearDiffCache } = await import("../../src/ui/change-sources.js");
+  const { taskChanges } = await import("../../src/ui/changes.js");
+  const count = DIFF_CACHE_MAX_ENTRIES + 2;
+  const fixture = await startFixture((root) => {
+    const tasks: TaskState[] = [];
+    let previous = git(root, "rev-parse", "HEAD");
+    for (let index = 0; index < count; index++) {
+      const next = commit(root, `c${index}`, { [`f${index}.txt`]: `${index}\n` });
+      tasks.push(makeDoneTask({ id: `d-${index}`, baseCommit: previous, finalCommit: next }));
+      previous = next;
+    }
+    return tasks;
+  });
+  const trace = traceGit(fixture.root);
+  try {
+    clearDiffCache();
+    const options = { root: fixture.root, host: "127.0.0.1", port: 0, mode: "local" as const };
+    for (let index = 0; index < count; index++) await taskChanges(options, `d-${index}`, null);
+    const total = patchCalls(trace.log());
+    assert.equal(total, count);
+    await taskChanges(options, `d-${count - 1}`, null);
+    assert.equal(patchCalls(trace.log()), total, "the newest entry is still cached");
+    await taskChanges(options, "d-0", null);
+    assert.equal(patchCalls(trace.log()), total + 1, "the oldest entry was evicted");
+  } finally { trace.restore(); await fixture.close(); }
+});
+
+test("one request resolves the same commit once", { skip: process.platform === "win32" }, async () => {
+  const { taskChanges } = await import("../../src/ui/changes.js");
+  const { clearDiffCache } = await import("../../src/ui/change-sources.js");
+  const fixture = await startFixture((root) => {
+    const start = git(root, "rev-parse", "HEAD");
+    const c1 = commit(root, "task work", { "src/a.ts": "export const hello = 1;\n" });
+    return [makeDoneTask({ id: "done-a", baseCommit: start, finalCommit: c1 })];
+  });
+  const trace = traceGit(fixture.root);
+  try {
+    clearDiffCache();
+    const options = { root: fixture.root, host: "127.0.0.1", port: 0, mode: "local" as const };
+    await taskChanges(options, "done-a", null);
+    const verifies = trace.log().filter((line) => line.includes("rev-parse --verify"));
+    assert.ok(verifies.length > 0);
+    assert.equal(new Set(verifies).size, verifies.length, "no revision is verified twice in one request");
+  } finally { trace.restore(); await fixture.close(); }
+});
+
+test("the shared log poller serves every subscriber from one timer and stops after the last leaves", async () => {
+  const { activeLogPollers, subscribeLogPoll } = await import("../../src/ui/sse.js");
+  const key = "poller-test";
+  const POLL_MS = 5;
+  const WAIT_MS = 60;
+  let first = 0;
+  let second = 0;
+  const stopFirst = subscribeLogPoll(key, () => { first += 1; }, POLL_MS);
+  const stopSecond = subscribeLogPoll(key, () => { second += 1; }, POLL_MS);
+  try {
+    assert.equal(activeLogPollers(), 1, "two subscribers share one poller");
+    await new Promise((done) => setTimeout(done, WAIT_MS));
+    assert.ok(first > 0 && second > 0, "both subscribers are polled");
+    stopFirst();
+    stopFirst();
+    assert.equal(activeLogPollers(), 1, "the poller keeps running for the remaining subscriber");
+    const seen = first;
+    await new Promise((done) => setTimeout(done, WAIT_MS));
+    assert.equal(first, seen, "an unsubscribed tick is no longer called");
+    assert.ok(second > 0);
+  } finally {
+    stopSecond();
+  }
+  assert.equal(activeLogPollers(), 0, "the poller stops with the last subscriber");
+});

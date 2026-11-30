@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -197,4 +197,59 @@ test("timelinePanel caps to the most recent entries, escapes text and shows an e
 test("the timeline renders on the full page only", () => {
   assert.match(renderTaskBody(makeModel()), /id="task-timeline"|Nothing has happened|ad-timeline/);
   assert.ok(!renderTaskBody(makeModel({ fragment: true, containers: undefined })).includes("panel:Timeline"));
+});
+
+test("taskContainers and containerLog use the state they are given instead of reading it again", async () => {
+  const { taskContainers, containerLog } = await import("../../src/ui/containers.js");
+  const root = mkdtempSync(join(tmpdir(), "aidlc-ui-detail-known-"));
+  try {
+    // Nothing is saved under `root`: the task is found only through the passed state.
+    const state = emptyState();
+    state.tasks["task-a"] = makeTask({ status: "active", artifacts: {} });
+    const options = { root, host: "127.0.0.1", port: 0 };
+    assert.equal((await taskContainers(options, "task-a")).status, 404, "without known state the unsaved task is unknown");
+    assert.equal((await taskContainers(options, "task-a", state)).status, 200);
+    assert.equal((await containerLog(options, "task-a", "a-1")).body, "Task not found: task-a");
+    const log = await containerLog(options, "task-a", "a-1", undefined, state);
+    assert.equal(log.body, "Container log not found", "the task was found, only the log is missing");
+    const full = await loadTaskDetail(options, state, "task-a", false);
+    assert.deepEqual(full?.containers?.entries, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("artifact content and rendered HTML are memoized per file version", async () => {
+  const { artifactHtml, artifactRenderCount } = await import("../../src/ui/task-detail.js");
+  const root = mkdtempSync(join(tmpdir(), "aidlc-ui-detail-memo-"));
+  try {
+    const path = ".agents/data/tasks/task-a/intent.md";
+    const file = join(root, path);
+    mkdirSync(join(root, ".agents", "data", "tasks", "task-a"), { recursive: true });
+    writeFileSync(file, "# One");
+    const state = emptyState();
+    state.tasks["task-a"] = makeTask({ id: "task-a", status: "active", artifacts: { intent: path } });
+    const options = { root, host: "127.0.0.1", port: 0 };
+    const load = async (): Promise<string> => {
+      const model = await loadTaskDetail(options, state, "task-a", true);
+      return artifactHtml(model!.artifacts[0]!);
+    };
+    const renders = artifactRenderCount();
+    assert.match(await load(), /One/);
+    assert.equal(artifactRenderCount(), renders + 1);
+    await load();
+    await load();
+    assert.equal(artifactRenderCount(), renders + 1, "an unchanged file is not rendered again");
+    writeFileSync(file, "# Two!");
+    assert.match(await load(), /Two!/);
+    assert.equal(artifactRenderCount(), renders + 2, "a changed file (size and mtime) is rendered again");
+    // Same size, later mtime: still seen as changed.
+    writeFileSync(file, "# Tre!!");
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(file, later, later);
+    assert.match(await load(), /Tre!!/);
+    assert.equal(artifactRenderCount(), renders + 3);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

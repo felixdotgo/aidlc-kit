@@ -3,11 +3,14 @@
  * into one plain data object; no HTML is produced here (see ./views/task.ts and ./views/task-panels.ts).
  */
 import { ARTIFACTS, EVIDENCE_KIND, EVIDENCE_RESULT, type TaskState, type WorkflowState } from "../model.js";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import { taskContainers, type ContainerEntry } from "./containers.js";
 import { authorityOf } from "./authority-factory.js";
 import { artifactPayload, pendingFeedback, readUiTask, taskGatePayload, type FleetGate } from "./data.js";
 import { gateLabel } from "./gate-info.js";
 import { HTTP_STATUS } from "./http.js";
+import { markdownToHtml } from "./markdown.js";
 import type { UiOptions } from "./options.js";
 import { isWaitingAtGate } from "./task-state.js";
 
@@ -70,21 +73,84 @@ const loadGateDetail = async (options: UiOptions, state: WorkflowState, task: Ta
   }
 };
 
+/** Entries each artifact memo keeps between polls; the least recently used entry goes first. */
+export const ARTIFACT_MEMO_MAX_ENTRIES = 64;
+const KEY_SEPARATOR = "\0";
+
+/** A Map that holds at most ARTIFACT_MEMO_MAX_ENTRIES, evicting the least recently used. */
+const createMemo = <V>(): { get: (key: string) => V | undefined; set: (key: string, value: V) => void } => {
+  const entries = new Map<string, V>();
+  return {
+    get: (key) => {
+      const value = entries.get(key);
+      if (value !== undefined) { entries.delete(key); entries.set(key, value); }
+      return value;
+    },
+    set: (key, value) => {
+      entries.delete(key);
+      entries.set(key, value);
+      while (entries.size > ARTIFACT_MEMO_MAX_ENTRIES) {
+        const oldest = entries.keys().next();
+        if (oldest.done) break;
+        entries.delete(oldest.value);
+      }
+    },
+  };
+};
+
+/** File content by (root, path, mtime, size): an unchanged file is not read again. */
+const contentMemo = createMemo<string>();
+/** Rendered HTML by path, valid while the content is the one rendered. */
+const htmlMemo = createMemo<{ content: string; html: string }>();
+let artifactRenders = 0;
+/** Markdown renders performed so far (a memo hit does not count); for tests. */
+export const artifactRenderCount = (): number => artifactRenders;
+
+/** The artifact's content rendered to HTML; rendered once while its path and content stay the same. */
+export const artifactHtml = (artifact: ArtifactDetail): string => {
+  const content = artifact.content ?? "";
+  const known = htmlMemo.get(artifact.path);
+  if (known && known.content === content) return known.html;
+  artifactRenders += 1;
+  const html = markdownToHtml(content);
+  htmlMemo.set(artifact.path, { content, html });
+  return html;
+};
+
+/**
+ * Memo key of a recorded artifact file: its root, task, path, mtime and size; undefined when it is not a regular file.
+ * The task is part of the key because a path is only valid for the task that owns it, and `lstat` keeps a symlink from
+ * ever matching an entry (the read itself refuses symlinks, see `artifactPayload`).
+ */
+const artifactStamp = (root: string, taskId: string, path: string): string | undefined => {
+  try {
+    const stat = lstatSync(join(root, path));
+    return stat.isFile() ? [root, taskId, path, stat.mtimeMs, stat.size].join(KEY_SEPARATOR) : undefined;
+  } catch { return undefined; }
+};
+
+/** Reads each recorded artifact; an unchanged file (same mtime and size) is served from the memo without a read. */
 const loadArtifacts = (options: UiOptions, task: TaskState): ArtifactDetail[] => {
   const details: ArtifactDetail[] = [];
   for (const name of ARTIFACTS) {
     const path = task.artifacts?.[name];
     if (!path) continue;
+    const stamp = artifactStamp(options.root, task.id, path);
+    const known = stamp === undefined ? undefined : contentMemo.get(stamp);
+    if (known !== undefined) { details.push({ name, path, content: known }); continue; }
     const payload = artifactPayload(options.root, task.id, name, task);
-    if (payload.ok && payload.content !== undefined) details.push({ name, path, content: payload.content });
-    else details.push({ name, path, error: payload.error ?? "unavailable" });
+    if (payload.ok && payload.content !== undefined) {
+      if (stamp !== undefined) contentMemo.set(stamp, payload.content);
+      details.push({ name, path, content: payload.content });
+    } else details.push({ name, path, error: payload.error ?? "unavailable" });
   }
   return details;
 };
 
+
 /** Worker containers (full page only): the task's runtime record; `docker ps` only refines `running`. */
-const loadContainers = async (options: UiOptions, id: string): Promise<ContainersDetail> => {
-  const containers = await taskContainers(options, id);
+const loadContainers = async (options: UiOptions, id: string, state: WorkflowState): Promise<ContainersDetail> => {
+  const containers = await taskContainers(options, id, state);
   if (containers.status === HTTP_STATUS.OK) return { entries: containers.payload.containers, docker: containers.payload.docker };
   return { entries: [], docker: "unavailable" };
 };
@@ -108,7 +174,7 @@ export const loadTaskDetail = async (
   const gate: GateDetail = waiting ? await loadGateDetail(options, state, task, fleet, maxAgeMs) : { kind: "none" };
   const pending = pendingFeedback(task);
   const artifacts = loadArtifacts(options, task);
-  const containers = fragment ? undefined : await loadContainers(options, id);
+  const containers = fragment ? undefined : await loadContainers(options, id, state);
   return { task, fragment, fleet, approvalUnavailable: !authority.canApprove, waiting, pending, gate, artifacts, containers };
 };
 

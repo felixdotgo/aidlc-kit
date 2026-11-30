@@ -19,7 +19,7 @@ import { execFile } from "node:child_process";
 import { lstatSync, readFileSync, type Stats } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { ENV } from "../model.js";
+import { ENV, type WorkflowState } from "../model.js";
 import { readUiState, readUiTask } from "./data.js";
 import { readRange, SAFE_PATH_STATUS, safeTaskPath } from "./files.js";
 import { HTTP_STATUS } from "./http.js";
@@ -159,9 +159,9 @@ const sharedDockerRunning = (root: string, taskId: string): Promise<Set<string> 
  * The task's recorded containers with `running` and `local`. 400 for a malformed id,
  * 404 for an unknown task; a missing or corrupt index is an empty list, never an error.
  */
-export const taskContainers = async (options: UiOptions, taskId: string): Promise<ContainersResult> => {
+export const taskContainers = async (options: UiOptions, taskId: string, known?: WorkflowState): Promise<ContainersResult> => {
   if (!ID_PATTERN.test(taskId)) return { status: HTTP_STATUS.BAD_REQUEST, payload: { ok: false, error: "Invalid task id" } };
-  const task = readUiTask(options, taskId, await readUiState(options));
+  const task = readUiTask(options, taskId, known ?? await readUiState(options));
   if (!task) return { status: HTTP_STATUS.NOT_FOUND, payload: { ok: false, error: `Task not found: ${taskId}` } };
   const entries = readWorkerIndex(options.root, taskId);
   const live = await sharedDockerRunning(options.root, taskId);
@@ -180,14 +180,14 @@ export const taskContainers = async (options: UiOptions, taskId: string): Promis
  * line after the cut, prefixed with one `… (earlier output truncated)` line. When the
  * current log is missing but a rotated `.log.1` exists, that generation is served.
  */
-export const containerLog = async (options: UiOptions, taskId: string, assignmentId: string, tailBytes: number = DEFAULT_TAIL_BYTES): Promise<ContainerLogResult> => {
+export const containerLog = async (options: UiOptions, taskId: string, assignmentId: string, tailBytes: number = DEFAULT_TAIL_BYTES, known?: WorkflowState): Promise<ContainerLogResult> => {
   const contentType = "text/plain; charset=utf-8";
   const fail = (status: typeof HTTP_STATUS.BAD_REQUEST | typeof HTTP_STATUS.NOT_FOUND, body: string): ContainerLogResult => ({ status, body, contentType, truncated: false, size: 0 });
   if (!ID_PATTERN.test(taskId)) return fail(HTTP_STATUS.BAD_REQUEST, "Invalid task id");
   if (!ID_PATTERN.test(assignmentId)) return fail(HTTP_STATUS.BAD_REQUEST, "Invalid assignment id");
   if (!Number.isSafeInteger(tailBytes) || tailBytes < 1) return fail(HTTP_STATUS.BAD_REQUEST, "Invalid tail: expected a positive number of bytes");
   const tail = Math.min(tailBytes, MAX_TAIL_BYTES);
-  const task = readUiTask(options, taskId, await readUiState(options));
+  const task = readUiTask(options, taskId, known ?? await readUiState(options));
   if (!task) return fail(HTTP_STATUS.NOT_FOUND, `Task not found: ${taskId}`);
 
   let path: string | undefined;

@@ -131,6 +131,8 @@
       setLiveStatus(AIDLC.LIVE_STATE.PAUSED);
       return;
     }
+    // A hidden tab does not poll; the visibilitychange handler below resumes it.
+    if (document.hidden) return;
     const backoff = interval * 2 ** Math.min(live.failures, LIVE_BACKOFF_MAX_DOUBLINGS);
     const delay = live.failures ? Math.min(LIVE_BACKOFF_MAX_MS, backoff) : interval;
     live.timer = setTimeout(async () => {
@@ -139,7 +141,8 @@
     }, delay);
   };
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !livePaused()) liveRefresh().then(scheduleLive);
+    if (document.hidden) clearTimeout(live.timer);
+    else if (!livePaused()) liveRefresh().then(scheduleLive);
   });
   settings.onChange((next, changed) => {
     if (!changed.includes(AIDLC.SETTING_KEY.LIVE_POLL)) return;

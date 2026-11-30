@@ -61,6 +61,41 @@ type Send = (line: string, id: string) => void;
 type Tick = () => void;
 
 /**
+ * One poll timer per log (a project root plus an optional task id) shared by every client
+ * streaming it: each subscriber's tick runs on that timer, and the timer stops with the last
+ * subscriber. A subscriber keeps its own cursor (replay position, Last-Event-ID resume).
+ */
+interface LogPoller { timer: ReturnType<typeof setInterval>; subscribers: Set<Tick> }
+const POLL_KEY_SEPARATOR = "\0";
+const pollers = new Map<string, LogPoller>();
+export const pollKey = (root: string, taskId: string): string => `${root}${POLL_KEY_SEPARATOR}${taskId}`;
+/** Log pollers running now (one per streamed log); for tests. */
+export const activeLogPollers = (): number => pollers.size;
+
+/** Runs `tick` every SSE_POLL_MS on the shared timer for `key`; returns the (idempotent) unsubscribe. */
+export const subscribeLogPoll = (key: string, tick: Tick, intervalMs: number = SSE_POLL_MS): (() => void) => {
+  let poller = pollers.get(key);
+  if (!poller) {
+    const subscribers = new Set<Tick>();
+    // Copy first: a tick may unsubscribe (connection closed mid-poll).
+    const timer = setInterval(() => {
+      for (const subscriber of [...subscribers]) {
+        try { subscriber(); } catch (error) { logIgnored("ui.sse.subscriber_failed", error); /* one client never stops the others */ }
+      }
+    }, intervalMs);
+    poller = { timer, subscribers };
+    pollers.set(key, poller);
+  }
+  const owned = poller;
+  owned.subscribers.add(tick);
+  return () => {
+    if (!owned.subscribers.delete(tick) || owned.subscribers.size > 0) return;
+    clearInterval(owned.timer);
+    if (pollers.get(key) === owned) pollers.delete(key);
+  };
+};
+
+/**
  * The global sidecar (`ui-events.jsonl`), optionally filtered to one task id
  * (logs written before per-task files existed). Event ids are `<inode>:<offset>`.
  * A stale Last-Event-ID (rotated-away file) replays the tail like a fresh
@@ -203,22 +238,28 @@ export const streamEvents = (options: UiOptions, res: ServerResponse, req: Incom
   // waiting for the first event) and keep idle connections alive.
   res.write(": connected\n\n");
   const lastEventId = String(req.headers["last-event-id"] ?? "");
-  const send: Send = (line, id) => { res.write(`id: ${id}\ndata: ${line}\n\n`); };
+  // Backpressure: while a write was refused (socket buffer full) the client's polls are
+  // skipped until `drain`. Its cursor only advances inside a tick, so nothing is lost.
+  let blocked = false;
+  const write = (chunk: string): void => {
+    if (!res.write(chunk) && !blocked) { blocked = true; res.once("drain", () => { blocked = false; }); }
+  };
+  const send: Send = (line, id) => { write(`id: ${id}\ndata: ${line}\n\n`); };
   const files = taskId ? taskLogFiles(options.root, taskId) : undefined;
   const tick = files && (files.stat(files.path) || files.stat(files.rotated))
-    ? taskLogTicker(options.root, taskId, lastEventId, send, () => res.write("event: reset\ndata: replay\n\n"))
+    ? taskLogTicker(options.root, taskId, lastEventId, send, () => write("event: reset\ndata: replay\n\n"))
     : globalLogTicker(options.root, taskId, lastEventId, send);
   const emit = (): void => {
     try { tick(); } catch (error) { logIgnored("ui.sse.read_failed", error); /* transient read errors are ignored until the next poll */ }
   };
   let idleTicks = 0;
   emit();
-  const timer = setInterval(() => {
+  const unsubscribe = subscribeLogPoll(pollKey(options.root, taskId), () => {
+    if (blocked) return;
     emit();
     idleTicks += 1;
-    if (idleTicks >= SSE_KEEPALIVE_TICKS) { idleTicks = 0; res.write(": keep-alive\n\n"); }
-  }, SSE_POLL_MS);
-  const cleanup = (): void => clearInterval(timer);
-  req.on("close", cleanup);
-  res.on("close", cleanup);
+    if (idleTicks >= SSE_KEEPALIVE_TICKS) { idleTicks = 0; write(": keep-alive\n\n"); }
+  });
+  req.on("close", unsubscribe);
+  res.on("close", unsubscribe);
 };
