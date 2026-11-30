@@ -8,12 +8,13 @@ export { HTTP_STATUS };
 /**
  * Content-Security-Policy of every response. Scripts come only from this server plus the hashed inline head scripts,
  * so markup injected into a rendered artifact cannot run code; `frame-ancestors 'none'` stops another site from
- * framing the dashboard to trick a click. Inline `style` attributes are still allowed because a few views use them.
+ * framing the dashboard to trick a click. Styles come only from this server's stylesheets: no view or client script
+ * emits a `style` attribute (client scripts set individual CSSOM properties, which the policy does not restrict).
  */
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   `script-src 'self' ${HEAD_SCRIPT_CSP_SOURCES.join(" ")}`,
-  "style-src 'self' 'unsafe-inline'",
+  "style-src 'self'",
   "img-src 'self' data:",
   "object-src 'none'",
   "frame-ancestors 'none'",

@@ -97,7 +97,9 @@ test("every response carries the security headers, and the CSP allows exactly th
         assert.ok(policy.split("; ").includes(directive), `missing ${directive}`);
       }
       const scriptSources = policy.split("; ").find((directive) => directive.startsWith("script-src ")) ?? "";
-      assert.doesNotMatch(scriptSources, /unsafe-inline|unsafe-eval/);
+      assert.doesNotMatch(policy, /unsafe-inline|unsafe-eval/, "neither scripts nor styles may be inline");
+      assert.ok(policy.split("; ").includes("style-src 'self'"));
+      assert.doesNotMatch(html, /\sstyle="/, "no inline style attribute, which the CSP would block");
 
       const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1] ?? "");
       assert.deepEqual(inline, [...HEAD_SCRIPTS], "the page has no inline script beyond the declared head scripts");
