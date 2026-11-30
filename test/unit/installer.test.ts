@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { adapters } from "../../src/adapters.js";
-import { applyPlan, detectedAgents, doctor, formatPlan, planInit, planUninstall, readManifest, status } from "../../src/installer.js";
+import { applyPlan, DOCTOR_LEVEL, detectedAgents, doctor, doctorData, doctorReport, formatPlan, planInit, planUninstall, readManifest, status } from "../../src/installer.js";
 import type { InitOptions } from "../../src/model.js";
 import { applyUpgrade, planUpgrade } from "../../src/upgrade.js";
 import { loadProjectConfig } from "../../src/profiles.js";
@@ -554,4 +554,38 @@ test("installer accepts registered adapters and rejects unknown ones", () => {
 test("evaluator harness is compiled for repository tests but excluded from public assets", () => {
   assert.ok(existsSync(resolve("dist/dev/evaluator/cli.js")));
   for (const path of ["dist/src/eval.js", "dist/src/release.js", "dist/src/release-check.js", "dist/src/runners/codex.js", "dist/assets/.agents/aidlc/eval/scenarios.json", "dist/assets/.agents/aidlc/schemas/eval-runner.schema.json", "dist/assets/.agents/aidlc/schemas/eval-suite.schema.json", "dist/assets/.agents/aidlc/schemas/eval-report.schema.json"]) assert.equal(existsSync(resolve(path)), false, `${path} must not be public`);
+});
+
+test("doctor structured levels match the printed strings", () => {
+  const root = makeRoot();
+  try {
+    const prefixOf = (level: string) => ({ [DOCTOR_LEVEL.OK]: "OK", [DOCTOR_LEVEL.WARN]: "WARN", [DOCTOR_LEVEL.ERROR]: "ERROR" })[level];
+    const expectConsistent = (strict: boolean) => {
+      const report = doctorReport(root, strict);
+      assert.equal(doctor(root, strict), `${prefixOf(report.level)}: ${report.message}`);
+      assert.deepEqual(doctorData(root, strict), { level: report.level, message: doctor(root, strict), strict });
+      return report;
+    };
+    assert.equal(expectConsistent(false).level, DOCTOR_LEVEL.ERROR);
+    assert.equal(expectConsistent(false).code, "manifest-missing");
+    applyPlan(root, planInit(options(root)));
+    assert.equal(expectConsistent(true).level, DOCTOR_LEVEL.OK);
+    writeFileSync(join(root, "AGENTS.md"), "# changed\n");
+    assert.equal(expectConsistent(false).level, DOCTOR_LEVEL.WARN);
+    assert.equal(expectConsistent(true).level, DOCTOR_LEVEL.ERROR);
+    assert.equal(expectConsistent(true).code, "managed-integrity-differs");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("applyPlan replaces files atomically and a failed write leaves no temp file or truncated target", () => {
+  const root = makeRoot();
+  try {
+    mkdirSync(join(root, "blocked"), { recursive: true });
+    writeFileSync(join(root, "keep.txt"), "old content that is long\n");
+    const spec = (path: string, content: string) => ({ path, content, owner: "test", action: "update" as const, reason: "test" });
+    assert.throws(() => applyPlan(root, [spec("keep.txt", "new"), spec("blocked", "cannot replace a directory")]));
+    assert.equal(readFileSync(join(root, "keep.txt"), "utf8"), "new");
+    assert.equal(readdirSync(join(root, "blocked")).length, 0);
+    assert.deepEqual(readdirSync(root).filter((name) => name.includes(".tmp-")), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

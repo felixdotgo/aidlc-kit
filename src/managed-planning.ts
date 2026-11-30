@@ -55,6 +55,9 @@ export const legacyManifest = (root: string): boolean => {
   try { return read.value.managedBy === MANAGED_BY.AIDLC_WORKFLOW && (read.value.schemaVersion === 0 || read.value.schemaVersion === 1); } catch { return false; } /* intentional: a malformed/missing manifest is not a legacy v0.x install */
 };
 
+/** Whether a planned write carries one of the given actions (widens the literal-typed list so `includes` accepts any action). */
+export const actionIn = (item: Pick<PlannedWrite, "action">, ...actions: Array<PlannedWrite["action"]>): boolean => actions.includes(item.action);
+
 /* --- Inventory keys and hash proofs --------------------------------------------- */
 
 /** Splits a manifest inventory key into its path and, when present, its `#owner` suffix. */
@@ -214,7 +217,7 @@ const planManagedFile = (root: string, spec: FileSpec, policy: PlanPolicy): Plan
  * saying "new managed prompt" for a file that did not exist yet.
  */
 const mergeSharedBlockOwner = (root: string, previous: PlannedWrite, spec: FileSpec, policy: PlanPolicy): void => {
-  if (!([PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.SKIP] as PlannedWrite["action"][]).includes(previous.action)) return;
+  if (!actionIn(previous, PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.SKIP)) return;
   const target = policy.resolvePath(root, spec.path);
   const current = existsSync(target) ? readFileSync(target, "utf8") : "";
   if (policy.flow === INSTALL_FLOW.UPGRADE) {
@@ -243,7 +246,7 @@ export const planManagedWrites = (root: string, files: FileSpec[], policy: PlanP
   const firstBlocks = new Map<string, PlannedWrite>();
   for (const spec of files) {
     const previous = spec.strategy === FILE_STRATEGY.MANAGED_BLOCK
-      ? policy.flow === INSTALL_FLOW.INIT ? plan.find((item) => item.path === spec.path && ([PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.SKIP] as PlannedWrite["action"][]).includes(item.action)) : firstBlocks.get(spec.path)
+      ? policy.flow === INSTALL_FLOW.INIT ? plan.find((item) => item.path === spec.path && actionIn(item, PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.SKIP)) : firstBlocks.get(spec.path)
       : undefined;
     if (!previous) {
       const write = planManagedFile(root, spec, policy);
@@ -259,7 +262,7 @@ export const planLoopSelection = (plan: PlannedWrite[], selection?: LoopConfig):
   if (selection === undefined) return;
   const loop = validateLoopConfig(selection);
   const config = plan.find((item) => item.path === ".agents/config.json");
-  if (!config || !([PLAN_ACTION.CREATE, PLAN_ACTION.PRESERVE, PLAN_ACTION.SKIP, PLAN_ACTION.MIGRATE] as PlannedWrite["action"][]).includes(config.action)) throw new Error("Cannot change loop configuration while the project config has another planned change");
+  if (!config || !actionIn(config, PLAN_ACTION.CREATE, PLAN_ACTION.PRESERVE, PLAN_ACTION.SKIP, PLAN_ACTION.MIGRATE)) throw new Error("Cannot change loop configuration while the project config has another planned change");
   const parsed: unknown = JSON.parse(config.content);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid project config");
   const current = parsed as Record<string, unknown>;

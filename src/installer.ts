@@ -1,18 +1,21 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { adapters, findAdapter, resolvedAdapters } from "./adapters.js";
 import { CORE_OWNER, DIAGNOSTIC_LEVEL, FILE_STRATEGY, INSTALL_FLOW, MANAGED_BY, MANIFEST_READ_STATUS, MANIFEST_SOURCE, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { AgentId, FileSpec, InitOptions, ManifestInventoryItem, PlannedWrite, WorkflowManifest } from "./model.js";
 import { loadProjectConfig } from "./profiles.js";
-import { loadState } from "./state.js";
+import { loadState, writeAtomic } from "./state.js";
 import { planProjectLayoutMigration } from "./project-migration.js";
 import { legacyManagedMarker, managedBlock, removeManagedBlock } from "./managed-content.js";
-import { hasOwnedManifest, managedContentHash, planJsonMergeRemoval, planLoopSelection, planManagedWrites, readManifest, readManifestFile, splitInventoryKey } from "./managed-planning.js";
+import { actionIn, hasOwnedManifest, managedContentHash, planJsonMergeRemoval, planLoopSelection, planManagedWrites, readManifest, readManifestFile, splitInventoryKey } from "./managed-planning.js";
 import { resolveProjectPathWithoutSymlinks } from "./project-path.js";
 import { contentHash, coreWorkflowFiles, initialProjectFiles, isExecutableAsset, manifestSpec, packageVersion } from "./workflow.js";
 
 /** Manifest reading lives in the managed-planning core; this export path stays stable for existing importers. */
 export { readManifest } from "./managed-planning.js";
+
+const EXECUTABLE_MODE = 0o755;
+const WINDOWS_PLATFORM = "win32";
 
 const shortHash = (content: string | Uint8Array): string => contentHash(content).slice(0, 12);
 const safeTarget = (root: string, path: string): string => resolveProjectPathWithoutSymlinks(root, path, "Managed path escapes the project", "Managed path crosses a symlink");
@@ -41,14 +44,18 @@ export const planInit = (options: InitOptions): PlannedWrite[] => {
   return plan;
 };
 
-/** Applies a planned init/uninstall transaction to disk. */
+/**
+ * Applies a planned init/uninstall transaction to disk. Guarantee: each file is replaced atomically
+ * (unique temp file + rename, via the shared atomic writer), so no target is ever left truncated; a failure midway may leave earlier files
+ * applied (there is no cross-file rollback here).
+ */
 export const applyPlan = (root: string, plan: PlannedWrite[]): void => {
   for (const write of plan.filter((item) => item.action === PLAN_ACTION.DELETE)) rmSync(safeTarget(root, write.path), { force: true });
-  for (const write of plan.filter((item) => ([PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.MIGRATE] as PlannedWrite["action"][]).includes(item.action))) {
+  for (const write of plan.filter((item) => actionIn(item, PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.MIGRATE))) {
     const target = safeTarget(root, write.path);
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, write.content, "utf8");
-    if (isExecutableAsset(write.path) && process.platform !== "win32") chmodSync(target, 0o755);
+    writeAtomic(target, write.content);
+    if (isExecutableAsset(write.path) && process.platform !== WINDOWS_PLATFORM) chmodSync(target, EXECUTABLE_MODE);
   }
 };
 
@@ -192,31 +199,52 @@ const modifiedManagedPaths = (root: string, manifest: WorkflowManifest): string[
   return [...new Set(modified.map(([key]) => splitInventoryKey(key).path))];
 };
 
-/** Validates the installed workflow manifest and local config/state. */
-export const doctor = (root: string, strict = false): string => {
+/** Severity of a doctor report; the dashboard consumes these values as-is. */
+export const DOCTOR_LEVEL = Object.freeze({ OK: "ok", WARN: "warn", ERROR: "error" } as const);
+export type DoctorLevel = (typeof DOCTOR_LEVEL)[keyof typeof DOCTOR_LEVEL];
+
+/** Stable machine-readable identifiers for each doctor outcome. */
+export const DOCTOR_CODE = Object.freeze({
+  MANIFEST_MISSING: "manifest-missing",
+  MANIFEST_INVALID: "manifest-invalid",
+  POLICY_VIOLATION: "local-only-policy-violation",
+  SCHEMA_NEWER: "manifest-schema-newer",
+  LEGACY_MANIFEST: "legacy-manifest",
+  LOCAL_INVALID: "local-config-state-invalid",
+  INTEGRITY_DIFFERS: "managed-integrity-differs",
+  OK: "ok"
+} as const);
+
+export interface DoctorReport { level: DoctorLevel; code: (typeof DOCTOR_CODE)[keyof typeof DOCTOR_CODE]; message: string }
+
+/** Printed prefix of each level; formatting happens only at the CLI edge. */
+const DOCTOR_PREFIX: Record<DoctorLevel, string> = { [DOCTOR_LEVEL.OK]: "OK", [DOCTOR_LEVEL.WARN]: DIAGNOSTIC_LEVEL.WARN, [DOCTOR_LEVEL.ERROR]: DIAGNOSTIC_LEVEL.ERROR };
+
+const report = (level: DoctorLevel, code: DoctorReport["code"], message: string): DoctorReport => ({ level, code, message });
+
+/** Validates the installed workflow manifest and local config/state, producing the structured result once. */
+export const doctorReport = (root: string, strict = false): DoctorReport => {
   const read = readManifestFile(root);
-  if (read.status === MANIFEST_READ_STATUS.MISSING) return "ERROR: .agents/aidlc/manifest.json is missing. Run npx @felixdotgo/aidlc-kit init --yes.";
-  if (read.status === MANIFEST_READ_STATUS.INVALID) return "ERROR: workflow manifest is invalid JSON.";
+  if (read.status === MANIFEST_READ_STATUS.MISSING) return report(DOCTOR_LEVEL.ERROR, DOCTOR_CODE.MANIFEST_MISSING, ".agents/aidlc/manifest.json is missing. Run npx @felixdotgo/aidlc-kit init --yes.");
+  if (read.status === MANIFEST_READ_STATUS.INVALID) return report(DOCTOR_LEVEL.ERROR, DOCTOR_CODE.MANIFEST_INVALID, "workflow manifest is invalid JSON.");
   const parsed = read.value;
-  if (parsed.remoteUpdates || parsed.source !== MANIFEST_SOURCE.LOCAL_PACKAGE_ASSETS || (parsed.managedBy !== MANAGED_BY.AIDLC_KIT && parsed.managedBy !== MANAGED_BY.AIDLC_WORKFLOW)) return "ERROR: workflow manifest violates local-only asset policy.";
-  if (typeof parsed.schemaVersion === "number" && parsed.schemaVersion > 2) return `ERROR: installed manifest schema ${parsed.schemaVersion} is newer than this CLI supports.`;
+  if (parsed.remoteUpdates || parsed.source !== MANIFEST_SOURCE.LOCAL_PACKAGE_ASSETS || (parsed.managedBy !== MANAGED_BY.AIDLC_KIT && parsed.managedBy !== MANAGED_BY.AIDLC_WORKFLOW)) return report(DOCTOR_LEVEL.ERROR, DOCTOR_CODE.POLICY_VIOLATION, "workflow manifest violates local-only asset policy.");
+  if (typeof parsed.schemaVersion === "number" && parsed.schemaVersion > 2) return report(DOCTOR_LEVEL.ERROR, DOCTOR_CODE.SCHEMA_NEWER, `installed manifest schema ${parsed.schemaVersion} is newer than this CLI supports.`);
   const manifest = readManifest(root);
-  if (!manifest) return strict ? "ERROR: legacy manifest requires an explicit user-run npm/npx upgrade." : "WARN: legacy manifest detected; no registry check was performed.";
-  try { loadProjectConfig(root); loadState(root); } catch (error) { return `ERROR: local config/state is invalid: ${error instanceof Error ? error.message : String(error)}`; }
+  if (!manifest) return strict ? report(DOCTOR_LEVEL.ERROR, DOCTOR_CODE.LEGACY_MANIFEST, "legacy manifest requires an explicit user-run npm/npx upgrade.") : report(DOCTOR_LEVEL.WARN, DOCTOR_CODE.LEGACY_MANIFEST, "legacy manifest detected; no registry check was performed.");
+  try { loadProjectConfig(root); loadState(root); } catch (error) { return report(DOCTOR_LEVEL.ERROR, DOCTOR_CODE.LOCAL_INVALID, `local config/state is invalid: ${error instanceof Error ? error.message : String(error)}`); }
   const modified = modifiedManagedPaths(root, manifest);
-  if (modified.length) return `${strict ? DIAGNOSTIC_LEVEL.ERROR : DIAGNOSTIC_LEVEL.WARN}: managed integrity differs: ${modified.join(", ")}`;
-  return `OK: local workflow ${manifest.packageVersion} is valid; remote updates are disabled.`;
+  if (modified.length) return report(strict ? DOCTOR_LEVEL.ERROR : DOCTOR_LEVEL.WARN, DOCTOR_CODE.INTEGRITY_DIFFERS, `managed integrity differs: ${modified.join(", ")}`);
+  return report(DOCTOR_LEVEL.OK, DOCTOR_CODE.OK, `local workflow ${manifest.packageVersion} is valid; remote updates are disabled.`);
 };
 
-/** Severity of a doctor report as shown to the dashboard. */
-const DOCTOR_LEVEL = Object.freeze({ OK: "ok", WARN: "warn", ERROR: "error" } as const);
+/** Formats a structured doctor report as the CLI line (`LEVEL: message`). */
+export const formatDoctorReport = (result: DoctorReport): string => `${DOCTOR_PREFIX[result.level]}: ${result.message}`;
 
-export const doctorData = (root: string, strict = false): { level: "ok" | "warn" | "error"; message: string; strict: boolean } => {
-  const message = doctor(root, strict);
-  const level = message.startsWith(`${DIAGNOSTIC_LEVEL.ERROR}:`)
-    ? DOCTOR_LEVEL.ERROR
-    : message.startsWith(`${DIAGNOSTIC_LEVEL.WARN}:`)
-      ? DOCTOR_LEVEL.WARN
-      : DOCTOR_LEVEL.OK;
-  return { level, message, strict };
+/** Printed doctor line; kept for callers that consume the formatted string. */
+export const doctor = (root: string, strict = false): string => formatDoctorReport(doctorReport(root, strict));
+
+export const doctorData = (root: string, strict = false): { level: DoctorLevel; message: string; strict: boolean } => {
+  const result = doctorReport(root, strict);
+  return { level: result.level, message: formatDoctorReport(result), strict };
 };

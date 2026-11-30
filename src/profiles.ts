@@ -30,7 +30,7 @@ export const validateLoopConfig = (value: unknown): LoopConfig => {
   if (item.models !== undefined) throw new Error("config.loop.models is no longer supported; set model on config.loop.lead / config.loop.workers.<id> (init/upgrade migrates it)");
   if (Object.keys(item).some((key) => !LOOP_CONFIG_KEYS.includes(key)) || typeof item.mode !== "string" || !(LOOP_MODES as readonly string[]).includes(item.mode)) throw new Error("config.loop requires a valid mode and only supported fields");
   const workerImage = validateWorkerImageMap(item.workerImage);
-  if (item.pollMs !== undefined && (!Number.isSafeInteger(item.pollMs) || Number(item.pollMs) < LOOP_POLL_MS.MIN || Number(item.pollMs) > LOOP_POLL_MS.MAX)) throw new Error("config.loop.pollMs must be an integer from 1000 to 300000");
+  if (item.pollMs !== undefined && (!Number.isSafeInteger(item.pollMs) || Number(item.pollMs) < LOOP_POLL_MS.MIN || Number(item.pollMs) > LOOP_POLL_MS.MAX)) throw new Error(`config.loop.pollMs must be an integer from ${LOOP_POLL_MS.MIN} to ${LOOP_POLL_MS.MAX}`);
   const limits = validateLoopLimits(item.limits);
   const optional = { ...(workerImage ? { workerImage } : {}), ...(item.pollMs !== undefined ? { pollMs: Number(item.pollMs) } : {}), ...(limits ? { limits } : {}) };
   if (item.lead === undefined && item.workers === undefined) return { mode: item.mode as LoopConfig["mode"], ...optional };
@@ -38,7 +38,7 @@ export const validateLoopConfig = (value: unknown): LoopConfig => {
   const rawWorkers = object(item.workers, "config.loop.workers");
   const workers: Record<string, LoopWorkerEntry> = {};
   for (const [id, raw] of Object.entries(rawWorkers)) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error(`config.loop.workers has an invalid worker ID: ${JSON.stringify(id)}`);
+    if (!ID_PATTERN.test(id)) throw new Error(`config.loop.workers has an invalid worker ID: ${JSON.stringify(id)}`);
     workers[id] = validateLoopWorkerEntry(raw, `config.loop.workers.${id}`);
   }
   return { mode: item.mode as LoopConfig["mode"], lead, workers, ...optional };
@@ -123,7 +123,7 @@ const mcp = (value: unknown): McpConfig => {
   if (item.enabled === false) return { enabled: false };
   if (item.enabled !== true || typeof item.endpoint !== "string" || !/^https?:\/\//.test(item.endpoint) || typeof item.workspace !== "string" || !item.workspace.trim()) throw new Error("config.mcp.enabled requires endpoint and workspace");
   if (item.tokenEnv !== undefined && (typeof item.tokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(item.tokenEnv))) throw new Error("config.mcp.tokenEnv is invalid");
-  if (item.pollMs !== undefined && (!Number.isInteger(item.pollMs) || Number(item.pollMs) < MCP_POLL_MS.MIN || Number(item.pollMs) > MCP_POLL_MS.MAX)) throw new Error("config.mcp.pollMs must be an integer from 1000 to 3600000");
+  if (item.pollMs !== undefined && (!Number.isInteger(item.pollMs) || Number(item.pollMs) < MCP_POLL_MS.MIN || Number(item.pollMs) > MCP_POLL_MS.MAX)) throw new Error(`config.mcp.pollMs must be an integer from ${MCP_POLL_MS.MIN} to ${MCP_POLL_MS.MAX}`);
   const providers = item.providers === undefined ? undefined : strings(item.providers, "config.mcp.providers");
   if (providers?.some((provider) => !(Object.values(WORK_ITEM_PROVIDER) as string[]).includes(provider))) throw new Error("config.mcp.providers is invalid");
   return { enabled: true, endpoint: item.endpoint, workspace: item.workspace, ...(item.tokenEnv === undefined ? {} : { tokenEnv: item.tokenEnv }), ...(item.pollMs === undefined ? {} : { pollMs: Number(item.pollMs) }), ...(providers === undefined ? {} : { providers: providers as McpConfig["providers"] }) };
@@ -157,11 +157,11 @@ export const validateProjectConfig = (value: unknown): ProjectConfig => {
   if (![1, 2, 3].includes(Number(item.schemaVersion)) || !levels.includes(riskDefault)) throw new Error("Unsupported project config schema or risk level");
   const agentStateRaw = object(item.agentState ?? {}, "config.agentState");
   const agentState = Object.fromEntries(Object.entries(agentStateRaw).map(([id, mode]) => {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) || (mode !== STATE_MUTATION_MODE.NATIVE && mode !== STATE_MUTATION_MODE.SCRIPTED)) throw new Error("config.agentState must map adapter ids to native or scripted");
+    if (!ID_PATTERN.test(id) || (mode !== STATE_MUTATION_MODE.NATIVE && mode !== STATE_MUTATION_MODE.SCRIPTED)) throw new Error("config.agentState must map adapter ids to native or scripted");
     return [id, mode as StateMutationMode];
   })) as Partial<Record<AgentId, StateMutationMode>>;
   const maxChars = Number(context.maxChars ?? CONTEXT_MAX_CHARS.DEFAULT);
-  if (!Number.isInteger(maxChars) || maxChars < CONTEXT_MAX_CHARS.MIN || maxChars > CONTEXT_MAX_CHARS.MAX) throw new Error("context.maxChars must be an integer from 4000 to 128000");
+  if (!Number.isInteger(maxChars) || maxChars < CONTEXT_MAX_CHARS.MIN || maxChars > CONTEXT_MAX_CHARS.MAX) throw new Error(`context.maxChars must be an integer from ${CONTEXT_MAX_CHARS.MIN} to ${CONTEXT_MAX_CHARS.MAX}`);
   let schema: string | undefined;
   if (item.$schema !== undefined) {
     if (typeof item.$schema !== "string" || item.$schema.length > 512) throw new Error("config.$schema must be a string of at most 512 characters");
