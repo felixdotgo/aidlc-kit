@@ -2,7 +2,7 @@
 import { lstatSync, statSync, type Stats } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readRange, SAFE_PATH_STATUS, safeTaskPath } from "./files.js";
-import { HTTP_STATUS, sendJson } from "./http.js";
+import { HTTP_STATUS, SECURITY_HEADERS, sendJson } from "./http.js";
 import { logIgnored } from "./log.js";
 import { eventsLogPath, TASK_ID_PATTERN, taskEventsLogPath, type UiOptions } from "./options.js";
 
@@ -230,6 +230,7 @@ export const streamEvents = (options: UiOptions, res: ServerResponse, req: Incom
   const taskId = url.searchParams.get("task-id") ?? "";
   if (taskId && !TASK_ID_PATTERN.test(taskId)) return sendJson(res, HTTP_STATUS.BAD_REQUEST, { ok: false, error: "task-id must be a canonical task id" });
   res.writeHead(HTTP_STATUS.OK, {
+    ...SECURITY_HEADERS,
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-store",
     "connection": "keep-alive",

@@ -152,7 +152,7 @@ export const renderBoard = (state: WorkflowState): string => {
 export const renderDashboard = async (options: UiOptions): Promise<string> => {
   const state = await readUiState(options);
   return `${pageHead("Loop")}
-${renderHeader(options.root, authorityOf(options).mode, reviewQueue(state))}
+${renderHeader(authorityOf(options), reviewQueue(state))}
 <main class="section ad-main">
   <div class="container is-fluid">
     ${liveRegion(LIVE_REGION.BOARD, renderBoard(state))}

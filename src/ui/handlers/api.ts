@@ -3,9 +3,10 @@ import { UI_BODY_LIMIT_BYTES } from "../../model.js";
 import { listTaskSummaries } from "../../state.js";
 import { taskChanges } from "../changes.js";
 import { containerLog, taskContainers } from "../containers.js";
-import { childError, loopStatusJson } from "../daemon.js";
+import { authorityOf } from "../authority-factory.js";
+import { childError } from "../daemon.js";
 import { artifactPayload, readUiState, readUiTask, taskGatePayload } from "../data.js";
-import { HTTP_STATUS, sendJson } from "../http.js";
+import { HTTP_STATUS, SECURITY_HEADERS, sendJson } from "../http.js";
 import { livePayload } from "../live.js";
 import { noteResponseError } from "../log.js";
 import { markdownToHtml } from "../markdown.js";
@@ -36,6 +37,7 @@ export const containersJson = async ({ options, res, params }: RouteContext): Pr
 export const containerLogTail = async ({ options, res, url, params }: RouteContext): Promise<void> => {
   const result = await containerLog(options, params.id ?? "", params.assignment ?? "", tailParam(url));
   res.writeHead(result.status, {
+    ...SECURITY_HEADERS,
     "content-type": result.contentType,
     "cache-control": "no-store",
     "x-aidlc-log-size": String(result.size),
@@ -83,7 +85,7 @@ export const loopStatus = async ({ options, res, url }: RouteContext): Promise<v
   const taskId = url.searchParams.get("task-id") ?? "";
   if (!taskId) return sendJson(res, HTTP_STATUS.BAD_REQUEST, { ok: false, error: "task-id query parameter is required" });
   try {
-    sendJson(res, HTTP_STATUS.OK, { ok: true, result: await loopStatusJson(options.root, taskId) });
+    sendJson(res, HTTP_STATUS.OK, { ok: true, result: await authorityOf(options).loopStatus(taskId) });
   } catch (error) {
     noteResponseError(res, error);
     sendJson(res, HTTP_STATUS.BAD_GATEWAY, { ok: false, error: childError(error) });

@@ -5,7 +5,7 @@
  */
 import { TASK_STATUS, UI_BODY_LIMIT_BYTES, type TaskState } from "../../model.js";
 import { authorityOf } from "../authority-factory.js";
-import { childError, daemonStatus, ensureDaemon, intakeTask } from "../daemon.js";
+import { childError } from "../daemon.js";
 import { readUiState, readUiTask } from "../data.js";
 import { HTTP_STATUS, sendJson } from "../http.js";
 import type { UiOptions } from "../options.js";
@@ -70,7 +70,7 @@ export const resumeAction: TaskAction = {
   },
   run: async ({ options, taskId }) => {
     const result = await authorityOf(options).resume(taskId);
-    return { ok: true, result, daemon: daemonStatus(options.root) };
+    return { ok: true, result, daemon: authorityOf(options).daemon.status() };
   },
 };
 
@@ -120,11 +120,12 @@ export const startLoop = async ({ options, req, res }: RouteContext): Promise<vo
   const title = (fields["title"] ?? "").trim();
   if (!requirement.trim()) return fail(res, HTTP_STATUS.BAD_REQUEST, "requirement is required");
   if (Buffer.byteLength(requirement) > UI_BODY_LIMIT_BYTES) return fail(res, HTTP_STATUS.BAD_REQUEST, "requirement exceeds 8192 bytes");
+  const authority = authorityOf(options);
   let created: { taskId: string; title: string };
   try {
-    created = await intakeTask(options.root, requirement, title || undefined);
+    created = await authority.intake(requirement, title || undefined);
   } catch (error) {
     return fail(res, HTTP_STATUS.CONFLICT, childError(error));
   }
-  sendJson(res, HTTP_STATUS.CREATED, { ok: true, ...created, daemon: ensureDaemon(options.root) });
+  sendJson(res, HTTP_STATUS.CREATED, { ok: true, ...created, daemon: authority.daemon.ensure() });
 };

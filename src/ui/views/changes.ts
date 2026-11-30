@@ -174,7 +174,7 @@ const feedbackBar = (taskId: string): string => `<div class="ad-feedback-bar" da
 </div>`;
 
 const errorPage = (options: UiOptions, title: string, message: string, reviews: ReturnType<typeof reviewQueue>): string =>
-  `${pageHead(`${title} · Loop`)}${renderHeader(options.root, authorityOf(options).mode, reviews)}<main class="section ad-main"><div class="container is-fluid"><div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><a class="button" href="/">← Back to dashboard</a></div></div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
+  `${pageHead(`${title} · Loop`)}${renderHeader(authorityOf(options), reviews)}<main class="section ad-main"><div class="container is-fluid"><div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">🔍</div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p><a class="button" href="/">← Back to dashboard</a></div></div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
 
 /** Diff display styles the page needs beyond dashboard.css: `is-wrapped` is toggled by changes.js from the `diffWrap` setting. */
 /** The full changes page and its HTTP status (400 malformed id or `ws` value, 404 unknown task/item). */
@@ -211,7 +211,7 @@ export const renderChangesPage = async (options: UiOptions, taskId: string, item
     ? payload.items.map((item, index) => renderItem(item, index, itemId !== null && item.itemId !== itemId, commentable)).join("\n")
     : '<div class="ad-empty"><div class="ad-empty-icon" aria-hidden="true">∅</div><h2>No changes to show</h2><p>No commits are recorded for this task yet.</p></div>';
   const html = `${pageHead(`Changes · ${task.title} · Loop`, task.id)}
-${renderHeader(options.root, authorityOf(options).mode, reviews, task.id)}
+${renderHeader(authorityOf(options), reviews, task.id)}
 <main class="section ad-main">
   <div class="container is-fluid">
     <a class="ad-breadcrumb" href="${taskHref}">← Task</a>

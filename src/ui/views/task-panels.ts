@@ -7,7 +7,7 @@ import type { ContainerEntry } from "../containers.js";
 import { GATE_ARTIFACT } from "../gate-info.js";
 import { escapeHtml } from "../http.js";
 import { markdownToHtml } from "../markdown.js";
-import { buildTimeline, type TaskDetailModel, type TimelineEntry } from "../task-detail.js";
+import { artifactHtml, buildTimeline, type TaskDetailModel, type TimelineEntry } from "../task-detail.js";
 import { LOG_LINES } from "../ui-constants.js";
 import { changesHref } from "./changes.js";
 import {
@@ -204,7 +204,7 @@ export const feedbackPanel = (model: TaskDetailModel): string => {
             <label class="label is-small" for="feedback">Feedback <span class="has-text-grey has-text-weight-normal">(required, sent to the loop lead)</span></label>
             <div class="control"><textarea id="feedback" class="textarea" rows="3" placeholder="e.g. the scope misses the fleet path; split item B; the assumption about X is wrong"></textarea></div>
           </div>
-          <div class="is-flex is-align-items-center" style="gap:0.75rem">
+          <div class="is-flex is-align-items-center ad-gap">
             <button id="feedback-button" class="button is-info">✎ Send feedback (stay at gate)</button>
             <span id="feedback-result" class="help m-0" role="status"></span>
           </div>
@@ -242,7 +242,7 @@ export const approvePanel = (model: TaskDetailModel): string => {
             <label class="label is-small" for="source">Approval note <span class="has-text-grey has-text-weight-normal">(required, recorded as provenance)</span></label>
             <div class="control"><textarea id="source" class="textarea" rows="2" placeholder="e.g. reviewed intent and scope — ok"></textarea></div>
           </div>
-          <div class="is-flex is-align-items-center" style="gap:0.75rem">
+          <div class="is-flex is-align-items-center ad-gap">
             <button id="approve-button" class="button is-success">✓ Approve</button>
             <span id="approve-result" class="help m-0" role="status"></span>
           </div>
@@ -290,7 +290,7 @@ export const artifactsPanel = (model: TaskDetailModel): string => {
     const artifact = model.artifacts.find((entry) => entry.name === name);
     if (!artifact) return "";
     const content = artifact.content !== undefined
-      ? `<div class="content artifact">${markdownToHtml(artifact.content)}</div>`
+      ? `<div class="content artifact">${artifactHtml(artifact)}</div>`
       : `<p class="help is-danger px-5 pb-4">${escapeHtml(artifact.error ?? "unavailable")}</p>`;
     const open = name === openArtifact ? " open" : "";
     return `<details class="ad-artifact" data-key="artifact:${name}"${open}><summary>${escapeHtml(name)}<code>${escapeHtml(artifact.path)}</code></summary>${content}</details>`;
@@ -374,7 +374,7 @@ export const timelinePanel = (model: TaskDetailModel): string => {
 export const handoffPanel = (model: TaskDetailModel): string => {
   const { task } = model;
   if (!task.handoff) return "";
-  return `<section class="ad-panel" data-key="handoff" style="box-shadow:0 0 0 1px var(--bulma-danger)"><header class="ad-panel-head"><h2>Handed off · ${escapeHtml(task.handoff.kind)}</h2></header><div class="ad-panel-body"><p>${escapeHtml(task.handoff.reason)}</p><p class="is-size-7 has-text-grey mt-2">Follow the handoff actions from <code>node .agents/aidlc/scripts/state.mjs task next ${escapeHtml(task.id)}</code>.</p></div></section>`;
+  return `<section class="ad-panel ad-panel-danger" data-key="handoff"><header class="ad-panel-head"><h2>Handed off · ${escapeHtml(task.handoff.kind)}</h2></header><div class="ad-panel-body"><p>${escapeHtml(task.handoff.reason)}</p><p class="is-size-7 has-text-grey mt-2">Follow the handoff actions from <code>node .agents/aidlc/scripts/state.mjs task next ${escapeHtml(task.id)}</code>.</p></div></section>`;
 };
 
 /** The Details side panel (status, gate, risk, type, dates). */

@@ -85,9 +85,9 @@ export const renderTaskDetail = async (options: UiOptions, id: string, fragment 
   const rendered = await renderTaskDetailBody(options, state, id, fragment);
   if (fragment) return rendered ? rendered.html : drawerNotFound(id);
   const reviews = reviewQueue(state);
-  if (!rendered) return `${pageHead("Task not found · Loop")}${renderHeader(options.root, authorityOf(options).mode, reviews)}<main class="section ad-main"><div class="container is-fluid">${taskNotFound(options, id)}</div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
+  if (!rendered) return `${pageHead("Task not found · Loop")}${renderHeader(authorityOf(options), reviews)}<main class="section ad-main"><div class="container is-fluid">${taskNotFound(options, id)}</div></main>${renderModals()}${pageScripts(CLIENT_SCRIPT.COMMON)}</body></html>`;
   return `${pageHead(`${rendered.task.title} · Loop`, rendered.task.id)}
-${renderHeader(options.root, authorityOf(options).mode, reviews, rendered.task.id)}
+${renderHeader(authorityOf(options), reviews, rendered.task.id)}
 <main class="section ad-main">
   <div class="container is-fluid">
     <a class="ad-breadcrumb" href="/">← Dashboard</a>

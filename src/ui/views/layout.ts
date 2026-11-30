@@ -3,15 +3,15 @@
  * wrappers, header (daemon pill, review bell), dialogs, and client script tags.
  */
 import { createHash } from "node:crypto";
-import { LOOP_MODE, UI_BODY_LIMIT_BYTES, type WorkflowState } from "../../model.js";
+import { UI_BODY_LIMIT_BYTES, type WorkflowState } from "../../model.js";
 import { scriptLoadOrder, scriptTag, stylesheetTag, type ClientScript } from "../assets.js";
-import { daemonHealth, daemonStatus, type DaemonError } from "../daemon.js";
+import type { ResolvedAuthority, UiDaemon } from "../authority.js";
+import type { DaemonError } from "../daemon.js";
 import { pendingFeedback } from "../data.js";
 import { headScriptTags } from "../head-scripts.js";
 import { escapeHtml } from "../http.js";
 import { isWaitingAtGate } from "../task-state.js";
-import type { UiAuthorityMode } from "../options.js";
-import { LIVE_REGION, LOG_FILTER, OPEN_CARDS, THEME } from "../ui-constants.js";
+import { LIVE_POLL, LIVE_REGION, LOG_FILTER, LOG_TAIL_KB, OPEN_CARDS, THEME } from "../ui-constants.js";
 import { feedbackPill, gateLabel, pill, relativeTime } from "./components.js";
 
 /** `task` marks a task detail page: live updates refresh that task's regions. The
@@ -53,10 +53,10 @@ export const liveRegion = (name: LiveRegion, html: string): string => `<div clas
 
 /** Daemon state for the header: running/stopped, plus unresolved turn or poll
  * errors (from the event log) while it runs, so failures are not buried in logs. */
-export const renderDaemonPill = (root: string): string => {
-  const daemon = daemonStatus(root);
+export const renderDaemonPill = (source: UiDaemon): string => {
+  const daemon = source.status();
   if (!daemon.running) return `<span class="ad-pill is-ghost" data-daemon="stopped" title="start it with: aidlc-kit loop start (or New task)"><span class="ad-dot"></span>daemon stopped</span>`;
-  const errors = daemonHealth(root);
+  const errors = source.health();
   if (!errors.length) return `<span class="ad-pill is-success is-live" data-daemon="running" title="started ${escapeHtml(daemon.startedAt ?? "")}"><span class="ad-dot"></span>daemon running · pid ${daemon.pid}</span>`;
   const describe = (error: DaemonError): string => `${error.taskId ? `${error.taskId}: ` : "poll: "}${error.message}${error.retryInMs ? ` (retry in ${Math.round(error.retryInMs / 1000)}s)` : ""}`;
   const title = `daemon running · pid ${daemon.pid}\n${errors.map(describe).join("\n")}`;
@@ -115,11 +115,11 @@ export const renderNotifications = (reviews: ReviewItem[], currentTask = "", lim
     </div>`;
 };
 
-export const renderHeader = (root: string, mode: UiAuthorityMode = LOOP_MODE.LOCAL, reviews: ReviewItem[] = [], currentTask = ""): string => `<header class="ad-header">
+export const renderHeader = (authority: ResolvedAuthority, reviews: ReviewItem[] = [], currentTask = ""): string => `<header class="ad-header">
   <div class="container is-fluid ad-header-inner">
     <a class="ad-brand" href="/" title="Loop · AI-DLC dashboard"><span class="ad-logo" aria-hidden="true">L</span>Loop</a>
-    <span class="ad-pill ${mode === LOOP_MODE.FLEET ? "is-link" : "is-ghost"}" data-authority="${mode}" title="${mode === LOOP_MODE.FLEET ? "Canonical state lives in the coordination service" : "Canonical state lives in this checkout"}">authority · ${mode}</span>
-    ${liveRegion(LIVE_REGION.DAEMON, renderDaemonPill(root))}
+    <span class="ad-pill ${authority.tone}" data-authority="${authority.mode}" title="${authority.description}">authority · ${authority.label}</span>
+    ${liveRegion(LIVE_REGION.DAEMON, renderDaemonPill(authority.daemon))}
     <span id="live-status" class="ad-pill is-warning" role="status" title="Live updates paused: the dashboard server is unreachable; retrying" hidden><span class="ad-dot"></span>reconnecting…</span>
     <div class="ad-header-actions">
       ${liveRegion(LIVE_REGION.NOTIFY, renderNotifications(reviews, currentTask))}
@@ -158,7 +158,7 @@ export const renderModals = (): string => `
           <legend class="label">Live updates</legend>
           <div class="field">
             <label class="label is-small" for="settings-livePoll">Refresh every</label>
-            <div class="control"><div class="select is-small"><select id="settings-livePoll"><option value="1500">1.5 seconds</option><option value="3000">3 seconds</option><option value="0">Paused</option></select></div></div>
+            <div class="control"><div class="select is-small"><select id="settings-livePoll"><option value="${LIVE_POLL.DEFAULT_MS}">1.5 seconds</option><option value="${LIVE_POLL.SLOW_MS}">3 seconds</option><option value="${LIVE_POLL.PAUSED_MS}">Paused</option></select></div></div>
             <p class="help">How often the page asks the server for changes. Paused keeps the page as it is until you reload or change this.</p>
           </div>
           <div class="field">
@@ -190,7 +190,7 @@ export const renderModals = (): string => `
           <legend class="label">Containers</legend>
           <div class="field">
             <label class="label is-small" for="settings-logTailKb">Container log tail</label>
-            <div class="control"><div class="select is-small"><select id="settings-logTailKb"><option value="64">64 KiB</option><option value="256">256 KiB</option><option value="1024">1024 KiB</option></select></div></div>
+            <div class="control"><div class="select is-small"><select id="settings-logTailKb">${LOG_TAIL_KB.CHOICES.map((kb) => `<option value="${kb}">${kb} KiB</option>`).join("")}</select></div></div>
           </div>
         </fieldset>
         <fieldset class="ad-settings-group">

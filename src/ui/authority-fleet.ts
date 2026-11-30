@@ -5,8 +5,9 @@
  */
 import { COMMAND_TIMEOUT_MS, ENV, LOOP_ACTION, LOOP_MODE, STATE_SCHEMA_VERSION } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
-import type { FleetGate, GatePayload, UiAuthority } from "./authority.js";
+import { AUTHORITY_DISPLAY, type FleetGate, type GatePayload, type ResolvedAuthority } from "./authority.js";
 import { runNode } from "./daemon.js";
+import { localLoopOperations } from "./authority-local.js";
 import { loopArgs } from "./options.js";
 
 /** How stale a fleet read on the live-update path may be. Mutations always read fresh. */
@@ -29,7 +30,7 @@ const sharedFleetRead = <T>(key: string, maxAgeMs: number, read: () => Promise<T
 };
 
 /** Builds the authority over the project at `root`; `reviewerToken` enables `approve`. */
-export const createFleetAuthority = (root: string, reviewerToken: string | undefined): UiAuthority => {
+export const createFleetAuthority = (root: string, reviewerToken: string | undefined): ResolvedAuthority => {
   const readGate = (id: string, maxAgeMs: number): Promise<FleetGate> =>
     sharedFleetRead(`${root}\0gate\0${id}`, maxAgeMs, async () => {
       const output = await runNode(root, loopArgs(root, "gate", id), { timeout: FLEET_READ_TIMEOUT_MS });
@@ -37,6 +38,9 @@ export const createFleetAuthority = (root: string, reviewerToken: string | undef
     });
   return {
     mode: LOOP_MODE.FLEET,
+    label: LOOP_MODE.FLEET,
+    ...AUTHORITY_DISPLAY[LOOP_MODE.FLEET],
+    ...localLoopOperations(root),
     remote: true,
     liveMaxAgeMs: LIVE_FLEET_MAX_AGE_MS,
     canApprove: Boolean(reviewerToken),

@@ -14,13 +14,27 @@ export const STORAGE_KEY = Object.freeze({
   NEW_TASK_DRAFT: "aidlc-new-task-draft",
   LIVE_LOG_PREFS: "aidlc-live-log"
 } as const);
+/** Every key of the client settings store (`localStorage["aidlc-settings"]`, see `assets/ui/settings.js`). */
 export const SETTING_KEY = Object.freeze({
   THEME: "theme",
+  LOG_FILTER: "logFilter",
+  LOG_RAW: "logRaw",
   LIVE_POLL: "livePoll",
   NOTIFY: "notify",
   DIFF_WRAP: "diffWrap",
-  DIFF_IGNORE_WS: "diffIgnoreWs"
+  DIFF_IGNORE_WS: "diffIgnoreWs",
+  LOG_TAIL_KB: "logTailKb",
+  OPEN_CARDS: "openCards"
 } as const);
+/** Live-update poll interval choices in milliseconds (`DEFAULT_MS` is the default; `PAUSED_MS` stops polling). */
+export const LIVE_POLL = Object.freeze({
+  DEFAULT_MS: 1500,
+  SLOW_MS: 3000,
+  PAUSED_MS: 0,
+  CHOICES: Object.freeze([1500, 3000, 0])
+} as const);
+/** Container log tail size choices in KiB (`DEFAULT` is the default). */
+export const LOG_TAIL_KB = Object.freeze({ DEFAULT: 64, CHOICES: Object.freeze([64, 256, 1024]) } as const);
 export const TOAST_KIND = Object.freeze({ INFO: "info", SUCCESS: "success", WARNING: "warning", DANGER: "danger" } as const);
 export const LIVE_STATE = Object.freeze({ OK: "ok", PAUSED: "paused", RECONNECTING: "reconnecting" } as const);
 export const LIVE_REGION = Object.freeze({ NOTIFY: "notify", DAEMON: "daemon", BOARD: "board", DETAIL: "detail", DRAWER: "drawer" } as const);

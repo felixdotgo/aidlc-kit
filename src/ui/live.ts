@@ -26,7 +26,7 @@ export const livePayload = async (options: UiOptions, url: URL): Promise<unknown
   const render = async (name: LiveRegion): Promise<string | undefined> => {
     switch (name) {
       case LIVE_REGION.NOTIFY: return renderNotifications(reviews, task, notifyLimit(url.searchParams.get("notify")));
-      case LIVE_REGION.DAEMON: return renderDaemonPill(options.root);
+      case LIVE_REGION.DAEMON: return renderDaemonPill(authorityOf(options).daemon);
       case LIVE_REGION.BOARD: return renderBoard(state);
       case LIVE_REGION.DETAIL: return task ? (await renderTaskDetailBody(options, state, task, false, maxAgeMs))?.html ?? taskNotFound(options, task) : undefined;
       case LIVE_REGION.DRAWER: return drawer ? (await renderTaskDetailBody(options, state, drawer, true, maxAgeMs))?.html ?? drawerNotFound(drawer) : undefined;
