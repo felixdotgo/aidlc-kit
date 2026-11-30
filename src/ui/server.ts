@@ -16,7 +16,7 @@ import { BadRequest, HTTP_STATUS, SECURITY_HEADERS, sendJson } from "./http.js";
 import { errorFields, LOG_LEVEL, logEvent, logServerError, noteResponseError } from "./log.js";
 import { resolveUiMode, type UiOptions } from "./options.js";
 import { artifactSubpath, containerLogSubpath, exact, gateSubpath, prefixed, taskSubpath, type Route } from "./routing.js";
-import { createWriteToken, requestAllowed, WRITE_TOKEN_PARAM, writeTokenAllowed, writeTokenCookie, writeTokenMatches } from "./security.js";
+import { createWriteToken, DEFAULT_BIND_HOST, requestAllowed, WRITE_TOKEN_PARAM, writeTokenAllowed, writeTokenCookie, writeTokenMatches } from "./security.js";
 import { streamEvents } from "./sse.js";
 
 export { exact, prefixed, taskSubpath, type Route, type RouteContext, type RouteParams } from "./routing.js";
@@ -64,7 +64,7 @@ export interface UiHandlerSecrets {
  * Handles `?token=<value>` on a read request: a valid token is stored in a cookie and the browser is redirected to the
  * same URL without it; a wrong one is refused. Returns true when the response was sent.
  */
-const acceptWriteToken = (token: string, url: URL, res: ServerResponse): boolean => {
+const acceptWriteToken = (token: string, url: URL, req: IncomingMessage, res: ServerResponse): boolean => {
   const presented = url.searchParams.get(WRITE_TOKEN_PARAM);
   if (presented === null) return false;
   if (!writeTokenMatches(token, presented)) {
@@ -72,7 +72,7 @@ const acceptWriteToken = (token: string, url: URL, res: ServerResponse): boolean
     return true;
   }
   url.searchParams.delete(WRITE_TOKEN_PARAM);
-  res.writeHead(SEE_OTHER, { ...SECURITY_HEADERS, location: `${url.pathname}${url.search}`, "set-cookie": writeTokenCookie(token), "cache-control": "no-store" });
+  res.writeHead(SEE_OTHER, { ...SECURITY_HEADERS, location: `${url.pathname}${url.search}`, "set-cookie": writeTokenCookie(token, req.socket?.localPort), "cache-control": "no-store" });
   res.end();
   return true;
 };
@@ -88,7 +88,7 @@ export const createUiHandler = (options: UiOptions, secrets: UiHandlerSecrets = 
     if (!guard.ok) return sendJson(res, HTTP_STATUS.FORBIDDEN, { ok: false, error: guard.error });
     const tokenGuard = writeTokenAllowed(secrets.writeToken, req);
     if (!tokenGuard.ok) return sendJson(res, HTTP_STATUS.FORBIDDEN, { ok: false, error: tokenGuard.error });
-    if (secrets.writeToken !== undefined && method === "GET" && acceptWriteToken(secrets.writeToken, url, res)) return;
+    if (secrets.writeToken !== undefined && method === "GET" && acceptWriteToken(secrets.writeToken, url, req, res)) return;
 
     void (async () => {
       try {
@@ -121,11 +121,13 @@ export const startUiServer = (options: UiOptions): Promise<{ server: Server; por
   new Promise((resolveServer, reject) => {
     const mode = options.mode ?? resolveUiMode(options.root);
     const reviewerToken = options.reviewerToken ?? (mode === LOOP_MODE.FLEET ? process.env[ENV.AIDLC_FLEET_REVIEWER_TOKEN] || undefined : undefined);
-    const resolved: UiOptions = { ...options, mode, ...(reviewerToken ? { reviewerToken } : {}) };
-    const writeToken = createWriteToken(options.host);
+    // An empty host would make `listen` bind every interface; the guards treat it as loopback, so bind loopback.
+    const host = options.host || DEFAULT_BIND_HOST;
+    const resolved: UiOptions = { ...options, host, mode, ...(reviewerToken ? { reviewerToken } : {}) };
+    const writeToken = createWriteToken(host);
     const server = createServer(createUiHandler({ ...resolved, authority: createUiAuthority(resolved) }, { writeToken }));
     server.once("error", reject);
-    server.listen(options.port, options.host, () => {
+    server.listen(options.port, host, () => {
       const address = server.address();
       const port = typeof address === "object" && address !== null ? address.port : options.port;
       if (writeToken !== undefined) {

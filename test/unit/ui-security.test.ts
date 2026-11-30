@@ -13,7 +13,7 @@ import { artifactPayload } from "../../src/ui/data.js";
 import { HEAD_SCRIPT_CSP_SOURCES, HEAD_SCRIPTS } from "../../src/ui/head-scripts.js";
 import { markdownToHtml } from "../../src/ui/markdown.js";
 import {
-  createWriteToken, isLoopbackBind, REQUEST_HEADER, WRITE_TOKEN_COOKIE, WRITE_TOKEN_HEADER, WRITE_TOKEN_PARAM, writeTokenAllowed,
+  createWriteToken, isLoopbackBind, REQUEST_HEADER, WRITE_TOKEN_COOKIE, writeTokenCookieName, WRITE_TOKEN_HEADER, WRITE_TOKEN_PARAM, writeTokenAllowed,
 } from "../../src/ui/security.js";
 import { createUiHandler, startUiServer } from "../../src/ui/server.js";
 
@@ -225,8 +225,11 @@ test("write token over HTTP: wildcard bind refuses writes without it and accepts
       const refused = await post({});
       assert.equal(refused.status, HTTP_FORBIDDEN);
       assert.match(await refused.text(), /dashboard token/);
-      assert.equal((await post({ cookie: `${WRITE_TOKEN_COOKIE}=wrong` })).status, HTTP_FORBIDDEN);
-      assert.notEqual((await post({ cookie: `${WRITE_TOKEN_COOKIE}=${TOKEN}` })).status, HTTP_FORBIDDEN);
+      const cookieName = writeTokenCookieName(Number(new URL(base).port));
+      assert.equal((await post({ cookie: `${cookieName}=wrong` })).status, HTTP_FORBIDDEN);
+      assert.notEqual((await post({ cookie: `${cookieName}=${TOKEN}` })).status, HTTP_FORBIDDEN);
+      assert.notEqual((await post({ cookie: `${cookieName}=stale; ${cookieName}=${TOKEN}` })).status, HTTP_FORBIDDEN, "any matching pair is accepted");
+      assert.equal((await post({ cookie: `${WRITE_TOKEN_COOKIE}=${TOKEN}` })).status, HTTP_FORBIDDEN, "a cookie for another port is not accepted");
       assert.notEqual((await post({ [WRITE_TOKEN_HEADER]: TOKEN })).status, HTTP_FORBIDDEN);
 
       assert.equal((await fetch(`${base}/api/instance`)).status, HTTP_OK, "reads need no token");
@@ -235,7 +238,7 @@ test("write token over HTTP: wildcard bind refuses writes without it and accepts
       assert.equal(accepted.status, HTTP_SEE_OTHER);
       assert.equal(accepted.headers.get("location"), "/?view=list", "the token is removed from the URL");
       const cookie = accepted.headers.get("set-cookie") ?? "";
-      assert.match(cookie, new RegExp(`^${WRITE_TOKEN_COOKIE}=${TOKEN}; `));
+      assert.match(cookie, new RegExp(`^${cookieName}=${TOKEN}; `));
       assert.match(cookie, /HttpOnly/);
       assert.match(cookie, /SameSite=Strict/);
 
@@ -258,5 +261,16 @@ test("write token over HTTP: a handler without a token (loopback bind) keeps acc
       });
       assert.notEqual(res.status, HTTP_FORBIDDEN);
     } finally { await server.close(); }
+  });
+});
+
+test("an empty host binds loopback only, never every interface", async () => {
+  await withRoot(async (root) => {
+    saveState(root, emptyState());
+    const { server, writeToken } = await startUiServer({ root, host: "", port: 0, mode: "local" });
+    try {
+      assert.equal((server.address() as AddressInfo).address, LOOPBACK_HOST);
+      assert.equal(writeToken, undefined, "a loopback bind needs no token");
+    } finally { await new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections?.(); }); }
   });
 });

@@ -4,7 +4,7 @@ import { adapters, findAdapter, resolvedAdapters } from "./adapters.js";
 import { CORE_OWNER, DIAGNOSTIC_LEVEL, FILE_STRATEGY, INSTALL_FLOW, MANAGED_BY, MANIFEST_READ_STATUS, MANIFEST_SOURCE, OWNERSHIP_CLASS, PLAN_ACTION } from "./model.js";
 import type { AgentId, FileSpec, InitOptions, ManifestInventoryItem, PlannedWrite, WorkflowManifest } from "./model.js";
 import { loadProjectConfig } from "./profiles.js";
-import { loadState, writeAtomic } from "./state.js";
+import { loadState, writeAtomicPreservingMode } from "./state.js";
 import { planProjectLayoutMigration } from "./project-migration.js";
 import { legacyManagedMarker, managedBlock, removeManagedBlock } from "./managed-content.js";
 import { actionIn, hasOwnedManifest, managedContentHash, planJsonMergeRemoval, planLoopSelection, planManagedWrites, readManifest, readManifestFile, splitInventoryKey } from "./managed-planning.js";
@@ -54,7 +54,7 @@ export const applyPlan = (root: string, plan: PlannedWrite[]): void => {
   for (const write of plan.filter((item) => actionIn(item, PLAN_ACTION.CREATE, PLAN_ACTION.UPDATE, PLAN_ACTION.MIGRATE))) {
     const target = safeTarget(root, write.path);
     mkdirSync(dirname(target), { recursive: true });
-    writeAtomic(target, write.content);
+    writeAtomicPreservingMode(target, write.content);
     if (isExecutableAsset(write.path) && process.platform !== WINDOWS_PLATFORM) chmodSync(target, EXECUTABLE_MODE);
   }
 };

@@ -589,3 +589,24 @@ test("applyPlan replaces files atomically and a failed write leaves no temp file
     assert.deepEqual(readdirSync(root).filter((name) => name.includes(".tmp-")), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("an atomic rewrite keeps the permission bits of the file it replaces", { skip: process.platform === "win32" }, async () => {
+  const { chmodSync, statSync } = await import("node:fs");
+  const { writeAtomicPreservingMode } = await import("../../src/state.js");
+  const RESTRICTED_MODE = 0o600;
+  const PERMISSION_BITS = 0o777;
+  const root = mkdtempSync(join(tmpdir(), "aidlc-atomic-mode-"));
+  try {
+    const restricted = join(root, "config.json");
+    writeFileSync(restricted, "old");
+    chmodSync(restricted, RESTRICTED_MODE);
+    writeAtomicPreservingMode(restricted, "new");
+    assert.equal(readFileSync(restricted, "utf8"), "new");
+    assert.equal(statSync(restricted).mode & PERMISSION_BITS, RESTRICTED_MODE);
+
+    const fresh = join(root, "nested", "fresh.json");
+    writeAtomicPreservingMode(fresh, "x");
+    assert.equal(readFileSync(fresh, "utf8"), "x", "a new file is created with the default mode");
+    assert.deepEqual(readdirSync(root).filter((name) => name.includes(".tmp-")), [], "no temporary file is left behind");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

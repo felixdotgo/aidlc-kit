@@ -225,9 +225,9 @@ npx --package @felixdotgo/aidlc-kit@0.7.0 aidlc-kit ui [path] [--port 4173] [--h
 - Web dashboard on `node:http` (no extra dependencies). The project is the positional `path` (default `.`); there is no `--root` flag.
 - Authority comes from `loop.mode` (header: `authority · local` or `authority · fleet`). Local dashboards read canonical state in-process; fleet dashboards read tasks, details, and gate snapshots through the `loop-entry.mjs` JSON actions.
 - Dashboard usage (board, side panel, live log, containers, changes, settings, feedback): [Local loop walkthrough](./loop-local-run.md#use-the-web-dashboard).
-- No session token: the dashboard is meant for a trusted local or LAN network and relies on request-shape guards ([Dashboard access](#dashboard-access)).
+- No login: on a loopback bind the dashboard relies on request-shape guards; on any other bind every state-changing request also needs a write token printed at start-up ([Dashboard access](#dashboard-access)).
 - Environment (`ui` and `loop up`): `AIDLC_UI_PORT`, `AIDLC_UI_HOST`, and `AIDLC_UI_ALLOWED_ORIGINS` ([Dashboard access](#dashboard-access)); an invalid value is a start-up error.
-- The dashboard writes JSON lines to stderr (`time`, `level`, `event`, plus non-secret fields): `ui.response.5xx` for every 5xx response (method, path without query, status, error name and message), `ui.shutdown`, `ui.shutdown.forced`, `ui.daemon.*` and `ui.sse.read_failed` for errors it otherwise ignores (each of those at most once a minute). Normal traffic is not logged, and no header, body, or token reaches a log line.
+- The dashboard writes JSON lines to stderr (`time`, `level`, `event`, plus non-secret fields): `ui.response.5xx` for every 5xx response (method, path without query, status, error name and message), `ui.shutdown`, `ui.shutdown.forced`, `ui.daemon.*` and `ui.sse.read_failed` for errors it otherwise ignores (each of those at most once a minute). Normal traffic is not logged, and no header, body, or token reaches a log line. The one exception is the start-up line of a non-loopback bind, which prints the write token to stderr once so you can open the dashboard with it; treat captured stderr of such a run as secret.
 - On `SIGINT` or `SIGTERM` it closes the listener and every open stream and exits `0`; if connections are still open after 5 s it exits anyway.
 
 | Flag | Effect |
@@ -267,7 +267,10 @@ npx --package @felixdotgo/aidlc-kit@0.7.0 aidlc-kit ui [path] [--port 4173] [--h
 
 ### Dashboard access
 
-The dashboard has no session token and no login: it is built for a trusted local machine or internal network. At start the CLI prints `Open: http://127.0.0.1:4173`. What still guards it:
+The dashboard has no login: it is built for a trusted local machine or internal network. At start the CLI prints `Open: http://127.0.0.1:4173`. What guards it:
+
+- **Write token on a non-loopback bind.** When the dashboard is bound to anything but loopback (`--host 0.0.0.0`, a LAN address), it creates a random token at start-up and prints one stderr line with it. Every request other than `GET`/`HEAD`/`OPTIONS` must then carry the token, otherwise it is `403`. Open the dashboard once with `?token=<value>`: it stores the token in an `HttpOnly`, `SameSite=Strict` cookie named for the port and redirects to the same page without the token. Non-browser clients can send the header `x-aidlc-token` instead. Reading stays open, and the token changes on every start. A loopback bind needs no token. `--open` opens the URL without the token, so on a non-loopback bind open the tokened URL yourself once. The connection is plain HTTP: on an untrusted network put a TLS proxy in front.
+- **Response headers.** Every response carries a Content-Security-Policy (scripts and styles only from the dashboard itself, no framing by other sites), `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 
 - A `Host` header that does not name the bound address is rejected `403` (any loopback name — `127.0.0.1`, `localhost`, `[::1]` — is accepted when bound to loopback). A wildcard bind (`0.0.0.0`, `::`) cannot pin the Host and relies on the request-shape checks below.
 - Every request other than `GET`/`HEAD`/`OPTIONS` must have the shape of a same-origin `fetch` from the dashboard page: an `Origin` header equal to the dashboard's own origin (`http://<Host>`) or to an entry of `AIDLC_UI_ALLOWED_ORIGINS`, `Sec-Fetch-Site` (when the browser sends it) of `same-origin` or `none`, and the custom header `x-aidlc-request`. Any missing or foreign value is `403`; the dashboard scripts send all three.

@@ -4,6 +4,7 @@
  * source of lifecycle logic shared by the installed scripts, the coordination
  * service, and this TypeScript side; every export here delegates to it.
  */
+import { statSync } from "node:fs";
 import * as canonicalModule from "../../assets/aidlc/scripts/lib/store.mjs";
 // allowJs infers types from the JS source; this facade owns the typing, so treat the module as untyped.
 const canonical: any = canonicalModule;
@@ -56,7 +57,19 @@ export const taskRecordContent = (task: TaskState): string => canonical.taskReco
 export const archivedSummary = (task: TaskState, content?: string): ArchivedTaskSummary => canonical.archivedSummary(task, content) as ArchivedTaskSummary;
 export const assertNoSymlinkPath = (root: string, relative: string): void => canonical.assertNoSymlinkPath(root, relative);
 export const safeResolvedPath = (root: string, relative: string): string => canonical.safeResolvedPath(root, relative);
-export const writeAtomic = (path: string, content: string): void => canonical.writeAtomic(path, content);
+export const writeAtomic = (path: string, content: string, options: { mode?: number } = {}): void => canonical.writeAtomic(path, content, options);
+
+const PERMISSION_BITS = 0o777;
+
+/**
+ * `writeAtomic` for a file that may already exist: the replacement keeps the permission bits of the file it replaces
+ * (a rename would otherwise reset a deliberately restricted file to the umask default). A new file gets the default mode.
+ */
+export const writeAtomicPreservingMode = (path: string, content: string): void => {
+  let mode: number | undefined;
+  try { mode = statSync(path).mode & PERMISSION_BITS; } catch { /* no file yet: default mode */ }
+  canonical.writeAtomic(path, content, mode === undefined ? {} : { mode });
+};
 
 /* Canonical state persistence */
 export const emptyState = (): WorkflowState => canonical.emptyState();

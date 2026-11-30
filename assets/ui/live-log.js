@@ -322,7 +322,7 @@
     document.querySelectorAll("[data-live-log]").forEach((root) => { if (!instances.has(root)) instances.set(root, createLog(root)); });
     for (const [root, log] of instances) {
       if (!root.isConnected) { log.stop(); instances.delete(root); continue; }
-      if (root.closest("[hidden]") || document.hidden) log.stop(); else log.start();
+      if (root.closest("[hidden]")) log.stop(); else log.start();
     }
   };
   let scheduled = false;
@@ -333,7 +333,5 @@
     .observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
   window.addEventListener("pagehide", () => instances.forEach((log) => log.stop()));
   window.addEventListener("pageshow", (event) => { if (event.persisted) scan(); });
-  // A background tab closes its event streams (scan stops every log while hidden) and reopens them when shown again.
-  if (document.addEventListener) document.addEventListener("visibilitychange", scan);
   scan();
 })();

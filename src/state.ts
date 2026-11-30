@@ -13,7 +13,7 @@ export {
   readyTaskItems, rebuildLessonIndex, recordLesson, recordNoLessons, renderViews, renderWorkplan, reopenTask,
   repairBounds, retireAgenticMemory, safeResolvedPath, saveMemoryRegistry, saveState, searchLessons,
   selectAgenticMemory, stampLegacyG2Waits, supersedeTask, taskRecordContent, terminal, transitionDiagnostics,
-  transitionTask, validateMemoryRegistry, validateState, workplanScope, writeAtomic
+  transitionTask, validateMemoryRegistry, validateState, workplanScope, writeAtomic, writeAtomicPreservingMode
 } from "./state/shared.js";
 /* Gate checks and views */
 export { approveAndAdvance, checkGate, gateView } from "./state/shared.js";

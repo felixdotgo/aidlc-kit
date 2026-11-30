@@ -3,7 +3,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { DATABASE_BACKEND, DEFAULT_HOST, DEFAULT_MCP_PORT, ENV, MCP_BIND, MCP_DEPLOYMENT } from "./model.js";
 import { defaultConfig, validateProjectConfig } from "./profiles.js";
 import { resolveProjectPathWithoutSymlinks } from "./project-path.js";
-import { writeAtomic } from "./state/shared.js";
+import { writeAtomic, writeAtomicPreservingMode } from "./state/shared.js";
 
 export interface McpSetupOptions {
   root: string;
@@ -90,6 +90,6 @@ export const applyMcpSetup = (options: McpSetupOptions): McpSetupPlan => {
     writeAtomic(write.target, write.content);
     if (write.mode !== undefined) chmodSync(write.target, write.mode); // keep template permissions such as the executable bit
   }
-  writeAtomic(configPath, `${JSON.stringify(current, null, 2)}\n`);
+  writeAtomicPreservingMode(configPath, `${JSON.stringify(current, null, 2)}\n`);
   return plan;
 };

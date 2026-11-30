@@ -32,13 +32,14 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { UiOptions } from "./options.js";
 
-const DEFAULT_BIND_HOST = "127.0.0.1";
+/** Address the dashboard binds when no host is given; an empty host must never reach `listen`, which would bind every interface. */
+export const DEFAULT_BIND_HOST = "127.0.0.1";
 const LOOPBACK_HOSTS = [DEFAULT_BIND_HOST, "localhost", "[::1]"];
 const LOOPBACK_BIND_HOSTS = new Set([...LOOPBACK_HOSTS, "::1"]);
 const WRITE_TOKEN_BYTES = 32;
 /** Query parameter that carries the write token on the first visit. */
 export const WRITE_TOKEN_PARAM = "token";
-/** Cookie that carries the write token afterwards. */
+/** Cookie that carries the write token afterwards; the bound port is appended (see `writeTokenCookieName`). */
 export const WRITE_TOKEN_COOKIE = "aidlc_ui_token";
 /** Header alternative to the cookie for non-browser clients. */
 export const WRITE_TOKEN_HEADER = "x-aidlc-token";
@@ -90,19 +91,27 @@ const sameToken = (expected: string, candidate: string | undefined): boolean => 
   return left.length === right.length && timingSafeEqual(left, right);
 };
 
-const cookieValue = (header: string | undefined, name: string): string | undefined => {
+/** Every value sent for cookie `name` (a browser may send the name more than once). */
+const cookieValues = (header: string | undefined, name: string): string[] => {
+  const values: string[] = [];
   for (const pair of (header ?? "").split(";")) {
     const separator = pair.indexOf("=");
-    if (separator > 0 && pair.slice(0, separator).trim() === name) return pair.slice(separator + 1).trim();
+    if (separator > 0 && pair.slice(0, separator).trim() === name) values.push(pair.slice(separator + 1).trim());
   }
-  return undefined;
+  return values;
 };
+
+/**
+ * Cookie name for the dashboard on `port`. Cookies are shared by every port of a host, so the port is part of the
+ * name: two dashboards on one machine keep separate tokens.
+ */
+export const writeTokenCookieName = (port: number | undefined): string => port === undefined ? WRITE_TOKEN_COOKIE : `${WRITE_TOKEN_COOKIE}_${port}`;
 
 /** True when `candidate` is the dashboard's write token (constant-time comparison). */
 export const writeTokenMatches = (token: string, candidate: string | null | undefined): boolean => sameToken(token, candidate ?? undefined);
 
 /** `Set-Cookie` value that stores the write token for this browser. */
-export const writeTokenCookie = (token: string): string => `${WRITE_TOKEN_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict`;
+export const writeTokenCookie = (token: string, port: number | undefined): string => `${writeTokenCookieName(port)}=${token}; Path=/; HttpOnly; SameSite=Strict`;
 
 /**
  * The write-token guard: with a token configured, every state-changing request must carry it (cookie or header).
@@ -111,7 +120,7 @@ export const writeTokenCookie = (token: string): string => `${WRITE_TOKEN_COOKIE
 export const writeTokenAllowed = (token: string | undefined, req: IncomingMessage): { ok: true } | { ok: false; error: string } => {
   if (token === undefined || READ_METHODS.has((req.method ?? "GET").toUpperCase())) return { ok: true };
   const header = req.headers[WRITE_TOKEN_HEADER];
-  const presented = typeof header === "string" ? header : cookieValue(req.headers.cookie, WRITE_TOKEN_COOKIE);
-  if (sameToken(token, presented)) return { ok: true };
+  const presented = typeof header === "string" ? [header] : cookieValues(req.headers.cookie, writeTokenCookieName(req.socket?.localPort));
+  if (presented.some((candidate) => sameToken(token, candidate))) return { ok: true };
   return { ok: false, error: `Write access needs the dashboard token: open the dashboard once with ?${WRITE_TOKEN_PARAM}=<token> (printed at start-up)` };
 };

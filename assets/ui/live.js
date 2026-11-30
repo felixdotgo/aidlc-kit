@@ -15,6 +15,8 @@
   const { LIVE_POLL_PAUSED } = settings;
   const LIVE_BACKOFF_MAX_MS = 12000;
   const LIVE_BACKOFF_MAX_DOUBLINGS = 3;
+  // A background tab still polls, slowly: review notifications and the title count depend on it.
+  const LIVE_HIDDEN_POLL_MS = 15000;
   // Poll interval from Settings (`livePoll`: 1500 | 3000 | 0 = paused).
   const liveInterval = () => settings.get().livePoll;
   const livePaused = () => liveInterval() === LIVE_POLL_PAUSED;
@@ -131,17 +133,16 @@
       setLiveStatus(AIDLC.LIVE_STATE.PAUSED);
       return;
     }
-    // A hidden tab does not poll; the visibilitychange handler below resumes it.
-    if (document.hidden) return;
     const backoff = interval * 2 ** Math.min(live.failures, LIVE_BACKOFF_MAX_DOUBLINGS);
-    const delay = live.failures ? Math.min(LIVE_BACKOFF_MAX_MS, backoff) : interval;
+    const visibleDelay = live.failures ? Math.min(LIVE_BACKOFF_MAX_MS, backoff) : interval;
+    const delay = document.hidden ? Math.max(visibleDelay, LIVE_HIDDEN_POLL_MS) : visibleDelay;
     live.timer = setTimeout(async () => {
       await liveRefresh();
       scheduleLive();
     }, delay);
   };
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) clearTimeout(live.timer);
+    if (document.hidden) scheduleLive();
     else if (!livePaused()) liveRefresh().then(scheduleLive);
   });
   settings.onChange((next, changed) => {
