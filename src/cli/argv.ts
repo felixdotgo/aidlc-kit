@@ -4,25 +4,54 @@
  */
 import { DATABASE_BACKENDS, DEFAULT_UI_PORT, LOOP_MODES, LOOP_PROVIDERS } from "../model.js";
 
-export const usage = `Usage:
-  npx @felixdotgo/aidlc-kit init [path] [--agent <name[,name]> | --all] [--loop-mode ${LOOP_MODES.join("|")}] [--loop-lead ${LOOP_PROVIDERS.join("|")}] [--loop-workers <id=provider,...>] [--yes] [--dry-run] [--force] [--verbose]
-  npx @felixdotgo/aidlc-kit upgrade [path] [--loop-mode ${LOOP_MODES.join("|")}] [--loop-lead ${LOOP_PROVIDERS.join("|")}] [--loop-workers <id=provider,...>] [--dry-run] [--verbose]
-  npx @felixdotgo/aidlc-kit uninstall [path] [--yes] [--dry-run] [--verbose]
-  npx @felixdotgo/aidlc-kit status [path] [--json]
-  npx @felixdotgo/aidlc-kit doctor [path] [--strict] [--json]
-  npx @felixdotgo/aidlc-kit profile validate [path]
-  npx @felixdotgo/aidlc-kit loop up [--root PATH] [--loop-env PATH] [--port ${DEFAULT_UI_PORT}] [--host 127.0.0.1] [--open] [--no-ui]
-  npx @felixdotgo/aidlc-kit loop down|stop [--root PATH] [--now]
-  npx @felixdotgo/aidlc-kit loop env [--root PATH] [--loop-env PATH] [--json]
-  npx @felixdotgo/aidlc-kit loop status [--root PATH] [--json]          (daemon, dashboard, environment)
-  npx @felixdotgo/aidlc-kit loop start|status|intake [--task-id ID] [--title TITLE] [--root PATH] [--mode local|fleet] [--loop-env PATH]
-  npx @felixdotgo/aidlc-kit loop worker-image [--provider ${LOOP_PROVIDERS.join("|")}] [--tag TAG] [--root PATH]
-  npx @felixdotgo/aidlc-kit loop leases [--task-id ID] [--root PATH] [--json] [--clear-stale]
-  npx @felixdotgo/aidlc-kit loop migrate-data [--root PATH] [--json] [--dry-run]   (move pre-runtime per-task loop files under .agents/data/tasks/<id>/runtime/)
-  npx @felixdotgo/aidlc-kit ui [path] [--port ${DEFAULT_UI_PORT}] [--host 127.0.0.1] [--open] [--reviewer-token-file PATH]
-  npx @felixdotgo/aidlc-kit mcp setup [path] [--dry-run] [--yes] [--storage ${DATABASE_BACKENDS.join("|")}] [--deployment docker|remote] [--bind localhost|network] [--workspace <id>] [--poll-ms <n>] [--token-env <name>] [--providers <p,...>] [--enable]
-  npx @felixdotgo/aidlc-kit version
-  Global options: --help, --version, -v`;
+/** Every command name the CLI dispatches. */
+export const COMMAND = {
+  INIT: "init",
+  UPGRADE: "upgrade",
+  UNINSTALL: "uninstall",
+  STATUS: "status",
+  DOCTOR: "doctor",
+  PROFILE: "profile",
+  LOOP: "loop",
+  UI: "ui",
+  MCP: "mcp",
+  VERSION: "version",
+  HELP: "help",
+} as const;
+export type CommandName = (typeof COMMAND)[keyof typeof COMMAND];
+
+/** One command of the CLI: its name and the usage lines it contributes (without the shared `npx` prefix). */
+export interface CommandSpec { readonly name: CommandName; readonly usage: readonly string[] }
+
+/** The single command table. The usage text is generated from it; the dispatcher keys its lazy loaders on the same names. */
+export const COMMANDS: readonly CommandSpec[] = [
+  { name: COMMAND.INIT, usage: [`init [path] [--agent <name[,name]> | --all] [--loop-mode ${LOOP_MODES.join("|")}] [--loop-lead ${LOOP_PROVIDERS.join("|")}] [--loop-workers <id=provider,...>] [--yes] [--dry-run] [--force] [--verbose]`] },
+  { name: COMMAND.UPGRADE, usage: [`upgrade [path] [--loop-mode ${LOOP_MODES.join("|")}] [--loop-lead ${LOOP_PROVIDERS.join("|")}] [--loop-workers <id=provider,...>] [--dry-run] [--verbose]`] },
+  { name: COMMAND.UNINSTALL, usage: [`uninstall [path] [--yes] [--dry-run] [--verbose]`] },
+  { name: COMMAND.STATUS, usage: [`status [path] [--json]`] },
+  { name: COMMAND.DOCTOR, usage: [`doctor [path] [--strict] [--json]`] },
+  { name: COMMAND.PROFILE, usage: [`profile validate [path]`] },
+  { name: COMMAND.LOOP, usage: [
+    `loop up [--root PATH] [--loop-env PATH] [--port ${DEFAULT_UI_PORT}] [--host 127.0.0.1] [--open] [--no-ui]`,
+    `loop down|stop [--root PATH] [--now]`,
+    `loop env [--root PATH] [--loop-env PATH] [--json]`,
+    `loop status [--root PATH] [--json]          (daemon, dashboard, environment)`,
+    `loop start|status|intake [--task-id ID] [--title TITLE] [--root PATH] [--mode local|fleet] [--loop-env PATH]`,
+    `loop worker-image [--provider ${LOOP_PROVIDERS.join("|")}] [--tag TAG] [--root PATH]`,
+    `loop leases [--task-id ID] [--root PATH] [--json] [--clear-stale]`,
+    `loop migrate-data [--root PATH] [--json] [--dry-run]   (move pre-runtime per-task loop files under .agents/data/tasks/<id>/runtime/)`,
+  ] },
+  { name: COMMAND.UI, usage: [`ui [path] [--port ${DEFAULT_UI_PORT}] [--host 127.0.0.1] [--open] [--reviewer-token-file PATH]`] },
+  { name: COMMAND.MCP, usage: [`mcp setup [path] [--dry-run] [--yes] [--storage ${DATABASE_BACKENDS.join("|")}] [--deployment docker|remote] [--bind localhost|network] [--workspace <id>] [--poll-ms <n>] [--token-env <name>] [--providers <p,...>] [--enable]`] },
+  { name: COMMAND.VERSION, usage: [`version`] },
+  { name: COMMAND.HELP, usage: [] },
+];
+
+const USAGE_LINE_PREFIX = "  npx @felixdotgo/aidlc-kit ";
+const USAGE_FOOTER = "  Global options: --help, --version, -v";
+
+/** The help text, generated from {@link COMMANDS}. */
+export const usage = ["Usage:", ...COMMANDS.flatMap((command) => command.usage.map((line) => `${USAGE_LINE_PREFIX}${line}`)), USAGE_FOOTER].join("\n");
 
 const OPTION_PREFIX = "--";
 const LOOP_OPTION_INVALID_MESSAGE = "Invalid or duplicate loop option";

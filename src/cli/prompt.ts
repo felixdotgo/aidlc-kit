@@ -4,6 +4,7 @@
  * Parsing of argv into options happens in ./argv.ts and ./options.ts.
  */
 import { stdin, stdout } from "node:process";
+import { defaultWorkerRoster } from "../adapters.js";
 import type { LoopConfig } from "../model.js";
 import { DATABASE_BACKEND, LOOP_MODE, LOOP_PROVIDERS, MCP_BIND, MCP_DEPLOYMENT, MCP_POLL_MS, WORK_ITEM_PROVIDERS } from "../model.js";
 import type { McpSetupOptions } from "../mcp-setup.js";
@@ -35,7 +36,7 @@ export const chooseLoop = async (args: string[], upgrade: boolean): Promise<Loop
   if (interactive() && (!lead || !rawWorkers)) {
     const { select, input } = await prompts();
     lead ??= await select({ message: "Lead agent", choices: LOOP_PROVIDERS.map((name) => ({ name, value: name })) });
-    rawWorkers ??= await input({ message: "Workers (id=provider, comma separated)", default: "codex-worker=codex,claude-worker=claude" });
+    rawWorkers ??= await input({ message: "Workers (id=provider, comma separated)", default: defaultWorkerRoster() });
   }
   if (!lead || !rawWorkers) throw new Error("An enabled loop requires --loop-lead and --loop-workers");
   const workers = Object.fromEntries(Object.entries(parseWorkerMapping(rawWorkers)).map(([id, provider]) => [id, { provider }]));

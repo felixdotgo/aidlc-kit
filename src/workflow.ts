@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CORE_OWNER, FILE_OWNER, FILE_STRATEGY, MANAGED_BY, MANIFEST_SOURCE, OWNERSHIP_CLASS } from "./model.js";
 import type { AgentId, FileSpec, WorkflowManifest } from "./model.js";
+import { loopEnvSections } from "./adapters.js";
 import { installedManagedContent } from "./managed-content.js";
 import { defaultConfig } from "./profiles.js";
 import { createLessonIndex, digest, emptyMemoryRegistry, emptyState, lessonStateDigest } from "./state.js";
@@ -27,7 +28,7 @@ export const coreWorkflowFiles = (): FileSpec[] => [
 ];
 
 /** Commented template for the loop daemon's env file; seeded once and never overwritten. */
-export const LOOP_ENV_TEMPLATE = `# AI-DLC loop environment, read by \`loop.sh up\` / \`aidlc-kit loop start\` (local mode).
+export const LOOP_ENV_TEMPLATE: string = `# AI-DLC loop environment, read by \`loop.sh up\` / \`aidlc-kit loop start\` (local mode).
 # Precedence: shell exports > this file > values detected from your tools' own config.
 # Keep real keys here only; .agents/.gitignore excludes this file from git.
 # See what the loop will use with:  .agents/aidlc/scripts/loop.sh check
@@ -40,23 +41,7 @@ export const LOOP_ENV_TEMPLATE = `# AI-DLC loop environment, read by \`loop.sh u
 # opencode: provider/model[#variant] (list them with: opencode models).
 # codex/claude: the model name the CLI accepts (for example "gpt-5.2-codex", "claude-sonnet-4-5").
 #
-# --- OpenCode (lead or workers set to "opencode") ---
-# Shared fallback model as provider/model[#variant]; any agent without a
-# "model" on loop.lead / loop.workers uses this. When unset, "model" from opencode.json is used.
-# AIDLC_OPENCODE_MODEL=opencode-go/<model>
-# Worker key; when unset it is read from ~/.local/share/opencode/auth.json.
-# The key follows the model prefix: openai/ -> OPENAI_API_KEY, anthropic/ -> ANTHROPIC_API_KEY, otherwise OPENCODE_API_KEY.
-# OPENCODE_API_KEY=
-#
-# --- Codex workers ---
-# When unset, read from ~/.codex/auth.json (after: codex login --with-api-key).
-# OPENAI_API_KEY=
-#
-# --- Claude Code workers ---
-# When unset, read from "env" in .claude/settings.local.json, .claude/settings.json, or ~/.claude/settings.json.
-# ANTHROPIC_API_KEY=
-#
-# --- Optional ---
+${loopEnvSections()}# --- Optional ---
 # Override the auto-built worker image:
 # AIDLC_WORKER_DOCKER_IMAGE=
 # Where worker worktrees live (default: the system temp directory):
