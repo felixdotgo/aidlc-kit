@@ -1,0 +1,97 @@
+{
+  "create-duplicate": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Task already exists: golden-task; use task next golden-task to resume it\"}}\n"
+  },
+  "create-missing-title": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Usage: state.mjs state migrate | task create|show|list|find|next|ready|status|item|transition|archive|handoff|close|supersede|reopen|track | feature create|show|ready|link | decision set | evidence add | lesson record|none|search|rebuild | memory list|promote|retire | gate approve: --title is required\"}}\n"
+  },
+  "create-invalid-id": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Invalid task id: bad id!\"}}\n"
+  },
+  "next-unknown-task": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Unknown task: golden-missing\"}}\n"
+  },
+  "item-missing-status": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Usage: state.mjs state migrate | task create|show|list|find|next|ready|status|item|transition|archive|handoff|close|supersede|reopen|track | feature create|show|ready|link | decision set | evidence add | lesson record|none|search|rebuild | memory list|promote|retire | gate approve: --status is required\"}}\n"
+  },
+  "item-invalid-status": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"task item requires active task id, item id, and valid --status\"}}\n"
+  },
+  "item-unknown-dependency": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Unknown execution dependency: golden-task/T1/T9\"}}\n"
+  },
+  "status-invalid": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"task status requires an active task id and --status active|blocked_on_user|paused; finishing a task uses task transition --to done or task archive\"}}\n"
+  },
+  "status-wait-before-gate-check-passes": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Gate is not ready: ARTIFACT_MISSING: .agents/data/tasks/golden-task/intent.md does not exist\"}}\n"
+  },
+  "approve-without-wait": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Task must be blocked_on_user at G0_confirm\"}}\n"
+  },
+  "approve-missing-source": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Usage: state.mjs state migrate | task create|show|list|find|next|ready|status|item|transition|archive|handoff|close|supersede|reopen|track | feature create|show|ready|link | decision set | evidence add | lesson record|none|search|rebuild | memory list|promote|retire | gate approve: --source is required\"}}\n"
+  },
+  "approve-wrong-gate": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Task must be blocked_on_user at G2_codereview\"}}\n"
+  },
+  "decision-invalid-status": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"decision set requires active task id, decision id, and valid --status\"}}\n"
+  },
+  "evidence-invalid-kind": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"evidence add requires active task id, non-approval --kind, and valid --result; approvals use gate approve\"}}\n"
+  },
+  "unknown-command": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Usage: state.mjs state migrate | task create|show|list|find|next|ready|status|item|transition|archive|handoff|close|supersede|reopen|track | feature create|show|ready|link | decision set | evidence add | lesson record|none|search|rebuild | memory list|promote|retire | gate approve\"}}\n"
+  },
+  "gate-check-missing-intent": {
+    "status": 1,
+    "stdout": "ERROR ARTIFACT_MISSING: .agents/data/tasks/golden-task/intent.md does not exist\n",
+    "stderr": ""
+  },
+  "gate-view-unknown-task": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Unknown active task: golden-missing\"}}\n"
+  },
+  "context-unknown-task": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Unknown task: golden-missing\"}}\n"
+  },
+  "task-next-unknown-task": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Unknown task: golden-missing\"}}\n"
+  }
+}

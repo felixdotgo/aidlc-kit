@@ -1,0 +1,5 @@
+{
+  "status": 0,
+  "stdout": "{\n  \"ok\": true,\n  \"result\": {\n    \"id\": \"golden-task\",\n    \"phase\": \"clarify\",\n    \"gate\": \"G0_confirm\",\n    \"status\": \"blocked_on_user\"\n  },\n  \"nextAction\": {\n    \"classification\": \"await_user\",\n    \"phase\": \"clarify\",\n    \"gate\": \"G0_confirm\",\n    \"command\": \"node \\\"<ROOT>/.agents/aidlc/scripts/state.mjs\\\" gate approve golden-task --gate G0_confirm --source <explicit-user-approval> --root \\\"<ROOT>\\\"\",\n    \"action\": {\n      \"op\": \"gate_approve\",\n      \"taskId\": \"golden-task\",\n      \"args\": {\n        \"gate\": \"G0_confirm\",\n        \"source\": \"<explicit-user-approval>\"\n      }\n    },\n    \"reason\": \"Explicit human approval is required at G0_confirm\"\n  },\n  \"continuation\": {\n    \"required\": false,\n    \"code\": \"STOP_ALLOWED\",\n    \"taskId\": \"golden-task\",\n    \"classification\": \"await_user\"\n  }\n}\n",
+  "stderr": ""
+}

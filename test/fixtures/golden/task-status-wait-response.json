@@ -1,0 +1,44 @@
+{
+  "ok": true,
+  "result": {
+    "task": {
+      "id": "golden-task",
+      "title": "Golden task",
+      "type": "infra",
+      "phase": "clarify",
+      "gate": "G0_confirm",
+      "status": "blocked_on_user",
+      "language": "vi",
+      "risk": "normal",
+      "areas": [
+        "root"
+      ],
+      "branch": "—",
+      "artifacts": {
+        "intent": ".agents/data/tasks/golden-task/intent.md",
+        "design": ".agents/data/tasks/golden-task/design.md",
+        "workplan": ".agents/data/tasks/golden-task/workplan.md"
+      },
+      "decisions": [],
+      "tasks": [],
+      "evidence": [],
+      "createdAt": "<TIMESTAMP>",
+      "updatedAt": "<TIMESTAMP>"
+    }
+  },
+  "nextAction": {
+    "classification": "await_user",
+    "phase": "clarify",
+    "gate": "G0_confirm",
+    "command": "node \"<ROOT>/.agents/aidlc/scripts/state.mjs\" gate approve golden-task --gate G0_confirm --source <explicit-user-approval> --root \"<ROOT>\"",
+    "action": {
+      "op": "gate_approve",
+      "taskId": "golden-task",
+      "args": {
+        "gate": "G0_confirm",
+        "source": "<explicit-user-approval>"
+      }
+    },
+    "reason": "Explicit human approval is required at G0_confirm"
+  }
+}

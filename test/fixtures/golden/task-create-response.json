@@ -1,0 +1,43 @@
+{
+  "ok": true,
+  "result": {
+    "task": {
+      "id": "golden-task",
+      "title": "Golden task",
+      "type": "infra",
+      "phase": "clarify",
+      "gate": "G0_confirm",
+      "status": "active",
+      "language": "vi",
+      "risk": "normal",
+      "areas": [
+        "root"
+      ],
+      "branch": "—",
+      "artifacts": {
+        "intent": ".agents/data/tasks/golden-task/intent.md",
+        "design": ".agents/data/tasks/golden-task/design.md",
+        "workplan": ".agents/data/tasks/golden-task/workplan.md"
+      },
+      "decisions": [],
+      "tasks": [],
+      "evidence": [],
+      "createdAt": "<TIMESTAMP>",
+      "updatedAt": "<TIMESTAMP>"
+    }
+  },
+  "nextAction": {
+    "classification": "run_phase",
+    "phase": "clarify",
+    "gate": "G0_confirm",
+    "command": "node \"<ROOT>/.agents/aidlc/scripts/context.mjs\" golden-task --phase clarify --root \"<ROOT>\"",
+    "action": {
+      "op": "phase_context",
+      "taskId": "golden-task",
+      "args": {
+        "phase": "clarify"
+      }
+    },
+    "reason": "Continue clarify until the next human gate, real blocker, or completion"
+  }
+}

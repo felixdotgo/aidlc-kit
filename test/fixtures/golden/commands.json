@@ -1,0 +1,42 @@
+{
+  "phase_context": {
+    "relative": "node .agents/aidlc/scripts/context.mjs golden-task --phase build --item T1",
+    "rooted": "node \"/golden/root/.agents/aidlc/scripts/context.mjs\" golden-task --phase build --item T1 --root \"/golden/root\"",
+    "fleet": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" phase context golden-task --phase build --item T1"
+  },
+  "gate_approve": {
+    "relative": "node .agents/aidlc/scripts/state.mjs gate approve golden-task --gate G1_review --source <explicit-user-approval>",
+    "rooted": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" gate approve golden-task --gate G1_review --source <explicit-user-approval> --root \"/golden/root\"",
+    "fleet": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" gate approve golden-task --gate G1_review --source <explicit-user-approval>"
+  },
+  "task_status": {
+    "relative": "node .agents/aidlc/scripts/state.mjs task status golden-task --status active",
+    "rooted": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task status golden-task --status active --root \"/golden/root\"",
+    "fleet": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task status golden-task --status active"
+  },
+  "task_reopen": {
+    "relative": "node .agents/aidlc/scripts/state.mjs task reopen golden-task --to plan --reason <reason> --source <explicit-user-request>",
+    "rooted": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task reopen golden-task --to plan --reason <reason> --source <explicit-user-request> --root \"/golden/root\"",
+    "fleet": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task reopen golden-task --to plan --reason <reason> --source <explicit-user-request>"
+  },
+  "task_create": {
+    "relative": "node .agents/aidlc/scripts/state.mjs task create <new-task-id> --title <title>",
+    "rooted": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task create <new-task-id> --title <title> --root \"/golden/root\"",
+    "fleet": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task create <new-task-id> --title <title>"
+  },
+  "task_supersede": {
+    "relative": "node .agents/aidlc/scripts/state.mjs task supersede golden-task --successor <new-task-id> --reason <reason> --source <explicit-user-request>",
+    "rooted": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task supersede golden-task --successor <new-task-id> --reason <reason> --source <explicit-user-request> --root \"/golden/root\"",
+    "fleet": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task supersede golden-task --successor <new-task-id> --reason <reason> --source <explicit-user-request>"
+  },
+  "task_close": {
+    "relative": "node .agents/aidlc/scripts/state.mjs task close golden-task --reason <reason> --source <explicit-user-request>",
+    "rooted": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task close golden-task --reason <reason> --source <explicit-user-request> --root \"/golden/root\"",
+    "fleet": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task close golden-task --reason <reason> --source <explicit-user-request>"
+  },
+  "task_handoff": {
+    "relative": "node .agents/aidlc/scripts/state.mjs task handoff golden-task --kind <kind> --reason <reason> --source <source>",
+    "rooted": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task handoff golden-task --kind <kind> --reason <reason> --source <source> --root \"/golden/root\"",
+    "fleet": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task handoff golden-task --kind <kind> --reason <reason> --source <source>"
+  }
+}

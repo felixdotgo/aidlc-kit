@@ -1,0 +1,1240 @@
+{
+  "clarify-active": {
+    "local": {
+      "classification": "run_phase",
+      "phase": "clarify",
+      "gate": "G0_confirm",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/context.mjs\" golden-task --phase clarify --root \"/golden/root\"",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "clarify"
+        }
+      },
+      "reason": "Continue clarify until the next human gate, real blocker, or completion"
+    },
+    "relative": {
+      "classification": "run_phase",
+      "phase": "clarify",
+      "gate": "G0_confirm",
+      "command": "node .agents/aidlc/scripts/context.mjs golden-task --phase clarify",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "clarify"
+        }
+      },
+      "reason": "Continue clarify until the next human gate, real blocker, or completion"
+    },
+    "fleet": {
+      "classification": "run_phase",
+      "phase": "clarify",
+      "gate": "G0_confirm",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" phase context golden-task --phase clarify",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "clarify"
+        }
+      },
+      "reason": "Continue clarify until the next human gate, real blocker, or completion"
+    }
+  },
+  "clarify-await-user": {
+    "local": {
+      "classification": "await_user",
+      "phase": "clarify",
+      "gate": "G0_confirm",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" gate approve golden-task --gate G0_confirm --source <explicit-user-approval> --root \"/golden/root\"",
+      "action": {
+        "op": "gate_approve",
+        "taskId": "golden-task",
+        "args": {
+          "gate": "G0_confirm",
+          "source": "<explicit-user-approval>"
+        }
+      },
+      "reason": "Explicit human approval is required at G0_confirm"
+    },
+    "relative": {
+      "classification": "await_user",
+      "phase": "clarify",
+      "gate": "G0_confirm",
+      "command": "node .agents/aidlc/scripts/state.mjs gate approve golden-task --gate G0_confirm --source <explicit-user-approval>",
+      "action": {
+        "op": "gate_approve",
+        "taskId": "golden-task",
+        "args": {
+          "gate": "G0_confirm",
+          "source": "<explicit-user-approval>"
+        }
+      },
+      "reason": "Explicit human approval is required at G0_confirm"
+    },
+    "fleet": {
+      "classification": "await_user",
+      "phase": "clarify",
+      "gate": "G0_confirm",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" gate approve golden-task --gate G0_confirm --source <explicit-user-approval>",
+      "action": {
+        "op": "gate_approve",
+        "taskId": "golden-task",
+        "args": {
+          "gate": "G0_confirm",
+          "source": "<explicit-user-approval>"
+        }
+      },
+      "reason": "Explicit human approval is required at G0_confirm"
+    }
+  },
+  "plan-active": {
+    "local": {
+      "classification": "run_phase",
+      "phase": "plan",
+      "gate": "G1_review",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/context.mjs\" golden-task --phase plan --root \"/golden/root\"",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "plan"
+        }
+      },
+      "reason": "Continue plan until the next human gate, real blocker, or completion"
+    },
+    "relative": {
+      "classification": "run_phase",
+      "phase": "plan",
+      "gate": "G1_review",
+      "command": "node .agents/aidlc/scripts/context.mjs golden-task --phase plan",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "plan"
+        }
+      },
+      "reason": "Continue plan until the next human gate, real blocker, or completion"
+    },
+    "fleet": {
+      "classification": "run_phase",
+      "phase": "plan",
+      "gate": "G1_review",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" phase context golden-task --phase plan",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "plan"
+        }
+      },
+      "reason": "Continue plan until the next human gate, real blocker, or completion"
+    }
+  },
+  "plan-premature-wait-unresolved-decision": {
+    "local": {
+      "classification": "run_phase",
+      "phase": "plan",
+      "gate": "G1_review",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/context.mjs\" golden-task --phase plan --root \"/golden/root\"",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "plan"
+        }
+      },
+      "reason": "Invalid premature G1 wait; resolve every decision before presenting G1"
+    },
+    "relative": {
+      "classification": "run_phase",
+      "phase": "plan",
+      "gate": "G1_review",
+      "command": "node .agents/aidlc/scripts/context.mjs golden-task --phase plan",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "plan"
+        }
+      },
+      "reason": "Invalid premature G1 wait; resolve every decision before presenting G1"
+    },
+    "fleet": {
+      "classification": "run_phase",
+      "phase": "plan",
+      "gate": "G1_review",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" phase context golden-task --phase plan",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "plan"
+        }
+      },
+      "reason": "Invalid premature G1 wait; resolve every decision before presenting G1"
+    }
+  },
+  "plan-await-user": {
+    "local": {
+      "classification": "await_user",
+      "phase": "plan",
+      "gate": "G1_review",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" gate approve golden-task --gate G1_review --source <explicit-user-approval> --root \"/golden/root\"",
+      "action": {
+        "op": "gate_approve",
+        "taskId": "golden-task",
+        "args": {
+          "gate": "G1_review",
+          "source": "<explicit-user-approval>"
+        }
+      },
+      "reason": "Explicit human approval is required at G1_review"
+    },
+    "relative": {
+      "classification": "await_user",
+      "phase": "plan",
+      "gate": "G1_review",
+      "command": "node .agents/aidlc/scripts/state.mjs gate approve golden-task --gate G1_review --source <explicit-user-approval>",
+      "action": {
+        "op": "gate_approve",
+        "taskId": "golden-task",
+        "args": {
+          "gate": "G1_review",
+          "source": "<explicit-user-approval>"
+        }
+      },
+      "reason": "Explicit human approval is required at G1_review"
+    },
+    "fleet": {
+      "classification": "await_user",
+      "phase": "plan",
+      "gate": "G1_review",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" gate approve golden-task --gate G1_review --source <explicit-user-approval>",
+      "action": {
+        "op": "gate_approve",
+        "taskId": "golden-task",
+        "args": {
+          "gate": "G1_review",
+          "source": "<explicit-user-approval>"
+        }
+      },
+      "reason": "Explicit human approval is required at G1_review"
+    }
+  },
+  "build-first-ready-item": {
+    "local": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "itemId": "T1",
+      "remainingItems": 2,
+      "command": "node \"/golden/root/.agents/aidlc/scripts/context.mjs\" golden-task --phase build --item T1 --root \"/golden/root\"",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build",
+          "itemId": "T1"
+        }
+      },
+      "reason": "Continue build item T1; 2 actionable item(s) remain before verification, review, and G2"
+    },
+    "relative": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "itemId": "T1",
+      "remainingItems": 2,
+      "command": "node .agents/aidlc/scripts/context.mjs golden-task --phase build --item T1",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build",
+          "itemId": "T1"
+        }
+      },
+      "reason": "Continue build item T1; 2 actionable item(s) remain before verification, review, and G2"
+    },
+    "fleet": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "itemId": "T1",
+      "remainingItems": 2,
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" phase context golden-task --phase build --item T1",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build",
+          "itemId": "T1"
+        }
+      },
+      "reason": "Continue build item T1; 2 actionable item(s) remain before verification, review, and G2"
+    }
+  },
+  "build-in-progress-item-first": {
+    "local": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "itemId": "T2",
+      "remainingItems": 2,
+      "command": "node \"/golden/root/.agents/aidlc/scripts/context.mjs\" golden-task --phase build --item T2 --root \"/golden/root\"",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build",
+          "itemId": "T2"
+        }
+      },
+      "reason": "Continue build item T2; 2 actionable item(s) remain before verification, review, and G2"
+    },
+    "relative": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "itemId": "T2",
+      "remainingItems": 2,
+      "command": "node .agents/aidlc/scripts/context.mjs golden-task --phase build --item T2",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build",
+          "itemId": "T2"
+        }
+      },
+      "reason": "Continue build item T2; 2 actionable item(s) remain before verification, review, and G2"
+    },
+    "fleet": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "itemId": "T2",
+      "remainingItems": 2,
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" phase context golden-task --phase build --item T2",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build",
+          "itemId": "T2"
+        }
+      },
+      "reason": "Continue build item T2; 2 actionable item(s) remain before verification, review, and G2"
+    }
+  },
+  "build-no-dependency-ready-item": {
+    "local": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "No dependency-ready build item: T2 waits for T1"
+    },
+    "relative": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "No dependency-ready build item: T2 waits for T1"
+    },
+    "fleet": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "No dependency-ready build item: T2 waits for T1"
+    }
+  },
+  "build-items-finished": {
+    "local": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "remainingItems": 0,
+      "command": "node \"/golden/root/.agents/aidlc/scripts/context.mjs\" golden-task --phase build --root \"/golden/root\"",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build"
+        }
+      },
+      "reason": "All build items are terminal; continue verification, adversarial review, and G2 preparation"
+    },
+    "relative": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "remainingItems": 0,
+      "command": "node .agents/aidlc/scripts/context.mjs golden-task --phase build",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build"
+        }
+      },
+      "reason": "All build items are terminal; continue verification, adversarial review, and G2 preparation"
+    },
+    "fleet": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "remainingItems": 0,
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" phase context golden-task --phase build",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build"
+        }
+      },
+      "reason": "All build items are terminal; continue verification, adversarial review, and G2 preparation"
+    }
+  },
+  "build-premature-wait-open-item": {
+    "local": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "itemId": "T1",
+      "remainingItems": 1,
+      "command": "node \"/golden/root/.agents/aidlc/scripts/context.mjs\" golden-task --phase build --item T1 --root \"/golden/root\"",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build",
+          "itemId": "T1"
+        }
+      },
+      "reason": "Invalid premature G2 wait; continue build item T1"
+    },
+    "relative": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "itemId": "T1",
+      "remainingItems": 1,
+      "command": "node .agents/aidlc/scripts/context.mjs golden-task --phase build --item T1",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build",
+          "itemId": "T1"
+        }
+      },
+      "reason": "Invalid premature G2 wait; continue build item T1"
+    },
+    "fleet": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "itemId": "T1",
+      "remainingItems": 1,
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" phase context golden-task --phase build --item T1",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build",
+          "itemId": "T1"
+        }
+      },
+      "reason": "Invalid premature G2 wait; continue build item T1"
+    }
+  },
+  "build-premature-wait-no-verification": {
+    "local": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "remainingItems": 0,
+      "command": "node \"/golden/root/.agents/aidlc/scripts/context.mjs\" golden-task --phase build --root \"/golden/root\"",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build"
+        }
+      },
+      "reason": "Invalid premature G2 wait; continue verification and adversarial review before presenting G2"
+    },
+    "relative": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "remainingItems": 0,
+      "command": "node .agents/aidlc/scripts/context.mjs golden-task --phase build",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build"
+        }
+      },
+      "reason": "Invalid premature G2 wait; continue verification and adversarial review before presenting G2"
+    },
+    "fleet": {
+      "classification": "run_phase",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "remainingItems": 0,
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" phase context golden-task --phase build",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "build"
+        }
+      },
+      "reason": "Invalid premature G2 wait; continue verification and adversarial review before presenting G2"
+    }
+  },
+  "build-await-user": {
+    "local": {
+      "classification": "await_user",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" gate approve golden-task --gate G2_codereview --source <explicit-user-approval> --root \"/golden/root\"",
+      "action": {
+        "op": "gate_approve",
+        "taskId": "golden-task",
+        "args": {
+          "gate": "G2_codereview",
+          "source": "<explicit-user-approval>"
+        }
+      },
+      "reason": "Explicit human approval is required at G2_codereview"
+    },
+    "relative": {
+      "classification": "await_user",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "command": "node .agents/aidlc/scripts/state.mjs gate approve golden-task --gate G2_codereview --source <explicit-user-approval>",
+      "action": {
+        "op": "gate_approve",
+        "taskId": "golden-task",
+        "args": {
+          "gate": "G2_codereview",
+          "source": "<explicit-user-approval>"
+        }
+      },
+      "reason": "Explicit human approval is required at G2_codereview"
+    },
+    "fleet": {
+      "classification": "await_user",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" gate approve golden-task --gate G2_codereview --source <explicit-user-approval>",
+      "action": {
+        "op": "gate_approve",
+        "taskId": "golden-task",
+        "args": {
+          "gate": "G2_codereview",
+          "source": "<explicit-user-approval>"
+        }
+      },
+      "reason": "Explicit human approval is required at G2_codereview"
+    }
+  },
+  "build-verify-bound-exhausted": {
+    "local": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "Repair bound exhausted (3+ failed verify cycles in: root); record a durable handoff",
+      "actions": [
+        {
+          "id": "record_handoff",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task handoff golden-task --kind repair_exhausted --reason <summary-of-exhausted-repairs> --source <agent> --root \"/golden/root\"",
+          "action": {
+            "op": "task_handoff",
+            "taskId": "golden-task",
+            "args": {
+              "kind": "repair_exhausted",
+              "reason": "<summary-of-exhausted-repairs>",
+              "source": "<agent>"
+            }
+          }
+        }
+      ]
+    },
+    "relative": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "Repair bound exhausted (3+ failed verify cycles in: root); record a durable handoff",
+      "actions": [
+        {
+          "id": "record_handoff",
+          "command": "node .agents/aidlc/scripts/state.mjs task handoff golden-task --kind repair_exhausted --reason <summary-of-exhausted-repairs> --source <agent>",
+          "action": {
+            "op": "task_handoff",
+            "taskId": "golden-task",
+            "args": {
+              "kind": "repair_exhausted",
+              "reason": "<summary-of-exhausted-repairs>",
+              "source": "<agent>"
+            }
+          }
+        }
+      ]
+    },
+    "fleet": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "Repair bound exhausted (3+ failed verify cycles in: root); record a durable handoff",
+      "actions": [
+        {
+          "id": "record_handoff",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task handoff golden-task --kind repair_exhausted --reason <summary-of-exhausted-repairs> --source <agent>",
+          "action": {
+            "op": "task_handoff",
+            "taskId": "golden-task",
+            "args": {
+              "kind": "repair_exhausted",
+              "reason": "<summary-of-exhausted-repairs>",
+              "source": "<agent>"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "build-review-bound-exhausted": {
+    "local": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "Repair bound exhausted (2 failed review passes); record a durable handoff",
+      "actions": [
+        {
+          "id": "record_handoff",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task handoff golden-task --kind review_exhausted --reason <summary-of-exhausted-repairs> --source <agent> --root \"/golden/root\"",
+          "action": {
+            "op": "task_handoff",
+            "taskId": "golden-task",
+            "args": {
+              "kind": "review_exhausted",
+              "reason": "<summary-of-exhausted-repairs>",
+              "source": "<agent>"
+            }
+          }
+        }
+      ]
+    },
+    "relative": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "Repair bound exhausted (2 failed review passes); record a durable handoff",
+      "actions": [
+        {
+          "id": "record_handoff",
+          "command": "node .agents/aidlc/scripts/state.mjs task handoff golden-task --kind review_exhausted --reason <summary-of-exhausted-repairs> --source <agent>",
+          "action": {
+            "op": "task_handoff",
+            "taskId": "golden-task",
+            "args": {
+              "kind": "review_exhausted",
+              "reason": "<summary-of-exhausted-repairs>",
+              "source": "<agent>"
+            }
+          }
+        }
+      ]
+    },
+    "fleet": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "Repair bound exhausted (2 failed review passes); record a durable handoff",
+      "actions": [
+        {
+          "id": "record_handoff",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task handoff golden-task --kind review_exhausted --reason <summary-of-exhausted-repairs> --source <agent>",
+          "action": {
+            "op": "task_handoff",
+            "taskId": "golden-task",
+            "args": {
+              "kind": "review_exhausted",
+              "reason": "<summary-of-exhausted-repairs>",
+              "source": "<agent>"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "wrap-active": {
+    "local": {
+      "classification": "run_phase",
+      "phase": "wrap",
+      "gate": "none",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/context.mjs\" golden-task --phase wrap --root \"/golden/root\"",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "wrap"
+        }
+      },
+      "reason": "Continue wrap until the next human gate, real blocker, or completion"
+    },
+    "relative": {
+      "classification": "run_phase",
+      "phase": "wrap",
+      "gate": "none",
+      "command": "node .agents/aidlc/scripts/context.mjs golden-task --phase wrap",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "wrap"
+        }
+      },
+      "reason": "Continue wrap until the next human gate, real blocker, or completion"
+    },
+    "fleet": {
+      "classification": "run_phase",
+      "phase": "wrap",
+      "gate": "none",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" phase context golden-task --phase wrap",
+      "action": {
+        "op": "phase_context",
+        "taskId": "golden-task",
+        "args": {
+          "phase": "wrap"
+        }
+      },
+      "reason": "Continue wrap until the next human gate, real blocker, or completion"
+    }
+  },
+  "wrap-invalid-wait": {
+    "local": {
+      "classification": "run_phase",
+      "phase": "wrap",
+      "gate": "none",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task status golden-task --status active --root \"/golden/root\"",
+      "action": {
+        "op": "task_status",
+        "taskId": "golden-task",
+        "args": {
+          "status": "active"
+        }
+      },
+      "reason": "Recover invalid wait at a gateless wrap phase before continuing wrap"
+    },
+    "relative": {
+      "classification": "run_phase",
+      "phase": "wrap",
+      "gate": "none",
+      "command": "node .agents/aidlc/scripts/state.mjs task status golden-task --status active",
+      "action": {
+        "op": "task_status",
+        "taskId": "golden-task",
+        "args": {
+          "status": "active"
+        }
+      },
+      "reason": "Recover invalid wait at a gateless wrap phase before continuing wrap"
+    },
+    "fleet": {
+      "classification": "run_phase",
+      "phase": "wrap",
+      "gate": "none",
+      "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task status golden-task --status active",
+      "action": {
+        "op": "task_status",
+        "taskId": "golden-task",
+        "args": {
+          "status": "active"
+        }
+      },
+      "reason": "Recover invalid wait at a gateless wrap phase before continuing wrap"
+    }
+  },
+  "paused": {
+    "local": {
+      "classification": "blocked",
+      "phase": "plan",
+      "gate": "G1_review",
+      "reason": "Task is paused",
+      "actions": [
+        {
+          "id": "resume",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task status golden-task --status active --root \"/golden/root\"",
+          "action": {
+            "op": "task_status",
+            "taskId": "golden-task",
+            "args": {
+              "status": "active"
+            }
+          }
+        },
+        {
+          "id": "record_handoff",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task handoff golden-task --kind <kind> --reason <reason> --source <source> --root \"/golden/root\"",
+          "action": {
+            "op": "task_handoff",
+            "taskId": "golden-task",
+            "args": {
+              "kind": "<kind>",
+              "reason": "<reason>",
+              "source": "<source>"
+            }
+          }
+        }
+      ]
+    },
+    "relative": {
+      "classification": "blocked",
+      "phase": "plan",
+      "gate": "G1_review",
+      "reason": "Task is paused",
+      "actions": [
+        {
+          "id": "resume",
+          "command": "node .agents/aidlc/scripts/state.mjs task status golden-task --status active",
+          "action": {
+            "op": "task_status",
+            "taskId": "golden-task",
+            "args": {
+              "status": "active"
+            }
+          }
+        },
+        {
+          "id": "record_handoff",
+          "command": "node .agents/aidlc/scripts/state.mjs task handoff golden-task --kind <kind> --reason <reason> --source <source>",
+          "action": {
+            "op": "task_handoff",
+            "taskId": "golden-task",
+            "args": {
+              "kind": "<kind>",
+              "reason": "<reason>",
+              "source": "<source>"
+            }
+          }
+        }
+      ]
+    },
+    "fleet": {
+      "classification": "blocked",
+      "phase": "plan",
+      "gate": "G1_review",
+      "reason": "Task is paused",
+      "actions": [
+        {
+          "id": "resume",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task status golden-task --status active",
+          "action": {
+            "op": "task_status",
+            "taskId": "golden-task",
+            "args": {
+              "status": "active"
+            }
+          }
+        },
+        {
+          "id": "record_handoff",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task handoff golden-task --kind <kind> --reason <reason> --source <source>",
+          "action": {
+            "op": "task_handoff",
+            "taskId": "golden-task",
+            "args": {
+              "kind": "<kind>",
+              "reason": "<reason>",
+              "source": "<source>"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "handoff-in-plan": {
+    "local": {
+      "classification": "blocked",
+      "phase": "plan",
+      "gate": "G1_review",
+      "reason": "Design no longer fits",
+      "actions": [
+        {
+          "id": "create_successor",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task create <new-task-id> --title <title> --root \"/golden/root\"",
+          "action": {
+            "op": "task_create",
+            "taskId": "<new-task-id>",
+            "args": {
+              "title": "<title>"
+            }
+          }
+        },
+        {
+          "id": "supersede",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task supersede golden-task --successor <new-task-id> --reason <reason> --source <explicit-user-request> --root \"/golden/root\"",
+          "action": {
+            "op": "task_supersede",
+            "taskId": "golden-task",
+            "args": {
+              "successor": "<new-task-id>",
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        },
+        {
+          "id": "close",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task close golden-task --reason <reason> --source <explicit-user-request> --root \"/golden/root\"",
+          "action": {
+            "op": "task_close",
+            "taskId": "golden-task",
+            "args": {
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        }
+      ]
+    },
+    "relative": {
+      "classification": "blocked",
+      "phase": "plan",
+      "gate": "G1_review",
+      "reason": "Design no longer fits",
+      "actions": [
+        {
+          "id": "create_successor",
+          "command": "node .agents/aidlc/scripts/state.mjs task create <new-task-id> --title <title>",
+          "action": {
+            "op": "task_create",
+            "taskId": "<new-task-id>",
+            "args": {
+              "title": "<title>"
+            }
+          }
+        },
+        {
+          "id": "supersede",
+          "command": "node .agents/aidlc/scripts/state.mjs task supersede golden-task --successor <new-task-id> --reason <reason> --source <explicit-user-request>",
+          "action": {
+            "op": "task_supersede",
+            "taskId": "golden-task",
+            "args": {
+              "successor": "<new-task-id>",
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        },
+        {
+          "id": "close",
+          "command": "node .agents/aidlc/scripts/state.mjs task close golden-task --reason <reason> --source <explicit-user-request>",
+          "action": {
+            "op": "task_close",
+            "taskId": "golden-task",
+            "args": {
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        }
+      ]
+    },
+    "fleet": {
+      "classification": "blocked",
+      "phase": "plan",
+      "gate": "G1_review",
+      "reason": "Design no longer fits",
+      "actions": [
+        {
+          "id": "create_successor",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task create <new-task-id> --title <title>",
+          "action": {
+            "op": "task_create",
+            "taskId": "<new-task-id>",
+            "args": {
+              "title": "<title>"
+            }
+          }
+        },
+        {
+          "id": "supersede",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task supersede golden-task --successor <new-task-id> --reason <reason> --source <explicit-user-request>",
+          "action": {
+            "op": "task_supersede",
+            "taskId": "golden-task",
+            "args": {
+              "successor": "<new-task-id>",
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        },
+        {
+          "id": "close",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task close golden-task --reason <reason> --source <explicit-user-request>",
+          "action": {
+            "op": "task_close",
+            "taskId": "golden-task",
+            "args": {
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "handoff-in-build": {
+    "local": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "Design no longer fits",
+      "actions": [
+        {
+          "id": "reopen_g1",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task reopen golden-task --to plan --reason <reason> --source <explicit-user-request> --root \"/golden/root\"",
+          "action": {
+            "op": "task_reopen",
+            "taskId": "golden-task",
+            "args": {
+              "to": "plan",
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        },
+        {
+          "id": "create_successor",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task create <new-task-id> --title <title> --root \"/golden/root\"",
+          "action": {
+            "op": "task_create",
+            "taskId": "<new-task-id>",
+            "args": {
+              "title": "<title>"
+            }
+          }
+        },
+        {
+          "id": "supersede",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task supersede golden-task --successor <new-task-id> --reason <reason> --source <explicit-user-request> --root \"/golden/root\"",
+          "action": {
+            "op": "task_supersede",
+            "taskId": "golden-task",
+            "args": {
+              "successor": "<new-task-id>",
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        },
+        {
+          "id": "close",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/state.mjs\" task close golden-task --reason <reason> --source <explicit-user-request> --root \"/golden/root\"",
+          "action": {
+            "op": "task_close",
+            "taskId": "golden-task",
+            "args": {
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        }
+      ]
+    },
+    "relative": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "Design no longer fits",
+      "actions": [
+        {
+          "id": "reopen_g1",
+          "command": "node .agents/aidlc/scripts/state.mjs task reopen golden-task --to plan --reason <reason> --source <explicit-user-request>",
+          "action": {
+            "op": "task_reopen",
+            "taskId": "golden-task",
+            "args": {
+              "to": "plan",
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        },
+        {
+          "id": "create_successor",
+          "command": "node .agents/aidlc/scripts/state.mjs task create <new-task-id> --title <title>",
+          "action": {
+            "op": "task_create",
+            "taskId": "<new-task-id>",
+            "args": {
+              "title": "<title>"
+            }
+          }
+        },
+        {
+          "id": "supersede",
+          "command": "node .agents/aidlc/scripts/state.mjs task supersede golden-task --successor <new-task-id> --reason <reason> --source <explicit-user-request>",
+          "action": {
+            "op": "task_supersede",
+            "taskId": "golden-task",
+            "args": {
+              "successor": "<new-task-id>",
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        },
+        {
+          "id": "close",
+          "command": "node .agents/aidlc/scripts/state.mjs task close golden-task --reason <reason> --source <explicit-user-request>",
+          "action": {
+            "op": "task_close",
+            "taskId": "golden-task",
+            "args": {
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        }
+      ]
+    },
+    "fleet": {
+      "classification": "blocked",
+      "phase": "build",
+      "gate": "G2_codereview",
+      "reason": "Design no longer fits",
+      "actions": [
+        {
+          "id": "reopen_g1",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task reopen golden-task --to plan --reason <reason> --source <explicit-user-request>",
+          "action": {
+            "op": "task_reopen",
+            "taskId": "golden-task",
+            "args": {
+              "to": "plan",
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        },
+        {
+          "id": "create_successor",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task create <new-task-id> --title <title>",
+          "action": {
+            "op": "task_create",
+            "taskId": "<new-task-id>",
+            "args": {
+              "title": "<title>"
+            }
+          }
+        },
+        {
+          "id": "supersede",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task supersede golden-task --successor <new-task-id> --reason <reason> --source <explicit-user-request>",
+          "action": {
+            "op": "task_supersede",
+            "taskId": "golden-task",
+            "args": {
+              "successor": "<new-task-id>",
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        },
+        {
+          "id": "close",
+          "command": "node \"/golden/root/.agents/aidlc/scripts/remote-state.mjs\" task close golden-task --reason <reason> --source <explicit-user-request>",
+          "action": {
+            "op": "task_close",
+            "taskId": "golden-task",
+            "args": {
+              "reason": "<reason>",
+              "source": "<explicit-user-request>"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "closed": {
+    "local": {
+      "classification": "terminal",
+      "phase": "plan",
+      "gate": "G1_review",
+      "outcome": "closed",
+      "reason": "No longer needed"
+    },
+    "relative": {
+      "classification": "terminal",
+      "phase": "plan",
+      "gate": "G1_review",
+      "outcome": "closed",
+      "reason": "No longer needed"
+    },
+    "fleet": {
+      "classification": "terminal",
+      "phase": "plan",
+      "gate": "G1_review",
+      "outcome": "closed",
+      "reason": "No longer needed"
+    }
+  },
+  "superseded": {
+    "local": {
+      "classification": "terminal",
+      "phase": "plan",
+      "gate": "G1_review",
+      "outcome": "superseded",
+      "successorTaskId": "golden-successor",
+      "reason": "Replaced"
+    },
+    "relative": {
+      "classification": "terminal",
+      "phase": "plan",
+      "gate": "G1_review",
+      "outcome": "superseded",
+      "successorTaskId": "golden-successor",
+      "reason": "Replaced"
+    },
+    "fleet": {
+      "classification": "terminal",
+      "phase": "plan",
+      "gate": "G1_review",
+      "outcome": "superseded",
+      "successorTaskId": "golden-successor",
+      "reason": "Replaced"
+    }
+  },
+  "done": {
+    "local": {
+      "classification": "complete",
+      "phase": "done",
+      "gate": "none",
+      "reason": "Task is complete"
+    },
+    "relative": {
+      "classification": "complete",
+      "phase": "done",
+      "gate": "none",
+      "reason": "Task is complete"
+    },
+    "fleet": {
+      "classification": "complete",
+      "phase": "done",
+      "gate": "none",
+      "reason": "Task is complete"
+    }
+  }
+}
