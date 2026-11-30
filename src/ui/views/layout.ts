@@ -7,10 +7,11 @@ import { LOOP_MODE, UI_BODY_LIMIT_BYTES, type WorkflowState } from "../../model.
 import { scriptLoadOrder, scriptTag, stylesheetTag, type ClientScript } from "../assets.js";
 import { daemonHealth, daemonStatus, type DaemonError } from "../daemon.js";
 import { pendingFeedback } from "../data.js";
+import { headScriptTags } from "../head-scripts.js";
 import { escapeHtml } from "../http.js";
 import { isWaitingAtGate } from "../task-state.js";
 import type { UiAuthorityMode } from "../options.js";
-import { LIVE_REGION, LOG_FILTER, OPEN_CARDS, STORAGE_KEY, THEME, VIEW_MODE } from "../ui-constants.js";
+import { LIVE_REGION, LOG_FILTER, OPEN_CARDS, THEME } from "../ui-constants.js";
 import { feedbackPill, gateLabel, pill, relativeTime } from "./components.js";
 
 /** `task` marks a task detail page: live updates refresh that task's regions. The
@@ -26,8 +27,7 @@ export const pageHead = (title: string, task = ""): string => `<!doctype html>
 <meta name="color-scheme" content="light dark">
 ${stylesheetTag("bulma")}
 ${stylesheetTag("dashboard")}
-<script>try { document.documentElement.setAttribute("data-view", localStorage.getItem("${STORAGE_KEY.VIEW}") === "${VIEW_MODE.LIST}" ? "${VIEW_MODE.LIST}" : "${VIEW_MODE.KANBAN}"); } catch (error) { /* storage disabled */ }</script>
-<script>try { const theme = JSON.parse(localStorage.getItem("${STORAGE_KEY.SETTINGS}") || "{}").theme; if (theme === "${THEME.LIGHT}" || theme === "${THEME.DARK}") document.documentElement.setAttribute("data-theme", theme); } catch (error) { /* storage disabled or malformed */ }</script>
+${headScriptTags()}
 </head>
 <body${task ? ` data-task="${escapeHtml(task)}"` : ""} data-notify-page="${NOTIFY_PAGE}">`;
 

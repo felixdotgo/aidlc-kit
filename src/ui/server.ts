@@ -12,11 +12,11 @@ import {
 } from "./handlers/api.js";
 import { assetPage, changesPage, dashboardPage, docsPage, matchAsset, matchDocs, taskFragment, taskPage } from "./handlers/pages.js";
 import { createUiAuthority } from "./authority-factory.js";
-import { BadRequest, HTTP_STATUS, sendJson } from "./http.js";
+import { BadRequest, HTTP_STATUS, SECURITY_HEADERS, sendJson } from "./http.js";
 import { errorFields, LOG_LEVEL, logEvent, logServerError, noteResponseError } from "./log.js";
 import { resolveUiMode, type UiOptions } from "./options.js";
 import { artifactSubpath, containerLogSubpath, exact, gateSubpath, prefixed, taskSubpath, type Route } from "./routing.js";
-import { requestAllowed } from "./security.js";
+import { createWriteToken, requestAllowed, WRITE_TOKEN_PARAM, writeTokenAllowed, writeTokenCookie, writeTokenMatches } from "./security.js";
 import { streamEvents } from "./sse.js";
 
 export { exact, prefixed, taskSubpath, type Route, type RouteContext, type RouteParams } from "./routing.js";
@@ -51,8 +51,34 @@ export const ROUTES: Route[] = [
   { method: "POST", match: exact("/api/gate/approve"), handle: withTask(approveAction) },
 ];
 
+/** Redirect after storing the write token: the browser re-requests the page with `GET` and without the token in the URL. */
+const SEE_OTHER = 303;
+
+/** Per-server secrets the handler needs beyond `UiOptions`. */
+export interface UiHandlerSecrets {
+  /** Required on state-changing requests when set (a dashboard bound beyond loopback); see ./security.ts. */
+  writeToken?: string | undefined;
+}
+
+/**
+ * Handles `?token=<value>` on a read request: a valid token is stored in a cookie and the browser is redirected to the
+ * same URL without it; a wrong one is refused. Returns true when the response was sent.
+ */
+const acceptWriteToken = (token: string, url: URL, res: ServerResponse): boolean => {
+  const presented = url.searchParams.get(WRITE_TOKEN_PARAM);
+  if (presented === null) return false;
+  if (!writeTokenMatches(token, presented)) {
+    sendJson(res, HTTP_STATUS.FORBIDDEN, { ok: false, error: "Dashboard token is not valid" });
+    return true;
+  }
+  url.searchParams.delete(WRITE_TOKEN_PARAM);
+  res.writeHead(SEE_OTHER, { ...SECURITY_HEADERS, location: `${url.pathname}${url.search}`, "set-cookie": writeTokenCookie(token), "cache-control": "no-store" });
+  res.end();
+  return true;
+};
+
 /** Builds the request handler for the UI server (exported for unit tests). */
-export const createUiHandler = (options: UiOptions): (req: IncomingMessage, res: ServerResponse) => void => {
+export const createUiHandler = (options: UiOptions, secrets: UiHandlerSecrets = {}): (req: IncomingMessage, res: ServerResponse) => void => {
   return (req, res) => {
     const url = new URL(req.url ?? "/", `http://${options.host || "localhost"}`);
     const method = req.method ?? "GET";
@@ -60,6 +86,9 @@ export const createUiHandler = (options: UiOptions): (req: IncomingMessage, res:
     res.on("finish", () => { if (res.statusCode >= HTTP_STATUS.INTERNAL_ERROR) logServerError(res, method, path); });
     const guard = requestAllowed(options, req);
     if (!guard.ok) return sendJson(res, HTTP_STATUS.FORBIDDEN, { ok: false, error: guard.error });
+    const tokenGuard = writeTokenAllowed(secrets.writeToken, req);
+    if (!tokenGuard.ok) return sendJson(res, HTTP_STATUS.FORBIDDEN, { ok: false, error: tokenGuard.error });
+    if (secrets.writeToken !== undefined && method === "GET" && acceptWriteToken(secrets.writeToken, url, res)) return;
 
     void (async () => {
       try {
@@ -84,18 +113,26 @@ export const createUiHandler = (options: UiOptions): (req: IncomingMessage, res:
   };
 };
 
-/** Starts the UI HTTP server and resolves once it is listening. */
-export const startUiServer = (options: UiOptions): Promise<{ server: Server; port: number }> =>
+/**
+ * Starts the UI HTTP server and resolves once it is listening. `writeToken` is set when the dashboard is bound beyond
+ * loopback: state-changing requests then need it, and the caller should show the user how to present it.
+ */
+export const startUiServer = (options: UiOptions): Promise<{ server: Server; port: number; writeToken?: string }> =>
   new Promise((resolveServer, reject) => {
     const mode = options.mode ?? resolveUiMode(options.root);
     const reviewerToken = options.reviewerToken ?? (mode === LOOP_MODE.FLEET ? process.env[ENV.AIDLC_FLEET_REVIEWER_TOKEN] || undefined : undefined);
     const resolved: UiOptions = { ...options, mode, ...(reviewerToken ? { reviewerToken } : {}) };
-    const server = createServer(createUiHandler({ ...resolved, authority: createUiAuthority(resolved) }));
+    const writeToken = createWriteToken(options.host);
+    const server = createServer(createUiHandler({ ...resolved, authority: createUiAuthority(resolved) }, { writeToken }));
     server.once("error", reject);
     server.listen(options.port, options.host, () => {
       const address = server.address();
       const port = typeof address === "object" && address !== null ? address.port : options.port;
-      resolveServer({ server, port });
+      if (writeToken !== undefined) {
+        // The launcher prints the dashboard URL; this line tells the user how to gain write access from a browser.
+        process.stderr.write(`Dashboard is reachable from other machines: approving or starting work needs a token. Open the dashboard once with ?${WRITE_TOKEN_PARAM}=${writeToken}\n`);
+      }
+      resolveServer({ server, port, ...(writeToken === undefined ? {} : { writeToken }) });
     });
   });
 

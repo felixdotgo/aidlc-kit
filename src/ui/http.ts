@@ -1,22 +1,53 @@
 /** HTTP response helpers, HTML escaping, and request-body parsing. */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HTTP_STATUS, UI_BODY_LIMIT_BYTES } from "../model.js";
+import { HEAD_SCRIPT_CSP_SOURCES } from "./head-scripts.js";
 
 export { HTTP_STATUS };
 
-export const sendJson = (res: ServerResponse, status: number, body: unknown): void => {
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+/**
+ * Content-Security-Policy of every response. Scripts come only from this server plus the hashed inline head scripts,
+ * so markup injected into a rendered artifact cannot run code; `frame-ancestors 'none'` stops another site from
+ * framing the dashboard to trick a click. Inline `style` attributes are still allowed because a few views use them.
+ */
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  `script-src 'self' ${HEAD_SCRIPT_CSP_SOURCES.join(" ")}`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+].join("; ");
+
+/** Headers sent with every dashboard response (documents, JSON and static assets alike). */
+export const SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  "content-security-policy": CONTENT_SECURITY_POLICY,
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+});
+
+const NO_STORE = "no-store";
+const ASSET_CACHE_CONTROL = "public, max-age=3600";
+
+/** Response headers for `contentType`, with the security headers always included. */
+export const responseHeaders = (contentType: string, cacheControl: string = NO_STORE): Record<string, string> =>
+  ({ ...SECURITY_HEADERS, "content-type": contentType, "cache-control": cacheControl });
+
+export const sendJson = (res: ServerResponse, status: number, body: unknown, extraHeaders: Readonly<Record<string, string>> = {}): void => {
+  res.writeHead(status, { ...responseHeaders("application/json; charset=utf-8"), ...extraHeaders });
   res.end(JSON.stringify(body));
 };
 
 export const sendHtml = (res: ServerResponse, body: string, status: number = HTTP_STATUS.OK): void => {
-  res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  res.writeHead(status, responseHeaders("text/html; charset=utf-8"));
   res.end(body);
 };
 
 /** Static assets (CSS, client JS) are cacheable; script URLs carry a content hash to bust upgrades. */
 export const sendAsset = (res: ServerResponse, contentType: string, body: string): void => {
-  res.writeHead(HTTP_STATUS.OK, { "content-type": contentType, "cache-control": "public, max-age=3600" });
+  res.writeHead(HTTP_STATUS.OK, responseHeaders(contentType, ASSET_CACHE_CONTROL));
   res.end(body);
 };
 

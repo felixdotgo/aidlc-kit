@@ -1,10 +1,27 @@
 /** Markdown renderer (minimal, escaping-first, no runtime dependency). */
 import { escapeHtml } from "./http.js";
 
-const safeUrl = (raw: string): string => {
-  const url = raw.trim();
-  const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(url);
-  if (scheme && !/^(https?|mailto)$/i.test(scheme[1] ?? "")) return "#";
+/** Characters a browser strips or ignores before resolving a URL: C0 controls, space and DEL. */
+const URL_IGNORED_CHARACTERS = /[\x00-\x20\x7f]/g;
+const URL_SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
+const ALLOWED_LINK_SCHEME = /^(https?|mailto)$/i;
+/** Target of a link whose scheme is not allowed. */
+const BLOCKED_LINK_TARGET = "#";
+const HTML_ENTITIES: Readonly<Record<string, string>> = Object.freeze({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" });
+const HTML_ENTITY = /&(?:amp|lt|gt|quot|#39);/g;
+
+/** Reverses `escapeHtml` (the link target reaches `safeUrl` already escaped with the rest of the line). */
+const unescapeHtml = (value: string): string => value.replace(HTML_ENTITY, (entity) => HTML_ENTITIES[entity] ?? entity);
+
+/**
+ * The `href` for a Markdown link, taken from the already-escaped inline text. The scheme is checked on the URL as a
+ * browser reads it (ignored characters removed), so a control character cannot hide `javascript:`; the result is
+ * escaped exactly once.
+ */
+const safeUrl = (escaped: string): string => {
+  const url = unescapeHtml(escaped).replace(URL_IGNORED_CHARACTERS, "");
+  const scheme = URL_SCHEME.exec(url);
+  if (scheme && !ALLOWED_LINK_SCHEME.test(scheme[1] ?? "")) return BLOCKED_LINK_TARGET;
   return escapeHtml(url);
 };
 

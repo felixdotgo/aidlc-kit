@@ -21,11 +21,27 @@
  *   on every `POST` (see `assets/ui/common.js` `post()`).
  *
  * `GET`/`HEAD`/`OPTIONS` are read-only and pass with just the Host check.
+ *
+ * Those checks only describe the shape of a request, so a machine on the same network can forge all of them. When the
+ * dashboard is bound to anything but loopback it therefore also requires a **write token** on every state-changing
+ * request: a random value created at start-up and printed once with the dashboard URL. Opening `/?token=<value>`
+ * stores it in an `HttpOnly`, `SameSite=Strict` cookie; non-browser clients may send it in `x-aidlc-token` instead.
+ * A loopback bind needs no token.
  */
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { UiOptions } from "./options.js";
 
-const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
+const DEFAULT_BIND_HOST = "127.0.0.1";
+const LOOPBACK_HOSTS = [DEFAULT_BIND_HOST, "localhost", "[::1]"];
+const LOOPBACK_BIND_HOSTS = new Set([...LOOPBACK_HOSTS, "::1"]);
+const WRITE_TOKEN_BYTES = 32;
+/** Query parameter that carries the write token on the first visit. */
+export const WRITE_TOKEN_PARAM = "token";
+/** Cookie that carries the write token afterwards. */
+export const WRITE_TOKEN_COOKIE = "aidlc_ui_token";
+/** Header alternative to the cookie for non-browser clients. */
+export const WRITE_TOKEN_HEADER = "x-aidlc-token";
 /** Methods that never change state and therefore need only the Host check. */
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** `host:port` forms that are not DNS names: IPv4, bracketed IPv6, or `localhost`. */
@@ -37,7 +53,7 @@ export const REQUEST_HEADER = "x-aidlc-request";
 export const requestAllowed = (options: Pick<UiOptions, "host" | "allowedOrigins">, req: IncomingMessage): { ok: true } | { ok: false; error: string } => {
   const host = String(req.headers.host ?? "").toLowerCase();
   const port = req.socket?.localPort;
-  const bind = (options.host || "127.0.0.1").toLowerCase();
+  const bind = (options.host || DEFAULT_BIND_HOST).toLowerCase();
   const wildcard = bind === "0.0.0.0" || bind === "::" || bind === "[::]";
   if (!wildcard) {
     const named = bind.includes(":") && !bind.startsWith("[") ? `[${bind}]` : bind;
@@ -58,4 +74,44 @@ export const requestAllowed = (options: Pick<UiOptions, "host" | "allowedOrigins
   if (typeof site === "string" && site !== "same-origin" && site !== "none") return { ok: false, error: "Cross-site request rejected" };
   if (req.headers[REQUEST_HEADER] === undefined) return { ok: false, error: `Request rejected: missing ${REQUEST_HEADER} header` };
   return { ok: true };
+};
+
+/** True when `host` (a bind address) is reachable only from this machine. */
+export const isLoopbackBind = (host: string | undefined): boolean => LOOPBACK_BIND_HOSTS.has((host || DEFAULT_BIND_HOST).toLowerCase());
+
+/** A new write token for a dashboard bound beyond loopback; `undefined` for a loopback bind, which needs none. */
+export const createWriteToken = (host: string | undefined): string | undefined =>
+  isLoopbackBind(host) ? undefined : randomBytes(WRITE_TOKEN_BYTES).toString("base64url");
+
+const sameToken = (expected: string, candidate: string | undefined): boolean => {
+  if (candidate === undefined) return false;
+  const left = Buffer.from(expected);
+  const right = Buffer.from(candidate);
+  return left.length === right.length && timingSafeEqual(left, right);
+};
+
+const cookieValue = (header: string | undefined, name: string): string | undefined => {
+  for (const pair of (header ?? "").split(";")) {
+    const separator = pair.indexOf("=");
+    if (separator > 0 && pair.slice(0, separator).trim() === name) return pair.slice(separator + 1).trim();
+  }
+  return undefined;
+};
+
+/** True when `candidate` is the dashboard's write token (constant-time comparison). */
+export const writeTokenMatches = (token: string, candidate: string | null | undefined): boolean => sameToken(token, candidate ?? undefined);
+
+/** `Set-Cookie` value that stores the write token for this browser. */
+export const writeTokenCookie = (token: string): string => `${WRITE_TOKEN_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict`;
+
+/**
+ * The write-token guard: with a token configured, every state-changing request must carry it (cookie or header).
+ * Read-only methods and dashboards without a token (loopback bind) always pass.
+ */
+export const writeTokenAllowed = (token: string | undefined, req: IncomingMessage): { ok: true } | { ok: false; error: string } => {
+  if (token === undefined || READ_METHODS.has((req.method ?? "GET").toUpperCase())) return { ok: true };
+  const header = req.headers[WRITE_TOKEN_HEADER];
+  const presented = typeof header === "string" ? header : cookieValue(req.headers.cookie, WRITE_TOKEN_COOKIE);
+  if (sameToken(token, presented)) return { ok: true };
+  return { ok: false, error: `Write access needs the dashboard token: open the dashboard once with ?${WRITE_TOKEN_PARAM}=<token> (printed at start-up)` };
 };
