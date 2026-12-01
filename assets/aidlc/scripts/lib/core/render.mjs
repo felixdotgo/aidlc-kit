@@ -38,11 +38,21 @@ const COMBINED_CONFIRMATION_META = Object.freeze({
 /** Gates a combined small-track confirmation approves. */
 const COMBINED_CONFIRMATION_GATES = Object.freeze([GATE.G0_CONFIRM, GATE.G1_REVIEW]);
 
+/** Line terminators and control characters that would let a free-text value start a new markdown line. */
+const LINE_BREAK_RUN = /[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g;
+
+/**
+ * Free text interpolated into a workplan line: every run of line breaks/control characters becomes one space so the value
+ * stays on its line and cannot forge a heading, list entry or callout. Ordinary single-line text is returned unchanged
+ * (no escaping, no trimming), so normal workplans render exactly as before.
+ */
+const singleLine = (value) => String(value).replace(LINE_BREAK_RUN, " ");
+
 /** The ` — owns: … · after: … · requires: …` suffix of a workplan item line (empty when it has none of them). */
 export const workplanScope = (item) => {
   const parts = [
-    item.ownedPaths?.length ? `owns: ${item.ownedPaths.join(", ")}` : "",
-    item.dependsOn?.length ? `after: ${item.dependsOn.join(", ")}` : "",
+    item.ownedPaths?.length ? `owns: ${singleLine(item.ownedPaths.join(", "))}` : "",
+    item.dependsOn?.length ? `after: ${singleLine(item.dependsOn.join(", "))}` : "",
     item.requires?.length ? `requires: ${item.requires.join(", ")}` : ""
   ].filter(Boolean);
   return parts.length ? ` — ${parts.join(" · ")}` : "";
@@ -53,7 +63,7 @@ const decisionLines = (task) => {
   return task.decisions
     .map((item) => {
       const checked = item.status === DECISION_STATUS.APPROVED ? "x" : " ";
-      return `- [${checked}] ${item.id} — ${item.label}${item.resolution ? ` — ${item.resolution}` : ""}`;
+      return `- [${checked}] ${singleLine(item.id)} — ${singleLine(item.label)}${item.resolution ? ` — ${singleLine(item.resolution)}` : ""}`;
     })
     .join("\n");
 };
@@ -65,23 +75,23 @@ const itemMark = (item) => {
 
 const itemLines = (task) => {
   if (!task.tasks.length) return "- None";
-  return task.tasks.map((item) => `- [${itemMark(item)}] ${item.id} — ${item.label}${workplanScope(item)}`).join("\n");
+  return task.tasks.map((item) => `- [${itemMark(item)}] ${singleLine(item.id)} — ${singleLine(item.label)}${workplanScope(item)}`).join("\n");
 };
 
 const lifecycleLines = (task) => {
   return [
-    `- Status: \`${task.status}\``,
-    task.handoff ? `- Handoff: \`${task.handoff.kind}\` — ${task.handoff.reason}` : "",
-    task.closure ? `- Closure: ${task.closure.reason}` : "",
-    task.predecessorTaskId ? `- Predecessor: \`${task.predecessorTaskId}\`` : "",
-    task.successorTaskId ? `- Successor: \`${task.successorTaskId}\`` : "",
-    task.lessonDisposition ? `- Lessons: \`${task.lessonDisposition.status}\`` : ""
+    `- Status: \`${singleLine(task.status)}\``,
+    task.handoff ? `- Handoff: \`${singleLine(task.handoff.kind)}\` — ${singleLine(task.handoff.reason)}` : "",
+    task.closure ? `- Closure: ${singleLine(task.closure.reason)}` : "",
+    task.predecessorTaskId ? `- Predecessor: \`${singleLine(task.predecessorTaskId)}\`` : "",
+    task.successorTaskId ? `- Successor: \`${singleLine(task.successorTaskId)}\`` : "",
+    task.lessonDisposition ? `- Lessons: \`${singleLine(task.lessonDisposition.status)}\`` : ""
   ].filter(Boolean).join("\n");
 };
 
 /** Markdown workplan generated from a task's canonical state. */
 export const renderWorkplan = (task) => {
-  return `# Workplan — ${task.title} (\`${task.id}\`)\n\n> Generated from canonical JSON state.\n\n`
+  return `# Workplan — ${singleLine(task.title)} (\`${singleLine(task.id)}\`)\n\n> Generated from canonical JSON state.\n\n`
     + `## Lifecycle\n${lifecycleLines(task)}\n\n`
     + `## 🧩 Decisions (Approve plan — before implementation)\n${decisionLines(task)}\n\n`
     + `## 🧩 Tasks (Review implementation — work items)\n${itemLines(task)}\n`;
