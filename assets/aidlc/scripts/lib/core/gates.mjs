@@ -204,14 +204,31 @@ const artifactContent = (root, path) => {
   }
 };
 
+const noteDiagnostic = (level, code, message) => ({ level, code, message });
+
+/** Notes for an artifact written to the plain task folder: moved (info) or older and ignored (warning); neither blocks a gate. */
+const adoptionDiagnostics = (result) => {
+  if (result.moved) {
+    return [noteDiagnostic(DIAGNOSTIC_LEVEL.INFO, DIAGNOSTIC_CODE.ARTIFACT_MOVED, `${result.from} was moved to ${result.to}; edit it there`)];
+  }
+  if (result.stray) {
+    return [noteDiagnostic(
+      DIAGNOSTIC_LEVEL.WARN,
+      DIAGNOSTIC_CODE.ARTIFACT_STRAY,
+      `${result.plain} is older than ${result.recorded} and is ignored; edit ${result.recorded}`
+    )];
+  }
+  return [];
+};
+
 const artifactDiagnostics = (root, task, names) => names.flatMap((name) => {
   const path = task.artifacts[name];
   if (!path) return [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_REFERENCE, `${name} artifact is not referenced`)];
   try {
-    adoptMisplacedArtifact(root, task.id, path);
+    const notes = adoptionDiagnostics(adoptMisplacedArtifact(root, task.id, path, (rel) => safeArtifactTarget(root, rel)));
     return existsSync(safeArtifactTarget(root, path))
-      ? []
-      : [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_MISSING, `${path} does not exist`)];
+      ? notes
+      : [...notes, errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_MISSING, `${path} does not exist`)];
   } catch (error) {
     return [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_UNSAFE, error instanceof Error ? error.message : String(error))];
   }

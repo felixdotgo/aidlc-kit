@@ -18,16 +18,24 @@ export const taskDirNames = (root) => {
   try { return readdirSync(tasksRoot(root)).sort(); } catch (error) { if (error?.code === ENOENT) return []; throw error; }
 };
 
-const dirNameAmong = (names, taskId) => {
-  if (names.includes(taskId)) return taskId;
-  return names.find((name) => TASK_DIR_STAMP_PATTERN.test(name) && taskIdOfDirName(name) === taskId) ?? taskId;
+/** True for a real directory (a symlink never counts). */
+const isRealDir = (path) => {
+  try { return lstatSync(path).isDirectory(); } catch (error) { if (error?.code === ENOENT) return false; throw error; }
 };
 
-/** Directory name of `taskId`: the one named exactly like the id, else the `<stamp>-<id>` one, else the id (nothing exists yet). */
-export const resolveTaskDirName = (root, taskId) => {
-  if (entryExists(join(tasksRoot(root), taskId))) return taskId;
-  return dirNameAmong(taskDirNames(root), taskId);
-};
+/** `<stamp>-<id>` directories of `taskId`, oldest stamp first; only real directories (not symlinks) count. */
+const stampedDirNames = (root, names, taskId) => names
+  .filter((name) => TASK_DIR_STAMP_PATTERN.test(name) && taskIdOfDirName(name) === taskId && isRealDir(join(tasksRoot(root), name)))
+  .sort();
+
+/**
+ * The one lookup rule: the newest `<stamp>-<id>` directory (lexicographically last), else the directory named exactly like
+ * the id, else the id (nothing exists yet). `names` are the directory names under the tasks directory.
+ */
+const dirNameAmong = (root, names, taskId) => stampedDirNames(root, names, taskId).at(-1) ?? taskId;
+
+/** Directory name of `taskId`: the newest `<stamp>-<id>` one, else the one named exactly like the id, else the id (nothing exists yet). */
+export const resolveTaskDirName = (root, taskId) => dirNameAmong(root, taskDirNames(root), taskId);
 /** Absolute task directory of `taskId`. */
 export const taskDirPath = (root, taskId) => join(tasksRoot(root), resolveTaskDirName(root, taskId));
 /** Absolute path of one file in a task's runtime directory (`.agents/data/tasks/<dir>/runtime/<name>`). */
@@ -41,20 +49,23 @@ export const taskRuntimeFilePath = (root, taskId, name) => join(taskDirPath(root
 export const listTaskDirs = (root) => {
   const names = taskDirNames(root);
   return names.flatMap((name) => {
-    const ids = [...new Set([taskIdOfDirName(name), name])].filter((id) => ID_PATTERN.test(id) && dirNameAmong(names, id) === name);
+    const ids = [...new Set([taskIdOfDirName(name), name])].filter((id) => ID_PATTERN.test(id) && dirNameAmong(root, names, id) === name);
     return ids.length ? [{ name, ids }] : [];
   });
 };
 
 /**
  * The directory name for a task created at `createdAt`, or `undefined` for the older plain-id name. `takenDirNames` are the
- * directories recorded by existing tasks (artifact paths). Falls back when the stamped name is already an id or a
- * directory, or when a directory named like the id exists (an intake made it) and belongs to this task.
+ * directories recorded by existing tasks (artifact paths). Reuses the newest unrecorded `<stamp>-<id>` directory already on
+ * disk. Falls back when the stamped name is already an id or a directory, or when a directory named like the id exists
+ * (an intake made it) and belongs to nobody.
  */
 export const newTaskDirName = (root, id, stamp, takenDirNames = []) => {
   if (!stamp) return undefined;
-  const stamped = taskDirName(id, stamp);
   const lowerTaken = new Set(takenDirNames.map((name) => name.toLowerCase()));
+  const leftover = stampedDirNames(root, taskDirNames(root), id).filter((name) => !lowerTaken.has(name.toLowerCase())).at(-1);
+  if (leftover) return leftover; // a stamped directory no task records: the state record was lost, so reuse it
+  const stamped = taskDirName(id, stamp);
   if (lowerTaken.has(stamped.toLowerCase()) || entryExists(join(tasksRoot(root), stamped))) return undefined;
   if (entryExists(join(tasksRoot(root), id)) && !lowerTaken.has(id.toLowerCase())) return undefined;
   return stamped;
@@ -64,27 +75,41 @@ export const newTaskDirName = (root, id, stamp, takenDirNames = []) => {
 const ARTIFACT_PATH_SEGMENTS = 5;
 const ARTIFACT_DIR_SEGMENT = 3;
 
+/** Outcome of {@link adoptMisplacedArtifact} when nothing happened. */
+export const ADOPT_NOTHING = Object.freeze({ moved: false, stray: false });
+const relOf = (taskId, file) => `${TASK_DATA_REL}/${taskId}/${file}`;
+
 /**
  * An agent that builds an artifact path from the task id, as it could before folders carried a time prefix, writes into
- * `tasks/<id>/` although state records `tasks/<stamp>-<id>/`. When the recorded file is missing and that plain twin is a
- * regular file in a real directory, move it to the recorded place and drop the plain directory if it is then empty, so the
- * gate passes as it used to and the task keeps one directory. Returns true when a file was moved; never overwrites.
+ * `tasks/<id>/` although state records `tasks/<stamp>-<id>/`. That plain folder is an inbox: the twin moves to the recorded
+ * place when the recorded file is missing, or replaces it when the twin is not older (atomic rename); an older twin is left
+ * alone and reported as stray. The plain folder is removed when a move leaves it empty; nothing else is ever deleted.
+ * `assertSafe(recordedRel)` is the gate's symlink check and throws for an unsafe path; then nothing happens at all.
+ * Returns `{ moved: true, from, to }`, `{ stray: true, plain, recorded }` or {@link ADOPT_NOTHING}.
  */
-export const adoptMisplacedArtifact = (root, taskId, recordedRel) => {
+export const adoptMisplacedArtifact = (root, taskId, recordedRel, assertSafe) => {
   const parts = String(recordedRel).split("/");
-  if (parts.length !== ARTIFACT_PATH_SEGMENTS || !recordedRel.startsWith(`${TASK_DATA_REL}/`)) return false;
+  if (parts.length !== ARTIFACT_PATH_SEGMENTS || !recordedRel.startsWith(`${TASK_DATA_REL}/`)) return ADOPT_NOTHING;
   const [dir, file] = parts.slice(ARTIFACT_DIR_SEGMENT);
-  if (dir === taskId || !isTaskDirOf(dir, taskId)) return false;
+  if (dir === taskId || !isTaskDirOf(dir, taskId)) return ADOPT_NOTHING;
   const recorded = join(tasksRoot(root), dir, file);
   const plainDir = join(tasksRoot(root), taskId);
   const twin = join(plainDir, file);
   try {
-    if (entryExists(recorded) || !lstatSync(plainDir).isDirectory() || !lstatSync(twin).isFile()) return false;
+    assertSafe(recordedRel);
+    if (!lstatSync(plainDir).isDirectory()) return ADOPT_NOTHING;
+    const twinStat = lstatSync(twin);
+    if (!twinStat.isFile()) return ADOPT_NOTHING;
+    const recordedStat = entryExists(recorded) ? lstatSync(recorded) : undefined;
+    if (recordedStat && !recordedStat.isFile()) return ADOPT_NOTHING;
+    if (recordedStat && twinStat.mtimeMs < recordedStat.mtimeMs) {
+      return { moved: false, stray: true, plain: relOf(taskId, file), recorded: recordedRel };
+    }
     mkdirSync(dirname(recorded), { recursive: true });
     renameSync(twin, recorded);
   } catch {
-    return false; /* nothing to adopt, or it cannot be moved: the gate reports the artifact as missing */
+    return ADOPT_NOTHING; /* nothing to adopt, unsafe, or it cannot be moved: the gate reports the artifact as missing or unsafe */
   }
   try { rmdirSync(plainDir); } catch { /* still holds other files */ }
-  return true;
+  return { moved: true, stray: false, from: relOf(taskId, file), to: recordedRel };
 };

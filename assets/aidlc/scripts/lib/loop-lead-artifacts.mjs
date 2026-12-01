@@ -31,7 +31,7 @@ export async function recoverLeadArtifact({ root, taskId, task, assertOwned }) {
   const journal = join(dir, ".lead-artifact-journal.json");
   try { safeFile(journal); } catch (error) { if (error.code === "ENOENT") return; throw error; }
   let entry; try { entry = JSON.parse(readFileSync(journal, "utf8")); } catch { throw new Error("Invalid lead artifact journal"); }
-  if (!entry || entry.version !== 1 || !ARTIFACTS.includes(entry.name) || !hexOrNull(entry.before) || typeof entry.after !== "string" || !/^[a-f0-9]{64}$/.test(entry.after) || typeof entry.temp !== "string" || !/^\.lead-artifact-[0-9a-f-]{36}\.tmp$/.test(entry.temp) || task.artifacts?.[entry.name] !== `.agents/data/tasks/${taskId}/${entry.name}.md`) throw new Error("Invalid lead artifact journal");
+  if (!entry || entry.version !== 1 || !ARTIFACTS.includes(entry.name) || !hexOrNull(entry.before) || typeof entry.after !== "string" || !/^[a-f0-9]{64}$/.test(entry.after) || typeof entry.temp !== "string" || !/^\.lead-artifact-[0-9a-f-]{36}\.tmp$/.test(entry.temp) || task.artifacts?.[entry.name] !== taskArtifactRel(resolveTaskDirName(root, taskId), entry.name)) throw new Error("Invalid lead artifact journal");
   const target = join(dir, `${entry.name}.md`), temp = join(dir, entry.temp), current = digest(target);
   if (current !== entry.before && current !== entry.after) throw new Error("Lead artifact journal conflicts with current file; reconcile manually");
   await assertOwned();
