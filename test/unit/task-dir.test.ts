@@ -6,12 +6,15 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { applyPlan, planInit } from "../../src/installer.js";
+import { createLocalAuthority } from "../../src/ui/authority-local.js";
 import { artifactPayload } from "../../src/ui/data.js";
 
 const LIB = "dist/assets/.agents/aidlc/scripts/lib";
@@ -139,8 +142,7 @@ test("collision: a stamped name that is another task's id or directory falls bac
   const { createTask } = await mutations();
   const state = emptyState();
   const taken = createTask(state, { id: "20261201-1015-x", title: "Id that looks stamped" }).task;
-  const clash = createTask(state, { id: "x", title: "X", dirName: "20261201-1015-x" }).task;
-  assert.equal(clash.artifacts.intent, ".agents/data/tasks/x/intent.md", "the stamped name is an existing task id");
+  assert.throws(() => createTask(state, { id: "x", title: "X", dirName: "20261201-1015-x" }), /is ambiguous with task 20261201-1015-x/);
   assert.equal(taken.artifacts.intent, ".agents/data/tasks/20261201-1015-x/intent.md");
 
   const state2 = emptyState();
@@ -282,57 +284,12 @@ test("creating a task while its plain directory already exists (an intake made i
   assert.deepEqual(tasksOf(root), ["intake-first"]);
 }));
 
-test("an intent written to the plain <id> directory, as an agent could before the stamp, is adopted by the gate check", withProject(async ({ root, run }) => {
-  assert.equal(run("state.mjs", ["task", "create", "guessed", "--title", "Guessed path"]).status, 0);
-  const recorded = stateTask(root, "guessed").artifacts.intent;
-  const stamped = recorded.split("/")[3];
-  assert.notEqual(stamped, "guessed");
-  mkdirSync(join(root, TASKS_REL, "guessed"), { recursive: true });
-  writeFileSync(join(root, TASKS_REL, "guessed", "intent.md"), INTENT);
-
-  const checked = run("gate-check.mjs", ["guessed", "--gate", "G0_confirm"]);
-  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
-  assert.equal(readFileSync(join(root, recorded), "utf8"), INTENT, "the file now lives where state records it");
-  assert.deepEqual(tasksOf(root), [stamped], "the plain directory is gone once it is empty");
-}));
-
-test("adoption never overwrites a recorded artifact when the twin is older, and leaves a plain directory that still holds other files", async () => {
-  const { adoptMisplacedArtifact } = await taskDirs();
-  const root = scratch();
-  try {
-    const recordedRel = `${TASKS_REL}/20260102-0304-t1/intent.md`;
-    mkdirSync(join(root, TASKS_REL, "20260102-0304-t1"), { recursive: true });
-    mkdirSync(join(root, TASKS_REL, "t1"), { recursive: true });
-    writeFileSync(join(root, recordedRel), "recorded");
-    writeFileSync(join(root, TASKS_REL, "t1", "intent.md"), "plain");
-    const safe = (): void => undefined;
-    const older = new Date(Date.now() - 60000);
-    utimesSync(join(root, TASKS_REL, "t1", "intent.md"), older, older);
-    assert.deepEqual(adoptMisplacedArtifact(root, "t1", recordedRel, safe),
-      { moved: false, stray: true, plain: `${TASKS_REL}/t1/intent.md`, recorded: recordedRel }, "an older twin is left alone");
-    assert.equal(readFileSync(join(root, recordedRel), "utf8"), "recorded");
-    assert.equal(readFileSync(join(root, TASKS_REL, "t1", "intent.md"), "utf8"), "plain");
-    writeFileSync(join(root, TASKS_REL, "t1", "notes.txt"), "keep");
-    const designRel = `${TASKS_REL}/20260102-0304-t1/design.md`;
-    writeFileSync(join(root, TASKS_REL, "t1", "design.md"), "design");
-    assert.deepEqual(adoptMisplacedArtifact(root, "t1", designRel, safe),
-      { moved: true, stray: false, from: `${TASKS_REL}/t1/design.md`, to: designRel });
-    assert.equal(readFileSync(join(root, designRel), "utf8"), "design");
-    assert.deepEqual(readdirSync(join(root, TASKS_REL, "t1")).sort(), ["intent.md", "notes.txt"]);
-    assert.equal(adoptMisplacedArtifact(root, "t1", `${TASKS_REL}/t1/intent.md`, safe).moved, false, "an old-style recorded path has no twin");
-    assert.equal(adoptMisplacedArtifact(root, "other", recordedRel, safe).moved, false, "another task's directory is never touched");
-    const unsafe = (): never => { throw new Error("unsafe"); };
-    writeFileSync(join(root, TASKS_REL, "t1", "plan.md"), "x");
-    assert.equal(adoptMisplacedArtifact(root, "t1", `${TASKS_REL}/20260102-0304-t1/plan.md`, unsafe).moved, false, "an unsafe recorded path adopts nothing");
-    assert.equal(adoptMisplacedArtifact(root, "t1", `${TASKS_REL}/20260102-0304-t1/plan.md`, safe).moved, true, "the same file moves once the check passes");
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-// --- The plain folder as an inbox, end to end ---------------------------------------------------------------------
+// --- The plain folder holds a file that is not the task's: a blocking diagnostic, never a move ------------------------
 
 const INCOMPLETE_INTENT = INTENT.replace("## 🎯 Scope\nx\n", "");
 const gateG0 = (run: Project["run"], id: string) => run("gate-check.mjs", [id, "--gate", "G0_confirm"]);
 const plainPath = (root: string, id: string, file = "intent.md"): string => join(root, TASKS_REL, id, file);
+const plainRel = (id: string, file = "intent.md"): string => `${TASKS_REL}/${id}/${file}`;
 const setMtime = (path: string, secondsAgo: number): void => {
   const when = new Date(Date.now() - secondsAgo * 1000);
   utimesSync(path, when, when);
@@ -340,60 +297,154 @@ const setMtime = (path: string, secondsAgo: number): void => {
 const createTask = (run: Project["run"], id: string): void => {
   assert.equal(run("state.mjs", ["task", "create", id, "--title", "Inbox"]).status, 0);
 };
+const misplacedLine = (id: string, recorded: string, file = "intent.md"): string =>
+  `ERROR ARTIFACT_MISPLACED: ${plainRel(id, file)} is not this task's file; move its content to ${recorded} and delete it`;
+const outputLines = (result: { stdout: string; stderr: string }): string[] => `${result.stdout}\n${result.stderr}`.split("\n").map((line) => line.trim());
 
-test("an incomplete intent at the plain path fails the gate, is reported as moved, and a rewrite there passes", withProject(async ({ root, run }) => {
-  createTask(run, "inbox-a");
-  const recorded = stateTask(root, "inbox-a").artifacts.intent;
-  const dir = recorded.split("/")[3];
-  mkdirSync(join(root, TASKS_REL, "inbox-a"));
-  writeFileSync(plainPath(root, "inbox-a"), INCOMPLETE_INTENT);
+/** Every entry under the tasks directory with its bytes (files) or kind, so a before/after comparison catches any move, write or delete. */
+const snapshot = (root: string, rel = TASKS_REL): string[] => readdirSync(join(root, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry) => {
+  const path = `${rel}/${entry.name}`;
+  if (entry.isDirectory()) return [`${path}/`, ...snapshot(root, path)];
+  if (entry.isSymbolicLink()) return [`${path} -> ${readlinkSync(join(root, path))}`];
+  if (entry.isFile()) return [`${path}: ${readFileSync(join(root, path), "utf8")}`];
+  return [`${path} (special)`];
+});
 
-  const failed = gateG0(run, "inbox-a");
+test("an intent at the plain path blocks the gate check with an instruction and moves nothing; following it passes", withProject(async ({ root, run }) => {
+  createTask(run, "mis-a");
+  createTask(run, "mis-b");
+  const recorded = stateTask(root, "mis-a").artifacts.intent;
+  mkdirSync(join(root, TASKS_REL, "mis-a"));
+  writeFileSync(plainPath(root, "mis-a"), INTENT);
+  const before = snapshot(root);
+
+  const failed = gateG0(run, "mis-a");
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
-  assert.match(failed.stdout, /INFO ARTIFACT_MOVED: \.agents\/data\/tasks\/inbox-a\/intent\.md was moved to .*-inbox-a\/intent\.md; edit it there/);
-  assert.match(failed.stdout, /ERROR INTENT_HEADING: Intent is missing ## 🎯 Scope/);
-  assert.equal(readFileSync(join(root, recorded), "utf8"), INCOMPLETE_INTENT);
-  assert.equal(existsSync(join(root, TASKS_REL, "inbox-a")), false);
+  const lines = outputLines(failed);
+  const at = lines.indexOf(misplacedLine("mis-a", recorded));
+  assert.ok(at >= 0, failed.stdout);
+  assert.equal(lines[at + 1], `ERROR ARTIFACT_MISSING: ${recorded} does not exist`, "the existing wording follows the instruction");
+  assert.deepEqual(snapshot(root), before, "nothing moved, was written or deleted");
 
-  mkdirSync(join(root, TASKS_REL, "inbox-a"));
-  writeFileSync(plainPath(root, "inbox-a"), INTENT);
-  const passed = gateG0(run, "inbox-a");
-  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
-  assert.match(passed.stdout, /INFO ARTIFACT_MOVED/);
-  assert.match(passed.stdout, /INFO GATE_OK/);
-  assert.equal(readFileSync(join(root, recorded), "utf8"), INTENT, "the recorded file is the one written last");
-  assert.deepEqual(tasksOf(root), [dir]);
-  const blocked = run("state.mjs", ["task", "status", "inbox-a", "--status", "blocked_on_user"]);
-  assert.equal(blocked.status, 0, blocked.stdout + blocked.stderr);
-  const view = run("gate-view.mjs", ["inbox-a"]);
-  assert.equal(view.status, 0, view.stdout + view.stderr);
-  assert.doesNotMatch(view.stdout, /ARTIFACT_MOVED/, "gate-view lists warnings and errors only");
-}));
-
-test("a revised intent written to the plain path replaces the recorded one that already passed", withProject(async ({ root, run }) => {
-  createTask(run, "inbox-b");
-  const recorded = stateTask(root, "inbox-b").artifacts.intent;
-  const dir = recorded.split("/")[3];
-  mkdirSync(join(root, TASKS_REL, dir), { recursive: true });
   writeFileSync(join(root, recorded), INTENT);
-  setMtime(join(root, recorded), 60);
-  assert.equal(gateG0(run, "inbox-b").status, 0);
-
-  const revised = `${INTENT}\nRevised.\n`;
-  mkdirSync(join(root, TASKS_REL, "inbox-b"));
-  writeFileSync(plainPath(root, "inbox-b"), revised);
-  const checked = gateG0(run, "inbox-b");
-  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
-  assert.match(checked.stdout, /INFO ARTIFACT_MOVED: .*inbox-b\/intent\.md was moved to .*-inbox-b\/intent\.md; edit it there/);
-  assert.equal(readFileSync(join(root, recorded), "utf8"), revised);
-  assert.deepEqual(tasksOf(root), [dir]);
+  rmSync(plainPath(root, "mis-a"));
+  rmdirSync(join(root, TASKS_REL, "mis-a"));
+  writeFileSync(join(root, stateTask(root, "mis-b").artifacts.intent), INTENT);
+  const passed = gateG0(run, "mis-a");
+  const clean = gateG0(run, "mis-b");
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.equal(passed.stdout.replaceAll("mis-a", "ID"), clean.stdout.replaceAll("mis-b", "ID"), "identical to a run that never had a twin");
 }));
 
-test("a stray plain folder never receives runtime files and keeps its own files", withProject(async ({ root, run }) => {
+test("a revision written to the plain path while the task waits at the gate blocks the view and the approval", withProject(async ({ root, run }) => {
+  createTask(run, "mis-c");
+  const recorded = stateTask(root, "mis-c").artifacts.intent;
+  writeFileSync(join(root, recorded), INTENT);
+  assert.equal(gateG0(run, "mis-c").status, 0);
+  const waiting = run("state.mjs", ["task", "status", "mis-c", "--status", "blocked_on_user"]);
+  assert.equal(waiting.status, 0, waiting.stdout + waiting.stderr);
+
+  mkdirSync(join(root, TASKS_REL, "mis-c"));
+  writeFileSync(plainPath(root, "mis-c"), `${INTENT}\nRevised.\n`);
+  const before = snapshot(root);
+  const view = run("gate-view.mjs", ["mis-c"]);
+  assert.notEqual(view.status, 0, view.stdout);
+  assert.ok(`${view.stdout}${view.stderr}`.includes(`${plainRel("mis-c")} is not this task's file; move its content to ${recorded} and delete it`), view.stdout + view.stderr);
+  const approved = run("state.mjs", ["gate", "approve", "mis-c", "--gate", "G0_confirm", "--source", "ok"]);
+  assert.notEqual(approved.status, 0, approved.stdout);
+  assert.match(approved.stderr + approved.stdout, /mis-c\/intent\.md is not this task's file/);
+  assert.equal(stateTask(root, "mis-c").gate, "G0_confirm", "the task did not advance");
+  assert.equal(stateTask(root, "mis-c").phase, "clarify");
+  assert.deepEqual(snapshot(root), before);
+  assert.equal(readFileSync(join(root, recorded), "utf8"), INTENT, "the recorded file is unchanged");
+}));
+
+test("marking the task as waiting for the user is refused while a plain twin exists", withProject(async ({ root, run }) => {
+  createTask(run, "mis-d");
+  writeFileSync(join(root, stateTask(root, "mis-d").artifacts.intent), INTENT);
+  mkdirSync(join(root, TASKS_REL, "mis-d"));
+  writeFileSync(plainPath(root, "mis-d"), INTENT);
+  const refused = run("state.mjs", ["task", "status", "mis-d", "--status", "blocked_on_user"]);
+  assert.notEqual(refused.status, 0, refused.stdout);
+  assert.match(refused.stderr + refused.stdout, /mis-d\/intent\.md is not this task's file/);
+  assert.notEqual(stateTask(root, "mis-d").status, "blocked_on_user");
+}));
+
+test("the error does not depend on mtimes: an older twin and a twin with a preserved old mtime both block", withProject(async ({ root, run }) => {
+  createTask(run, "mis-e");
+  const recorded = stateTask(root, "mis-e").artifacts.intent;
+  writeFileSync(join(root, recorded), INTENT);
+  mkdirSync(join(root, TASKS_REL, "mis-e"));
+  writeFileSync(plainPath(root, "mis-e"), "older");
+  setMtime(plainPath(root, "mis-e"), 600);
+  setMtime(join(root, recorded), 10);
+  const older = gateG0(run, "mis-e");
+  assert.equal(older.status, 1, older.stdout);
+  assert.ok(outputLines(older).includes(misplacedLine("mis-e", recorded)), older.stdout);
+  assert.ok(!older.stdout.includes("ARTIFACT_MISSING"), "the recorded file exists: only the instruction is reported");
+
+  setMtime(join(root, recorded), 900);
+  setMtime(plainPath(root, "mis-e"), 600);
+  const newer = gateG0(run, "mis-e");
+  assert.equal(newer.status, 1);
+  assert.ok(outputLines(newer).includes(misplacedLine("mis-e", recorded)));
+  assert.equal(readFileSync(plainPath(root, "mis-e"), "utf8"), "older");
+}));
+
+test("a plain workplan.md twin blocks as well, and each of the three artifact names is checked", withProject(async ({ root, run }) => {
+  createTask(run, "mis-f");
+  const artifacts = stateTask(root, "mis-f").artifacts;
+  mkdirSync(join(root, TASKS_REL, "mis-f"));
+  writeFileSync(plainPath(root, "mis-f", "workplan.md"), "plan");
+  writeFileSync(join(root, artifacts.intent), INTENT);
+  assert.equal(gateG0(run, "mis-f").status, 0, "the confirmation gate checks the intent only");
+  editState(root, (state) => Object.assign(state.tasks["mis-f"], { phase: "plan", gate: "G1_review" }));
+  const checked = run("gate-check.mjs", ["mis-f", "--gate", "G1_review"]);
+  assert.equal(checked.status, 1, checked.stdout + checked.stderr);
+  assert.ok(outputLines(checked).includes(misplacedLine("mis-f", artifacts.workplan, "workplan.md")), checked.stdout);
+  assert.equal(checked.stdout.match(/ARTIFACT_MISPLACED/g)?.length, 1, "one line per misplaced artifact");
+  writeFileSync(plainPath(root, "mis-f", "intent.md"), "i");
+  writeFileSync(plainPath(root, "mis-f", "design.md"), "d");
+  assert.equal(run("gate-check.mjs", ["mis-f", "--gate", "G1_review"]).stdout.match(/ARTIFACT_MISPLACED/g)?.length, 3);
+}));
+
+test("a symlinked plain folder, and a symlink, directory or FIFO twin, are ignored and never followed", withProject(async ({ root, run }) => {
+  createTask(run, "mis-g");
+  const recorded = stateTask(root, "mis-g").artifacts.intent;
+  writeFileSync(join(root, recorded), INTENT);
+  const outside = scratch();
+  try {
+    writeFileSync(join(outside, "intent.md"), "outside");
+    symlinkSync(outside, join(root, TASKS_REL, "mis-g"));
+    assert.equal(gateG0(run, "mis-g").status, 0, "a symlinked plain folder is ignored");
+    rmSync(join(root, TASKS_REL, "mis-g"));
+
+    mkdirSync(join(root, TASKS_REL, "mis-g"));
+    symlinkSync(join(outside, "intent.md"), plainPath(root, "mis-g"));
+    assert.equal(gateG0(run, "mis-g").status, 0, "a symlink twin is ignored");
+    rmSync(plainPath(root, "mis-g"));
+
+    mkdirSync(plainPath(root, "mis-g"));
+    assert.equal(gateG0(run, "mis-g").status, 0, "a directory twin is ignored");
+    rmdirSync(plainPath(root, "mis-g"));
+
+    execFileSync("mkfifo", [plainPath(root, "mis-g")]);
+    const fifo = gateG0(run, "mis-g");
+    assert.equal(fifo.status, 0, "a FIFO twin is ignored (and never opened)");
+    assert.ok(!fifo.stdout.includes("ARTIFACT_MISPLACED"));
+    assert.deepEqual(readdirSync(outside), ["intent.md"]);
+    assert.equal(readFileSync(join(outside, "intent.md"), "utf8"), "outside");
+  } finally { rmSync(outside, { recursive: true, force: true }); }
+}));
+
+test("a stray plain folder with only other files never blocks, never gets runtime files and keeps its own files", withProject(async ({ root, run }) => {
   createTask(run, "inbox-c");
   const dir = stateTask(root, "inbox-c").artifacts.intent.split("/")[3];
-  mkdirSync(join(root, TASKS_REL, "inbox-c"));
+  mkdirSync(join(root, TASKS_REL, "inbox-c/runtime"), { recursive: true });
   writeFileSync(plainPath(root, "inbox-c", "notes.txt"), "keep");
+  writeFileSync(join(root, stateTask(root, "inbox-c").artifacts.intent), INTENT);
+  assert.equal(gateG0(run, "inbox-c").status, 0, "only the three artifact names count");
+  rmdirSync(join(root, TASKS_REL, "inbox-c/runtime"));
   editState(root, (state) => Object.assign(state.tasks["inbox-c"], { phase: "build", gate: "G2_codereview", tasks: [{ id: "api", label: "API", area: "root", status: "todo" }] }));
 
   const claim = run("assignment.mjs", ["claim", "inbox-c", "api", "--worker", "w", "--paths", "src/api"]);
@@ -414,9 +465,30 @@ test("a stray plain folder never receives runtime files and keeps its own files"
   assert.deepEqual(readdirSync(join(root, TASKS_REL, "inbox-c")), ["notes.txt"]);
 }));
 
-test("a recorded folder replaced by a symlink is reported unsafe and nothing is written through it", withProject(async ({ root, run }) => {
+test("an old-style task (plain recorded folder) is checked exactly as before", withProject(async ({ root, run }) => {
+  const id = "plain-old";
+  mkdirSync(join(root, TASKS_REL, id), { recursive: true });
+  const names = ["intent", "design", "workplan"];
+  editState(root, (state) => {
+    state.tasks[id] = {
+      id, title: "Old", type: "infra", phase: "clarify", gate: "G0_confirm", status: "active", language: "en", risk: "normal", areas: ["root"], branch: "—",
+      artifacts: Object.fromEntries(names.map((name) => [name, `${TASKS_REL}/${id}/${name}.md`])),
+      decisions: [], tasks: [], evidence: [], createdAt: "2026-01-02T03:04:05.000Z", updatedAt: "2026-01-02T03:04:05.000Z",
+    };
+  });
+  const missing = gateG0(run, id);
+  assert.equal(missing.status, 1);
+  assert.ok(missing.stdout.includes(`ERROR ARTIFACT_MISSING: ${TASKS_REL}/${id}/intent.md does not exist`));
+  assert.ok(!missing.stdout.includes("ARTIFACT_MISPLACED"));
+  writeFileSync(plainPath(root, id), INTENT);
+  assert.equal(gateG0(run, id).status, 0);
+  assert.deepEqual(tasksOf(root), [id]);
+}));
+
+test("a recorded folder replaced by a symlink is reported unsafe after the instruction and nothing is written through it", withProject(async ({ root, run }) => {
   createTask(run, "inbox-d");
-  const dir = stateTask(root, "inbox-d").artifacts.intent.split("/")[3];
+  const recorded = stateTask(root, "inbox-d").artifacts.intent;
+  const dir = recorded.split("/")[3];
   const outside = scratch();
   try {
     rmSync(join(root, TASKS_REL, dir), { recursive: true, force: true });
@@ -427,40 +499,94 @@ test("a recorded folder replaced by a symlink is reported unsafe and nothing is 
     const checked = gateG0(run, "inbox-d");
     assert.equal(checked.status, 1, checked.stdout + checked.stderr);
     assert.match(checked.stdout, /ERROR ARTIFACT_UNSAFE/);
-    assert.doesNotMatch(checked.stdout, /ARTIFACT_MOVED/);
+    assert.ok(outputLines(checked).includes(misplacedLine("inbox-d", recorded)));
     assert.deepEqual(readdirSync(outside), [], "nothing was written through the symlink");
     assert.equal(readFileSync(plainPath(root, "inbox-d"), "utf8"), INTENT, "the plain file is still in place");
   } finally { rmSync(outside, { recursive: true, force: true }); }
 }));
 
-test("a plain twin older than the recorded file is ignored with a warning and the recorded file decides the gate", withProject(async ({ root, run }) => {
-  createTask(run, "inbox-e");
-  const recorded = stateTask(root, "inbox-e").artifacts.intent;
-  const dir = recorded.split("/")[3];
-  mkdirSync(join(root, TASKS_REL, dir), { recursive: true });
-  mkdirSync(join(root, TASKS_REL, "inbox-e"));
-  writeFileSync(join(root, recorded), INCOMPLETE_INTENT);
-  writeFileSync(plainPath(root, "inbox-e"), INTENT);
-  setMtime(plainPath(root, "inbox-e"), 120);
-  setMtime(join(root, recorded), 10);
-
-  const failed = gateG0(run, "inbox-e");
-  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
-  assert.match(failed.stdout, /WARN ARTIFACT_STRAY: \.agents\/data\/tasks\/inbox-e\/intent\.md is older than \.agents\/data\/tasks\/.*-inbox-e\/intent\.md and is ignored; edit \.agents\/data\/tasks\/.*-inbox-e\/intent\.md/);
-  assert.match(failed.stdout, /ERROR INTENT_HEADING/);
-  assert.equal(readFileSync(join(root, recorded), "utf8"), INCOMPLETE_INTENT);
-  assert.equal(readFileSync(plainPath(root, "inbox-e"), "utf8"), INTENT);
-
+test("the dashboard reads of a gate and an artifact never change the filesystem, even with a twin present", withProject(async ({ root, run }) => {
+  createTask(run, "mis-h");
+  const recorded = stateTask(root, "mis-h").artifacts.intent;
   writeFileSync(join(root, recorded), INTENT);
-  setMtime(join(root, recorded), 5);
-  const passed = gateG0(run, "inbox-e");
-  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
-  assert.match(passed.stdout, /WARN ARTIFACT_STRAY/);
-  assert.match(passed.stdout, /INFO GATE_OK/);
-  assert.deepEqual(tasksOf(root).sort(), [dir, "inbox-e"].sort());
+  mkdirSync(join(root, TASKS_REL, "mis-h"));
+  writeFileSync(plainPath(root, "mis-h"), "twin");
+  const before = snapshot(root);
+  const served = artifactPayload(root, "mis-h", "intent");
+  assert.equal(served.ok, true);
+  assert.equal(served.content, INTENT, "the recorded file is served, not the twin");
+  const authority = createLocalAuthority(root);
+  const state = await authority.readState(0);
+  const task = authority.readTask("mis-h", state);
+  assert.ok(task);
+  await assert.rejects(authority.gate(task, state, 0), /mis-h\/intent\.md is not this task's file/);
+  assert.deepEqual(snapshot(root), before);
 }));
 
-test("a stamp-shaped old id keeps its own plain folder beside a new task of the stripped id", withProject(async ({ root, run }) => {
+// --- Ambiguous ids ---------------------------------------------------------------------------------------------
+
+const withTask = (state: any, id: string, dir: string, archived = false): void => {
+  const names = ["intent", "design", "workplan"];
+  (archived ? state.archive : state.tasks)[id] = { id, artifacts: Object.fromEntries(names.map((name) => [name, `${TASKS_REL}/${dir}/${name}.md`])) };
+};
+const AMBIGUOUS = (id: string, other: string, dir: string): string => `Task id ${id} is ambiguous with task ${other} (folder ${dir}); choose another id`;
+
+test("an id that is another task's recorded folder name, or looks like its stamped folder, is rejected at create", async () => {
+  const { createTask: create } = await mutations();
+  const state = emptyState();
+  withTask(state, "foo", "20260101-0101-foo");
+  assert.throws(() => create(state, { id: "20260101-0101-foo", title: "T" }), { message: AMBIGUOUS("20260101-0101-foo", "foo", "20260101-0101-foo") });
+  assert.throws(() => create(state, { id: "20990101-0101-foo", title: "T" }), { message: AMBIGUOUS("20990101-0101-foo", "foo", "20260101-0101-foo") });
+  withTask(state, "20200101-0000-bar", "20200101-0000-bar");
+  assert.throws(() => create(state, { id: "bar", title: "T" }), { message: AMBIGUOUS("bar", "20200101-0000-bar", "20200101-0000-bar") });
+  assert.equal(create(state, { id: "baz", title: "T" }).task.id, "baz", "an unrelated id still works beside a stamp-shaped old id");
+  assert.equal(create(state, { id: "foo-2", title: "T" }).task.id, "foo-2");
+});
+
+test("the same rules hold against an archived task", async () => {
+  const { createTask: create } = await mutations();
+  const state = emptyState();
+  withTask(state, "gone", "20260101-0101-gone", true);
+  assert.throws(() => create(state, { id: "20260101-0101-gone", title: "T" }), { message: AMBIGUOUS("20260101-0101-gone", "gone", "20260101-0101-gone") });
+  assert.throws(() => create(state, { id: "20990101-0101-gone", title: "T" }), /is ambiguous with task gone/);
+  assert.throws(() => create(state, { id: "gone", title: "T" }), /Task already exists: gone/);
+  withTask(state, "20200101-0000-old", "20200101-0000-old", true);
+  assert.throws(() => create(state, { id: "old", title: "T" }), /is ambiguous with task 20200101-0000-old/);
+});
+
+test("a task whose recorded folder is another task's id is rejected, and a folder on disk recorded by another task counts", async () => {
+  const { createTask: create } = await mutations();
+  const state = emptyState();
+  withTask(state, "owner", "shared");
+  assert.throws(() => create(state, { id: "shared", title: "T" }), { message: AMBIGUOUS("shared", "owner", "shared") });
+  const root = scratch();
+  try {
+    mkdirSync(join(root, TASKS_REL, "20260101-0101-disk"), { recursive: true });
+    const disk = emptyState();
+    withTask(disk, "someone", "20260101-0101-disk");
+    assert.throws(() => create(disk, { id: "disk", title: "T", root }), { message: AMBIGUOUS("disk", "someone", "20260101-0101-disk") });
+    assert.throws(() => create(disk, { id: "20990101-0101-disk", title: "T", root }), /is ambiguous with task someone/);
+    mkdirSync(join(root, TASKS_REL, "20260101-0101-free"), { recursive: true });
+    assert.equal(create(disk, { id: "free", title: "T", root }).task.id, "free", "an unrecorded leftover folder is not ambiguous");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the CLI rejects an ambiguous id with the exact message and leaves state alone", withProject(async ({ root, run }) => {
+  createTask(run, "amb");
+  const dir = stateTask(root, "amb").artifacts.intent.split("/")[3];
+  const rejected = run("state.mjs", ["task", "create", dir, "--title", "Clash"]);
+  assert.notEqual(rejected.status, 0);
+  assert.match(rejected.stderr + rejected.stdout, new RegExp(AMBIGUOUS(dir, "amb", dir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.equal(stateTask(root, dir), undefined);
+  assert.equal(run("state.mjs", ["task", "create", "amb2", "--title", "Fine"]).status, 0);
+}));
+
+test("the coordination service copy still creates plain folders for ordinary ids", async () => {
+  const { createTask: create } = await load(`${SERVICE_CORE}/mutations.mjs`);
+  assert.equal(create(emptyState(), { id: "svc-task", title: "Service" }).task.artifacts.intent, `${TASKS_REL}/svc-task/intent.md`);
+});
+
+test("a stamp-shaped old id keeps its own plain folder; its stripped id is rejected for a new task and another id works", withProject(async ({ root, run }) => {
   const { resolveTaskDirName, listTaskDirs } = await taskDirs();
   const oldId = "20200101-0000-x";
   mkdirSync(join(root, TASKS_REL, oldId), { recursive: true });
@@ -472,11 +598,14 @@ test("a stamp-shaped old id keeps its own plain folder beside a new task of the 
       decisions: [], tasks: [], evidence: [], createdAt: "2020-01-01T00:00:00.000Z", updatedAt: "2020-01-01T00:00:00.000Z",
     };
   });
-  createTask(run, "x");
-  const created = stateTask(root, "x").artifacts.intent.split("/")[3];
+  const rejected = run("state.mjs", ["task", "create", "x", "--title", "X"]);
+  assert.notEqual(rejected.status, 0, "x is the stamp-stripped form of the old id");
+  assert.match(rejected.stderr + rejected.stdout, /Task id x is ambiguous with task 20200101-0000-x \(folder 20200101-0000-x\); choose another id/);
+  createTask(run, "y");
+  const created = stateTask(root, "y").artifacts.intent.split("/")[3];
   assert.notEqual(created, oldId, "the new task gets a folder of its own");
-  assert.ok(created.endsWith("-x") && created !== "x");
-  assert.equal(resolveTaskDirName(root, "x"), created);
+  assert.ok(created.endsWith("-y") && created !== "y");
+  assert.equal(resolveTaskDirName(root, "y"), created);
   assert.equal(resolveTaskDirName(root, oldId), oldId);
   assert.deepEqual(listTaskDirs(root).map((entry: any) => entry.name).sort(), [created, oldId].sort());
 }));
