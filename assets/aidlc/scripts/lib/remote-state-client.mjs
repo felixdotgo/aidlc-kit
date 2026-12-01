@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { ENV, MCP_TOOL, STATE_COMMAND } from "./constants/index.mjs";
-import { callTool, REMOTE_PROFILE, resolveMcpTimeoutMs } from "./mcp-client.mjs";
+import { callTool, isTransportError, REMOTE_PROFILE, resolveMcpTimeoutMs } from "./mcp-client.mjs";
 
 const CONNECTION_URL_PATTERN = /^https?:\/\//;
+/** A mutation is replayed (same idempotency key and payload) at most this many times after a transport-level failure. */
+export const MUTATION_TRANSPORT_RETRIES = 1;
 
 // Reads the common connection settings; throws `failure` when any of them is missing or malformed.
 const connectionSettings = (env, tokenName, failure) => {
@@ -53,36 +55,51 @@ export const callRemoteTool = (config, name, args = {}, fetchImpl = fetch) => ca
   profile: REMOTE_PROFILE
 });
 
+/**
+ * Run one logical mutation: the caller builds the arguments (with a single idempotency key) once; after a transport failure
+ * (network error, timeout) the SAME request is replayed, which the service answers from its stored response when the first one committed.
+ * HTTP responses and tool errors (for example a revision conflict) are never retried.
+ */
+const mutate = async (call, config, name, args) => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await call(config, name, args);
+    } catch (error) {
+      if (!isTransportError(error) || attempt >= MUTATION_TRANSPORT_RETRIES) throw error;
+    }
+  }
+};
+
 export const createRemoteStateClient = (config, call = callRemoteTool) => ({
   get: () => call(config, MCP_TOOL.STATE_GET, { workspace: config.workspace }),
   task: (taskId) => call(config, MCP_TOOL.TASK_GET, { workspace: config.workspace, taskId, clientProjectRoot: config.projectRoot }),
-  apply: (expectedRevision, taskId, task) => call(config, MCP_TOOL.STATE_APPLY, {
-    workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), clientProjectRoot: config.projectRoot,
+  apply: (expectedRevision, taskId, task, idempotencyKey = randomUUID()) => mutate(call, config, MCP_TOOL.STATE_APPLY, {
+    workspace: config.workspace, expectedRevision, idempotencyKey, clientProjectRoot: config.projectRoot,
     leadEpoch: config.leadEpoch, ...(config.leadOwnerToken ? { leadOwnerToken: config.leadOwnerToken } : {}), command: { type: STATE_COMMAND.UPSERT_TASK, taskId, task }
   }),
-  snapshot: (expectedRevision, taskId, gate, reviewText, integrationCommit) => call(config, MCP_TOOL.GATE_SNAPSHOT_PUT, {
-    workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), taskId,
+  snapshot: (expectedRevision, taskId, gate, reviewText, integrationCommit, idempotencyKey = randomUUID()) => mutate(call, config, MCP_TOOL.GATE_SNAPSHOT_PUT, {
+    workspace: config.workspace, expectedRevision, idempotencyKey, taskId,
     leadEpoch: config.leadEpoch, ...(config.leadOwnerToken ? { leadOwnerToken: config.leadOwnerToken } : {}), gate, reviewText, ...(integrationCommit ? { integrationCommit } : {})
   }),
   featureGet: (featureId) => call(config, MCP_TOOL.FEATURE_GET, { workspace: config.workspace, featureId }),
   featureReady: (featureId) => call(config, MCP_TOOL.FEATURE_READY, { workspace: config.workspace, featureId }),
-  featureApply: (expectedRevision, feature) => call(config, MCP_TOOL.FEATURE_APPLY, {
-    workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), feature
+  featureApply: (expectedRevision, feature, idempotencyKey = randomUUID()) => mutate(call, config, MCP_TOOL.FEATURE_APPLY, {
+    workspace: config.workspace, expectedRevision, idempotencyKey, feature
   }),
   fleetGet: () => call(config, MCP_TOOL.FLEET_GET, { workspace: config.workspace }),
-  runClaim: (expectedRevision, taskId, leaseMs) => call(config, MCP_TOOL.RUN_CLAIM, {
-    workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), taskId, leaseMs
+  runClaim: (expectedRevision, taskId, leaseMs, idempotencyKey = randomUUID()) => mutate(call, config, MCP_TOOL.RUN_CLAIM, {
+    workspace: config.workspace, expectedRevision, idempotencyKey, taskId, leaseMs
   }),
-  runRelease: (expectedRevision, taskId, epoch) => call(config, MCP_TOOL.RUN_RELEASE, {
-    workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), taskId, epoch
+  runRelease: (expectedRevision, taskId, epoch, idempotencyKey = randomUUID()) => mutate(call, config, MCP_TOOL.RUN_RELEASE, {
+    workspace: config.workspace, expectedRevision, idempotencyKey, taskId, epoch
   })
 });
 
 export const createRemoteReviewerClient = (config, call = callRemoteTool) => ({
   get: () => call(config, MCP_TOOL.STATE_GET, { workspace: config.workspace }),
   inbox: () => call(config, MCP_TOOL.GATE_INBOX_GET, { workspace: config.workspace }),
-  approve: (expectedRevision, taskId, snapshotId, source, integrationCommit) => call(config, MCP_TOOL.GATE_APPROVE, {
-    workspace: config.workspace, expectedRevision, idempotencyKey: randomUUID(), taskId, snapshotId,
+  approve: (expectedRevision, taskId, snapshotId, source, integrationCommit, idempotencyKey = randomUUID()) => mutate(call, config, MCP_TOOL.GATE_APPROVE, {
+    workspace: config.workspace, expectedRevision, idempotencyKey, taskId, snapshotId,
     source, clientProjectRoot: config.projectRoot, ...(integrationCommit ? { integrationCommit } : {})
   })
 });

@@ -9,6 +9,42 @@ const ACCEPT_HEADER = `application/json, ${SSE_CONTENT_TYPE}`;
 const MCP_TIMEOUT_MIN_MS = 1000;
 const MCP_TIMEOUT_MAX_MS = 600000;
 
+/** Environment variable that allows the fleet token over plain http to a non-loopback host (trusted networks only). */
+export const ALLOW_INSECURE_HTTP_ENV = "AIDLC_FLEET_ALLOW_INSECURE_HTTP";
+const ALLOW_INSECURE_HTTP_VALUE = "1";
+const HTTP_PROTOCOL = "http:";
+const LOOPBACK_HOST_NAMES = Object.freeze(["localhost", "[::1]"]);
+const LOOPBACK_IPV4_PATTERN = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+/** Largest response body read from the service: far above a full state document (a few KB per task), far below memory risk. */
+export const MCP_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+
+/** Marker set on errors raised by the network layer (connection failure, timeout, aborted body); never on HTTP or tool errors. */
+export const TRANSPORT_ERROR_FLAG = "transport";
+export const isTransportError = (error) => error?.[TRANSPORT_ERROR_FLAG] === true;
+const markTransport = (error) => {
+  if (error && typeof error === "object") error[TRANSPORT_ERROR_FLAG] = true;
+  return error;
+};
+
+const isLoopbackHost = (hostname) => LOOPBACK_HOST_NAMES.includes(hostname) || LOOPBACK_IPV4_PATTERN.test(hostname);
+
+/**
+ * The single guard that runs right before a request carries the bearer token: https is required unless the host is
+ * loopback or `AIDLC_FLEET_ALLOW_INSECURE_HTTP=1`; URLs with embedded credentials are refused. An unparsable URL is left to fetch.
+ */
+export const assertTokenTransportAllowed = (url, env = process.env) => {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return;
+  }
+  if (parsed.username || parsed.password) throw new Error("Refusing a fleet URL with embedded credentials; pass the token via AIDLC_FLEET_TOKEN");
+  if (parsed.protocol !== HTTP_PROTOCOL || isLoopbackHost(parsed.hostname) || env[ALLOW_INSECURE_HTTP_ENV] === ALLOW_INSECURE_HTTP_VALUE) return;
+  throw new Error(`Refusing to send the fleet token over plain http to ${parsed.hostname}; use an https URL, or set ${ALLOW_INSECURE_HTTP_ENV}=1 for a trusted network`);
+};
+
 /**
  * The HTTP timeout of MCP calls from `AIDLC_MCP_TIMEOUT_MS` (integer 1000-600000), or the default when unset.
  * Call it once where a client is created and pass the result as `timeoutMs`; an invalid value throws a clear error.
@@ -28,6 +64,7 @@ export const FLEET_PROFILE = Object.freeze({
   http: (status, body) => `MCP HTTP ${status}: ${body.slice(0, 500)}`,
   unavailable: undefined,
   invalidJson: undefined,
+  tooLarge: (limit) => `MCP response is larger than the ${limit} byte limit`,
   noMatch: "MCP response did not contain a matching result",
   rpc: (error) => `MCP ${error.code}: ${error.message}`,
   noText: "MCP tool returned no JSON text",
@@ -43,6 +80,7 @@ export const REMOTE_PROFILE = Object.freeze({
   http: (status, body) => `Remote coordination HTTP ${status}: ${body.slice(0, 300)}`,
   unavailable: (error) => `Remote coordination unavailable: ${error.message}`,
   invalidJson: "Remote coordination returned invalid JSON",
+  tooLarge: (limit) => `Remote coordination response is larger than the ${limit} byte limit`,
   noMatch: "Remote coordination returned no matching result",
   rpc: (error) => `Remote coordination RPC ${error.code}: ${error.message}`,
   noText: "Remote coordination returned no JSON text",
@@ -83,16 +121,44 @@ const sendRequest = async ({ url, token, name, args, timeoutMs, fetchImpl, id, p
     body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
     signal: AbortSignal.timeout(timeoutMs)
   };
-  if (!profile.unavailable) return fetchImpl(url, request);
   try {
     return await fetchImpl(url, request);
   } catch (error) {
-    throw new Error(profile.unavailable(error));
+    if (!profile.unavailable) throw markTransport(error);
+    throw markTransport(new Error(profile.unavailable(error)));
   }
 };
 
+/** Read the body as text, failing as soon as it exceeds `limit` bytes (by content-length, then while streaming). */
+const readBoundedText = async (response, profile, limit = MCP_MAX_RESPONSE_BYTES) => {
+  const oversize = new Error(profile.tooLarge(limit));
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel().catch(() => {});
+    throw oversize;
+  }
+  if (!response.body) return response.text();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let received = 0;
+  let text = "";
+  try {
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      received += chunk.value.byteLength;
+      if (received > limit) {
+        await reader.cancel().catch(() => {});
+        throw oversize;
+      }
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } catch (error) {
+    throw error === oversize ? error : markTransport(error);
+  }
+  return text + decoder.decode();
+};
+
 const readMessage = async (response, id, profile) => {
-  const body = await response.text();
+  const body = await readBoundedText(response, profile);
   if (!response.ok) throw new Error(profile.http(response.status, body));
   let message;
   try {
@@ -138,6 +204,7 @@ export const callTool = async ({
 }) => {
   const invalid = typeof url !== "string" || !/^https?:\/\//.test(url) || typeof token !== "string" || !token || typeof name !== "string" || !name;
   if (profile.validateInput && invalid) throw new Error("MCP URL, token, and tool name are required");
+  assertTokenTransportAllowed(url);
   const id = randomUUID();
   const response = await sendRequest({ url, token, name, args, timeoutMs, fetchImpl, id, profile });
   const message = await readMessage(response, id, profile);

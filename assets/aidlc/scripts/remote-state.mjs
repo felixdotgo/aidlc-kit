@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Fleet lead lifecycle entry point. It never reads or writes local lifecycle JSON.
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
+import { isAbsolute, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createRemoteReviewerClient, createRemoteStateClient, featureConfig, remoteConfig, reviewerConfig } from "./lib/remote-state-client.mjs";
 import { compileContext } from "./lib/context-runtime.mjs";
@@ -10,6 +11,8 @@ import { explainFleetConflict } from "./lib/loop-holder.mjs";
 import { assertFeaturePrerequisites, checkGate, closeTask, createTask, handoffTask, ownEntry, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, rewriteLocalCommandsInText, splitCsv, transitionTask, upsertFeatureMember } from "./lib/store.mjs";
 import { createLifecycleStore } from "./lib/lifecycle-store.mjs";
 import { remoteAction } from "./lib/lifecycle-store-remote.mjs";
+import { assertNoSymlinkPath } from "./lib/fs-safe.mjs";
+import { FEATURE_SCHEMA_VERSION } from "./lib/feature-store.mjs";
 import { sharedHandlers } from "./lib/state-commands.mjs";
 import { headCommit } from "./lib/repo-head.mjs";
 import { CLI_ACTION, CLI_GROUP, CONTEXT_MODE, DEFAULT_LESSON_PROMOTION, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, FLEET_ERROR_CODE, GATE, LOOP_MODE, PHASE, REMOTE_LEASE_MS, TASK_COMMIT_FIELD, TASK_STATUS, TRANSITION_MODE, VERIFICATION_EVIDENCE_KINDS } from "./lib/constants/index.mjs";
@@ -17,6 +20,63 @@ import { CLI_ACTION, CLI_GROUP, CONTEXT_MODE, DEFAULT_LESSON_PROMOTION, DIAGNOST
 const GIT_REMOTE_TIMEOUT_MS = 20000;
 const GIT_MAX_BUFFER_BYTES = 65536;
 const MAX_REVIEW_CHARS = 20000;
+const MAX_UTF8_BYTES_PER_CHAR = 4;
+const MAX_REVIEW_BYTES = MAX_REVIEW_CHARS * MAX_UTF8_BYTES_PER_CHAR;
+const CHARS_PER_TOKEN = 4;
+const DEFAULT_GIT_REMOTE = "origin";
+const PARENT_SEGMENT = "..";
+const MISSING_FILE_CODE = "ENOENT";
+const REVIEW_TEXT_MESSAGE = `Review text must contain 1–${MAX_REVIEW_CHARS} characters`;
+const FLEET_PHASE_WARNING = "Fleet lifecycle authority: use remote-state.mjs for task, evidence, decision, lesson, and gate commands. "
+  + "Lead credentials cannot approve gates; only a reviewer using AIDLC_FLEET_REVIEWER_TOKEN may run gate approve after explicit user assent.\n\n";
+
+/** Per-route option lists of the fleet lead CLI; `item` routes take a fourth positional id; `mutating` routes write canonical state. */
+const routeSpec = (options, { mutating = true, item = false } = {}) => Object.freeze({ options: Object.freeze(options), mutating, item });
+const ROUTES = Object.freeze({
+  "task show": routeSpec([], { mutating: false }),
+  "task next": routeSpec([], { mutating: false }),
+  "task ready": routeSpec([], { mutating: false }),
+  "gate check": routeSpec(["--gate"], { mutating: false }),
+  "phase context": routeSpec(["--phase", "--mode", "--item"], { mutating: false }),
+  "task create": routeSpec(["--title", "--type", "--language", "--risk", "--area", "--feature", "--base-commit", "--switch-from"]),
+  "task status": routeSpec(["--status", "--mode", "--reason", "--source"]),
+  "task item": routeSpec(["--status", "--label", "--depends-on", "--owns", "--requires"], { item: true }),
+  "task transition": routeSpec(["--to", "--mode", "--reason", "--source", "--final-commit"]),
+  "task handoff": routeSpec(["--kind", "--reason", "--source"]),
+  "task close": routeSpec(["--reason", "--source"]),
+  "task reopen": routeSpec(["--to", "--reason", "--source"]),
+  "decision set": routeSpec(["--status", "--label", "--resolution"], { item: true }),
+  "evidence add": routeSpec(["--kind", "--result", "--gate", "--area", "--source", "--detail"]),
+  "lesson record": routeSpec(["--area", "--summary", "--prevention", "--example", "--promotion", "--source"], { item: true }),
+  "lesson none": routeSpec(["--reason", "--source"]),
+  "gate snapshot": routeSpec(["--gate", "--review-file"])
+});
+const FROZEN_OK_ROUTES = Object.freeze(["task handoff", "task close"]);
+
+/** Wait for a read without letting its failure surface before earlier checks had a chance to throw their own error. */
+const settle = async (read) => Promise.resolve().then(read).then((value) => ({ value }), (error) => ({ error }));
+const unwrap = ({ value, error }) => {
+  if (error) throw error;
+  return value;
+};
+
+/** Read a `--review-file`: it must be a regular, symlink-free file below the project root, small enough, and is checked before reading. */
+const readReviewFile = async (root, reviewFile) => {
+  const path = resolve(reviewFile);
+  const inside = relative(resolve(root), path);
+  const refused = () => new Error(`--review-file must be a regular file inside the project: ${reviewFile}`);
+  if (!inside || isAbsolute(inside) || inside.split(/[\\/]/)[0] === PARENT_SEGMENT) throw refused();
+  assertNoSymlinkPath(root, inside, { message: refused().message });
+  let info;
+  try {
+    info = await stat(path);
+  } catch (error) {
+    if (error?.code !== MISSING_FILE_CODE) throw error;
+  }
+  if (info && !info.isFile()) throw refused();
+  if (info && info.size > MAX_REVIEW_BYTES) throw new Error(REVIEW_TEXT_MESSAGE);
+  return readFile(path, "utf8");
+};
 const REVIEWER_ACTIONS = Object.freeze([CLI_ACTION.INBOX, CLI_ACTION.APPROVE]);
 const FEATURE_ACTIONS = Object.freeze([CLI_ACTION.CREATE, CLI_ACTION.SHOW, CLI_ACTION.READY, CLI_ACTION.LINK]);
 const LEASE_ACTIONS = Object.freeze([CLI_ACTION.CLAIM, CLI_ACTION.RELEASE]);
@@ -30,7 +90,7 @@ const required = (value, name) => { if (typeof value !== "string" || !value.trim
 const gateNames = new Set([GATE.G0_CONFIRM, GATE.G1_REVIEW, GATE.G2_CODEREVIEW]);
 const now = () => new Date().toISOString();
 const execFileAsync = promisify(execFile);
-export const readIntegrationCommit = async ({ projectRoot, integrationBranch, gitRemote = "origin" }, run = execFileAsync) => {
+export const readIntegrationCommit = async ({ projectRoot, integrationBranch, gitRemote = DEFAULT_GIT_REMOTE }, run = execFileAsync) => {
   if (!projectRoot?.startsWith("/") || !integrationBranch || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(integrationBranch) || integrationBranch.includes("..") || integrationBranch.endsWith("/") || !gitRemote || gitRemote.startsWith("-")) throw new Error("Valid project root, integration branch, and Git remote are required for G2 approval");
   const ref = `refs/heads/${integrationBranch}`;
   let stdout;
@@ -44,25 +104,12 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
   const { positionals: args, options, option } = parse(argv);
   const [group, action, id, extra] = args;
   const route = `${group ?? ""} ${action ?? ""}`;
-  const readOnly = new Set(["task show", "task next", "task ready", "gate check", "phase context"]);
-  const mutations = new Set(["task create", "task status", "task item", "task transition", "task handoff", "task close", "task reopen", "decision set", "evidence add", "lesson record", "lesson none", "gate snapshot"]);
-  if (!readOnly.has(route) && !mutations.has(route)) throw new Error(`Unsupported remote lifecycle command: ${route}. Gate approval is reviewer-only.`);
+  const spec = Object.hasOwn(ROUTES, route) ? ROUTES[route] : undefined;
+  if (!spec) throw new Error(`Unsupported remote lifecycle command: ${route}. Gate approval is reviewer-only.`);
   required(id, "task id");
-  const allowed = {
-    "task show": [], "task next": [], "task ready": [], "gate check": ["--gate"], "phase context": ["--phase", "--mode", "--item"],
-    "task create": ["--title", "--type", "--language", "--risk", "--area", "--feature", "--base-commit", "--switch-from"],
-    "task status": ["--status", "--mode", "--reason", "--source"], "task item": ["--status", "--label", "--depends-on", "--owns", "--requires"],
-    "task transition": ["--to", "--mode", "--reason", "--source", "--final-commit"],
-    "task handoff": ["--kind", "--reason", "--source"], "task close": ["--reason", "--source"], "task reopen": ["--to", "--reason", "--source"],
-    "decision set": ["--status", "--label", "--resolution"],
-    "evidence add": ["--kind", "--result", "--gate", "--area", "--source", "--detail"],
-    "lesson record": ["--area", "--summary", "--prevention", "--example", "--promotion", "--source"],
-    "lesson none": ["--reason", "--source"],
-    "gate snapshot": ["--gate", "--review-file"]
-  }[route];
-  for (const key of options.keys()) if (!allowed.includes(key)) throw new Error(`Unsupported option for ${route}: ${key}`);
-  if (extra && !["task item", "decision set", "lesson record"].includes(route)) throw new Error(`Unexpected argument: ${extra}`);
-  if (!extra && ["task item", "decision set", "lesson record"].includes(route)) throw new Error(`${route} requires an item/decision/lesson id`);
+  for (const key of options.keys()) if (!spec.options.includes(key)) throw new Error(`Unsupported option for ${route}: ${key}`);
+  if (extra && !spec.item) throw new Error(`Unexpected argument: ${extra}`);
+  if (!extra && spec.item) throw new Error(`${route} requires an item/decision/lesson id`);
 
   const store = createLifecycleStore({ authority: LOOP_MODE.FLEET, client, root });
   const { state, revision } = await store.load();
@@ -77,10 +124,10 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
   if (route === "task show") return { ok: true, result: previous ?? null };
   if (route === "phase context") {
     if (!previous) throw new Error(`Unknown task: ${id}`);
-    const packet = compileContext(root, previous, option("--phase") ?? previous.phase, { mode: option("--mode") ?? CONTEXT_MODE.STANDARD, itemId: option("--item") });
-    const warning = "Fleet lifecycle authority: use remote-state.mjs for task, evidence, decision, lesson, and gate commands. Lead credentials cannot approve gates; only a reviewer using AIDLC_FLEET_REVIEWER_TOKEN may run gate approve after explicit user assent.\n\n";
-    const content = warning + rewriteLocalCommandsInText(packet.content);
-    return { ok: true, result: { ...packet, content, chars: content.length, estimatedTokens: Math.ceil(content.length / 4), canonicalRevision: revision } };
+    const phase = option("--phase") ?? previous.phase;
+    const packet = compileContext(root, previous, phase, { mode: option("--mode") ?? CONTEXT_MODE.STANDARD, itemId: option("--item") });
+    const content = FLEET_PHASE_WARNING + rewriteLocalCommandsInText(packet.content);
+    return { ok: true, result: { ...packet, content, chars: content.length, estimatedTokens: Math.ceil(content.length / CHARS_PER_TOKEN), canonicalRevision: revision } };
   }
   if (route === "gate check") {
     if (!previous) throw new Error(`Unknown task: ${id}`);
@@ -94,9 +141,12 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
     const gate = required(option("--gate"), "--gate");
     if (!gateNames.has(gate) || previous.gate !== gate || previous.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error("Task is not waiting at the requested gate");
     const reviewFile = required(option("--review-file"), "--review-file");
-    const reviewText = await readFile(reviewFile, "utf8");
-    if (!reviewText.trim() || reviewText.length > MAX_REVIEW_CHARS) throw new Error("Review text must contain 1–20000 characters");
-    const integrationCommit = gate === GATE.G2_CODEREVIEW ? await (git.readRemoteRef ?? readIntegrationCommit)({ projectRoot: root, integrationBranch: git.integrationBranch, gitRemote: git.gitRemote }) : undefined;
+    const reviewText = await readReviewFile(root, reviewFile);
+    if (!reviewText.trim() || reviewText.length > MAX_REVIEW_CHARS) throw new Error(REVIEW_TEXT_MESSAGE);
+    const readRemoteRef = git.readRemoteRef ?? readIntegrationCommit;
+    const integrationCommit = gate === GATE.G2_CODEREVIEW
+      ? await readRemoteRef({ projectRoot: root, integrationBranch: git.integrationBranch, gitRemote: git.gitRemote })
+      : undefined;
     return { ok: true, result: await client.snapshot(revision, id, gate, reviewText, integrationCommit) };
   }
 
@@ -122,7 +172,7 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
       if (manifest?.feature && !manifest.feature.tasks.some((member) => member.id === id)) throw new Error(`Task ${id} is not declared in feature ${featureId}; run feature link first`);
     }
   } else {
-    const working = store.beginUpdate(id, { allowFrozen: ["task handoff", "task close"].includes(route) });
+    const working = store.beginUpdate(id, { allowFrozen: FROZEN_OK_ROUTES.includes(route) });
     const clone = working.state;
     task = working.task;
     if (route === "task handoff") {
@@ -164,9 +214,10 @@ export const runRemoteReview = async (argv, client, git = {}) => {
   if (args.length !== 3 || [...options.keys()].some((key) => !["--snapshot", "--source"].includes(key))) throw new Error("Usage: gate approve <task-id> --snapshot <id> --source <explicit user message>");
   const snapshotId = required(option("--snapshot"), "--snapshot");
   const source = required(option("--source"), "--source");
-  const current = await client.get();
+  const [currentRead, inboxRead] = await Promise.all([settle(() => client.get()), settle(() => client.inbox())]);
+  const current = unwrap(currentRead);
   if (!Number.isSafeInteger(current?.revision) || !ownEntry(current.state?.tasks, taskId)) throw new Error("Task is absent from canonical remote state");
-  const inbox = await client.inbox();
+  const inbox = unwrap(inboxRead);
   if (!Array.isArray(inbox)) throw new Error("Remote gate inbox returned invalid data");
   const snapshot = inbox.find((entry) => entry.id === snapshotId && entry.taskId === taskId);
   if (!snapshot || ownEntry(current.state.tasks, taskId).gate !== snapshot.gate || ownEntry(current.state.tasks, taskId).status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error("Gate snapshot is stale or does not match the waiting task");
@@ -191,6 +242,8 @@ export const runRemoteFeature = async (argv, client) => {
   if (action === CLI_ACTION.LINK) required(taskId, "task id");
   const allowed = { create: ["--branch", "--tasks"], show: [], ready: [], link: ["--depends-on"] }[action];
   for (const key of options.keys()) if (!allowed.includes(key)) throw new Error(`Unsupported option: ${key}`);
+  const writes = action === CLI_ACTION.CREATE || action === CLI_ACTION.LINK;
+  const canonicalRead = writes ? settle(() => client.get()) : undefined;
   const current = await client.featureGet(featureId);
   if (!Number.isSafeInteger(current?.revision)) throw new Error("Remote feature service returned invalid revision");
   const feature = current.feature;
@@ -206,13 +259,13 @@ export const runRemoteFeature = async (argv, client) => {
     if (feature) throw new Error(`Feature already exists: ${featureId}`);
     const tasks = required(option("--tasks"), "--tasks").split(",").map((entry) => entry.trim()).filter(Boolean);
     if (!tasks.length || new Set(tasks).size !== tasks.length) throw new Error("Feature requires unique initial tasks");
-    const canonical = await client.get();
+    const canonical = unwrap(await canonicalRead);
     if (!canonical?.state?.tasks) throw new Error("Remote lifecycle state unavailable");
     for (const id of tasks) if (ownEntry(canonical.state.tasks, id)?.featureId !== featureId) throw new Error(`Create canonical task ${id} with --feature ${featureId} before feature create`);
-    next = { schemaVersion: 1, id: featureId, integrationBranch: required(option("--branch"), "--branch"), tasks: tasks.map((id) => ({ id, dependsOn: [] })) };
+    next = { schemaVersion: FEATURE_SCHEMA_VERSION, id: featureId, integrationBranch: required(option("--branch"), "--branch"), tasks: tasks.map((id) => ({ id, dependsOn: [] })) };
   } else {
     if (!feature) throw new Error(`Unknown feature: ${featureId}`);
-    const canonical = await client.get();
+    const canonical = unwrap(await canonicalRead);
     if (!canonical?.state?.tasks) throw new Error("Remote lifecycle state unavailable");
     if (ownEntry(canonical.state.tasks, taskId) && ownEntry(canonical.state.tasks, taskId).featureId !== featureId) throw new Error(`Declare feature membership before task creation: ${taskId}`);
     next = structuredClone(feature);

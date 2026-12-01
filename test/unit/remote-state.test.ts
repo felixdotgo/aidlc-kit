@@ -1,14 +1,14 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const scripts = resolve("dist/assets/.agents/aidlc/scripts");
 const { runRemoteState, runRemoteReview, runRemoteFeature, runRemoteLease, readIntegrationCommit } = await import(pathToFileURL(resolve(scripts, "remote-state.mjs")).href);
-const { callRemoteTool, remoteConfig, reviewerConfig } = await import(pathToFileURL(resolve(scripts, "lib/remote-state-client.mjs")).href);
+const { callRemoteTool, createRemoteReviewerClient, createRemoteStateClient, remoteConfig, reviewerConfig } = await import(pathToFileURL(resolve(scripts, "lib/remote-state-client.mjs")).href);
 
 test("remote lifecycle keeps the server response canonical and requires a revisioned write", async () => {
   let revision = 0;
@@ -301,4 +301,157 @@ test("remote item, decision and evidence mutations use the shared local rules", 
   assert.deepEqual(item.result.task.tasks, [{ id: "i1", label: "i1", status: "todo", ownedPaths: ["src"] }]);
   const evidence = await run("evidence", "add", "multi", "--kind", "test", "--result", "pass", "--area", "a");
   assert.equal(evidence.result.task.evidence.at(-1).source, "fleet lead");
+});
+
+const toolReply = (id: string, value: unknown, isError = false) => new Response(
+  JSON.stringify({ jsonrpc: "2.0", id, result: { isError, content: [{ type: "text", text: JSON.stringify(value) }] } }),
+  { headers: { "content-type": "application/json" } }
+);
+const answering = (value: unknown = { ok: true }) => {
+  const seen: any[] = [];
+  const fetchImpl: any = async (url: string, options: any) => { const body = JSON.parse(options.body); seen.push({ url, body }); return toolReply(body.id, value); };
+  return { seen, fetchImpl };
+};
+const INSECURE_ENV = "AIDLC_FLEET_ALLOW_INSECURE_HTTP";
+const withInsecureEnv = async (value: string | undefined, run: () => Promise<void>) => {
+  const previous = process.env[INSECURE_ENV];
+  if (value === undefined) delete process.env[INSECURE_ENV]; else process.env[INSECURE_ENV] = value;
+  try { await run(); } finally { if (previous === undefined) delete process.env[INSECURE_ENV]; else process.env[INSECURE_ENV] = previous; }
+};
+
+test("fleet token is refused over plain http to a remote host and nothing is sent", async () => {
+  await withInsecureEnv(undefined, async () => {
+    const { seen, fetchImpl } = answering();
+    await assert.rejects(
+      () => callRemoteTool({ url: "http://fleet.example.com/mcp", token: "secret" }, "state_get", {}, fetchImpl),
+      { message: "Refusing to send the fleet token over plain http to fleet.example.com; use an https URL, or set AIDLC_FLEET_ALLOW_INSECURE_HTTP=1 for a trusted network" }
+    );
+    assert.equal(seen.length, 0);
+    await callRemoteTool({ url: "https://fleet.example.com/mcp", token: "secret" }, "state_get", {}, fetchImpl);
+    assert.equal(seen.length, 1);
+  });
+});
+
+test("loopback http hosts keep working and the opt-out variable allows other http hosts", async () => {
+  await withInsecureEnv(undefined, async () => {
+    for (const host of ["localhost", "127.0.0.1", "127.8.9.10", "[::1]"]) {
+      const { seen, fetchImpl } = answering();
+      await callRemoteTool({ url: `http://${host}:8080/mcp`, token: "secret" }, "state_get", {}, fetchImpl);
+      assert.equal(seen.length, 1, host);
+    }
+  });
+  await withInsecureEnv("1", async () => {
+    const { seen, fetchImpl } = answering();
+    await callRemoteTool({ url: "http://fleet.internal/mcp", token: "secret" }, "state_get", {}, fetchImpl);
+    assert.equal(seen.length, 1);
+  });
+  await withInsecureEnv("true", async () => {
+    await assert.rejects(() => callRemoteTool({ url: "http://fleet.internal/mcp", token: "secret" }, "state_get", {}, answering().fetchImpl), /Refusing to send the fleet token/);
+  });
+});
+
+test("a fleet URL with embedded credentials is refused before any request", async () => {
+  const { seen, fetchImpl } = answering();
+  await assert.rejects(() => callRemoteTool({ url: "https://user:pass@fleet.example.com/mcp", token: "secret" }, "state_get", {}, fetchImpl), /embedded credentials/);
+  assert.equal(seen.length, 0);
+});
+
+test("an oversized response is rejected with and without content-length", async () => {
+  const limit = 32 * 1024 * 1024;
+  const config = { url: "http://localhost/mcp", token: "t" };
+  const declared: any = async () => new Response("{}", { headers: { "content-type": "application/json", "content-length": String(limit + 1) } });
+  await assert.rejects(() => callRemoteTool(config, "state_get", {}, declared), new RegExp(`larger than the ${limit} byte limit`));
+  const chunk = new Uint8Array(1024 * 1024).fill(32);
+  let sent = 0;
+  const streaming: any = async () => new Response(new ReadableStream({
+    pull(controller) { if (sent > 40) return controller.close(); sent += 1; controller.enqueue(chunk); }
+  }), { headers: { "content-type": "application/json" } });
+  await assert.rejects(() => callRemoteTool(config, "state_get", {}, streaming), new RegExp(`larger than the ${limit} byte limit`));
+  assert.ok(sent <= 34, `stopped reading early, read ${sent} chunks`);
+});
+
+const transportFailure = () => new TypeError("fetch failed");
+const stateConfig = { url: "http://localhost/mcp", token: "t", workspace: "w", projectRoot: "/p", leadEpoch: 1 };
+
+test("a mutation retries once after a transport failure with the same idempotency key and payload", async () => {
+  const requests: any[] = [];
+  const fetchImpl: any = async (_url: string, options: any) => {
+    const body = JSON.parse(options.body);
+    requests.push(body);
+    if (requests.length === 1) throw transportFailure();
+    return toolReply(body.id, { revision: 2 });
+  };
+  const call = (config: any, name: string, args: any) => callRemoteTool(config, name, args, fetchImpl);
+  const result = await createRemoteStateClient(stateConfig, call).apply(1, "task", { id: "task" });
+  assert.equal(result.revision, 2);
+  assert.equal(requests.length, 2);
+  assert.ok(requests[0].params.arguments.idempotencyKey);
+  assert.deepEqual(requests[1].params.arguments, requests[0].params.arguments);
+});
+
+test("a caller-supplied idempotency key is used and reviewer approvals also retry", async () => {
+  const keys: string[] = [];
+  let failed = false;
+  const fetchImpl: any = async (_url: string, options: any) => {
+    const body = JSON.parse(options.body);
+    keys.push(body.params.arguments.idempotencyKey);
+    if (!failed) { failed = true; throw transportFailure(); }
+    return toolReply(body.id, { revision: 3 });
+  };
+  const call = (config: any, name: string, args: any) => callRemoteTool(config, name, args, fetchImpl);
+  await createRemoteReviewerClient(stateConfig, call).approve(2, "task", "snap", "ok", undefined, "fixed-key");
+  assert.deepEqual(keys, ["fixed-key", "fixed-key"]);
+});
+
+test("tool errors and HTTP responses are not retried and a second transport failure surfaces", async () => {
+  let conflicts = 0;
+  const conflict: any = async (_url: string, options: any) => { conflicts += 1; return toolReply(JSON.parse(options.body).id, { code: "REVISION_CONFLICT", message: "stale" }, true); };
+  const call = (fetchImpl: any) => (config: any, name: string, args: any) => callRemoteTool(config, name, args, fetchImpl);
+  await assert.rejects(() => createRemoteStateClient(stateConfig, call(conflict)).apply(1, "task", {}), /stale/);
+  assert.equal(conflicts, 1);
+  let statuses = 0;
+  const unavailable: any = async () => { statuses += 1; return new Response("down", { status: 503 }); };
+  await assert.rejects(() => createRemoteStateClient(stateConfig, call(unavailable)).apply(1, "task", {}), /HTTP 503/);
+  assert.equal(statuses, 1);
+  let attempts = 0;
+  const failing: any = async () => { attempts += 1; throw transportFailure(); };
+  await assert.rejects(() => createRemoteStateClient(stateConfig, call(failing)).apply(1, "task", {}), /Remote coordination unavailable: fetch failed/);
+  assert.equal(attempts, 2);
+  let reads = 0;
+  const readFailing: any = async () => { reads += 1; throw transportFailure(); };
+  await assert.rejects(() => createRemoteStateClient(stateConfig, call(readFailing)).get(), /unavailable/);
+  assert.equal(reads, 1);
+});
+
+test("gate snapshot --review-file is confined to regular files inside the project", async () => {
+  const project = await mkdtemp(resolve(tmpdir(), "aidlc-review-project-"));
+  const outside = await mkdtemp(resolve(tmpdir(), "aidlc-review-outside-"));
+  try {
+    const uploads: string[] = [];
+    const client: any = {
+      get: async () => ({ revision: 1, state: { tasks: { task: { gate: "G1_review", status: "blocked_on_user" } } } }),
+      snapshot: async (_revision: number, _id: string, _gate: string, text: string) => { uploads.push(text); return { ok: true }; }
+    };
+    const run = (file: string) => runRemoteState(["gate", "snapshot", "task", "--gate", "G1_review", "--review-file", file], client, project);
+    const refused = (file: string) => assert.rejects(() => run(file), new RegExp(`--review-file must be a regular file inside the project: ${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    await writeFile(resolve(outside, "secret.txt"), "secret");
+    await refused(resolve(outside, "secret.txt"));
+    await mkdir(resolve(project, "folder"));
+    await refused(resolve(project, "folder"));
+    await symlink(resolve(outside, "secret.txt"), resolve(project, "link.txt"));
+    await refused(resolve(project, "link.txt"));
+    await symlink(outside, resolve(project, "linked-dir"));
+    await refused(resolve(project, "linked-dir", "secret.txt"));
+    await writeFile(resolve(project, "huge.txt"), "x".repeat(80001));
+    await assert.rejects(() => run(resolve(project, "huge.txt")), /Review text must contain 1–20000 characters/);
+    await writeFile(resolve(project, "empty.txt"), "  ");
+    await assert.rejects(() => run(resolve(project, "empty.txt")), /Review text must contain 1–20000 characters/);
+    assert.equal(uploads.length, 0);
+    await writeFile(resolve(project, "review.txt"), "Reviewed");
+    assert.deepEqual((await run(resolve(project, "review.txt"))).result, { ok: true });
+    assert.deepEqual(uploads, ["Reviewed"]);
+  } finally {
+    await rm(project, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
 });
