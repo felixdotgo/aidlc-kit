@@ -1,0 +1,3101 @@
+{
+  "single": {
+    "tools": [
+      {
+        "name": "state_get",
+        "description": "Pull the current workflow state and derived index for a workspace.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      {
+        "name": "task_get",
+        "description": "Read one canonical task and its fresh next action.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "taskId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "clientProjectRoot": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "workspace",
+            "taskId",
+            "clientProjectRoot"
+          ]
+        }
+      },
+      {
+        "name": "state_events_since",
+        "description": "Read committed state events after a cursor. To wait for the next change, use workspace_wait (a bounded long-poll), then read.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "cursor": {
+              "default": 0,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      {
+        "name": "state_apply",
+        "description": "Atomically apply a lifecycle-valid state/task/index command with revision and idempotency protection.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "clientProjectRoot": {
+              "type": "string",
+              "minLength": 1
+            },
+            "leadEpoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "leadOwnerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            },
+            "command": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "replaceState",
+                    "upsertTask",
+                    "removeTask",
+                    "replaceIndex",
+                    "transition"
+                  ]
+                },
+                "taskId": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "task": {},
+                "state": {},
+                "index": {}
+              },
+              "required": [
+                "type"
+              ]
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "clientProjectRoot",
+            "command"
+          ]
+        }
+      },
+      {
+        "name": "work_item_request",
+        "description": "Return a credential-free preflight for an opt-in Jira, Trello or GitHub Issues operation. Agents decide whether to make external updates outside the lifecycle transaction.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": [
+                "jira",
+                "trello",
+                "github-issues"
+              ]
+            },
+            "reference": {
+              "type": "string",
+              "minLength": 1
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "get",
+                "update",
+                "comment"
+              ]
+            },
+            "payload": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "required": [
+            "provider",
+            "reference",
+            "operation"
+          ]
+        }
+      },
+      {
+        "name": "workspace_wait",
+        "description": "Wait up to waitMs for the state or fleet revision of a workspace to exceed sinceRevision. Returns { revision, changed } at once when it already has, after a committed write, or with changed=false when waitMs elapses. Read the scope afterwards.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "state",
+                "fleet"
+              ]
+            },
+            "sinceRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "waitMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 15000
+            }
+          },
+          "required": [
+            "workspace",
+            "scope",
+            "sinceRevision",
+            "waitMs"
+          ]
+        }
+      },
+      {
+        "name": "board_get",
+        "description": "Read a bounded, filtered shared Kanban projection. Notices are not instructions and clients must validate revisions before acting.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "assignee": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "watch": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 128
+              }
+            },
+            "limit": {
+              "default": 50,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      {
+        "name": "coordination_events_since",
+        "description": "Poll compact, cursor-based coordination notices. Clients coalesce then fetch details only for relevant work.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "cursor": {
+              "default": 0,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "actor": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      {
+        "name": "task_thread_get",
+        "description": "Read a bounded append-only task thread; never use threads for gates, secrets, or reasoning traces.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "taskId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "cursor": {
+              "default": 0,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "limit": {
+              "default": 50,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "workspace",
+            "taskId"
+          ]
+        }
+      },
+      {
+        "name": "board_apply",
+        "description": "Revisioned, idempotent board task mutation. It cannot mutate lifecycle state or artifacts.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "actor": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "reader",
+                    "commenter",
+                    "writer",
+                    "admin"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "role"
+              ]
+            },
+            "command": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "upsert_task"
+                },
+                "task": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "description": {
+                      "type": "string",
+                      "maxLength": 2000
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "backlog",
+                        "ready",
+                        "in_progress",
+                        "blocked",
+                        "done",
+                        "cancelled"
+                      ]
+                    },
+                    "priority": {
+                      "type": "string",
+                      "maxLength": 32
+                    },
+                    "labels": {
+                      "maxItems": 20,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 64
+                      }
+                    },
+                    "assignees": {
+                      "maxItems": 10,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 128
+                      }
+                    },
+                    "lifecycleTaskId": {
+                      "type": "string",
+                      "maxLength": 128
+                    },
+                    "artifactLinks": {
+                      "maxItems": 10,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 512
+                      }
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "status"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "task"
+              ]
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "actor",
+            "command"
+          ]
+        }
+      },
+      {
+        "name": "task_comment_add",
+        "description": "Append a short structured task comment with revision/idempotency protection; comments cannot approve gates.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "actor": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "reader",
+                    "commenter",
+                    "writer",
+                    "admin"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "role"
+              ]
+            },
+            "command": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "add_comment"
+                },
+                "taskId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "authorType": {
+                  "type": "string",
+                  "enum": [
+                    "human",
+                    "agent"
+                  ]
+                },
+                "intent": {
+                  "type": "string",
+                  "enum": [
+                    "question",
+                    "status",
+                    "handoff",
+                    "decision"
+                  ]
+                },
+                "mentions": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 128
+                  }
+                },
+                "body": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                }
+              },
+              "required": [
+                "type",
+                "taskId",
+                "authorType",
+                "intent",
+                "body"
+              ]
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "actor",
+            "command"
+          ]
+        }
+      },
+      {
+        "name": "task_claim",
+        "description": "Acquire or renew a revisioned short-lived task claim; conflicting live claims are rejected.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "actor": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "reader",
+                    "commenter",
+                    "writer",
+                    "admin"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "role"
+              ]
+            },
+            "command": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "claim"
+                },
+                "taskId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "leaseMs": {
+                  "type": "integer",
+                  "minimum": 60000,
+                  "maximum": 3600000
+                }
+              },
+              "required": [
+                "type",
+                "taskId",
+                "leaseMs"
+              ]
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "actor",
+            "command"
+          ]
+        }
+      }
+    ],
+    "calls": [
+      {
+        "label": "state_get on a fresh workspace",
+        "tool": "state_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 0,\n  \"state\": {\n    \"schemaVersion\": 4,\n    \"tasks\": {},\n    \"archive\": {}\n  },\n  \"index\": {\n    \"schemaVersion\": 1,\n    \"sourceRevision\": 0,\n    \"taskIds\": [],\n    \"updatedAt\": \"<iso>\"\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "state_get with an empty workspace is refused by the schema",
+        "tool": "state_get",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "Input validation error: Invalid arguments for tool state_get: workspace: Too small: expected string to have >=1 characters"
+      },
+      {
+        "label": "state_get without arguments",
+        "tool": "state_get",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "Input validation error: Invalid arguments for tool state_get: workspace: Invalid input: expected string, received undefined"
+      },
+      {
+        "label": "task_get of a missing task",
+        "tool": "task_get",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"task not found\"}"
+      },
+      {
+        "label": "state_apply upserts a task",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 1,\n  \"state\": {\n    \"schemaVersion\": 4,\n    \"tasks\": {\n      \"T1\": {\n        \"id\": \"T1\",\n        \"title\": \"Task T1\",\n        \"type\": \"infra\",\n        \"phase\": \"clarify\",\n        \"gate\": \"G0_confirm\",\n        \"status\": \"active\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T1/intent.md\",\n          \"design\": \".agents/data/tasks/T1/design.md\",\n          \"workplan\": \".agents/data/tasks/T1/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"archive\": {}\n  },\n  \"index\": {\n    \"schemaVersion\": 1,\n    \"sourceRevision\": 1,\n    \"taskIds\": [\n      \"T1\"\n    ],\n    \"updatedAt\": \"<iso>\"\n  },\n  \"nextActions\": {\n    \"T1\": {\n      \"classification\": \"run_phase\",\n      \"phase\": \"clarify\",\n      \"gate\": \"G0_confirm\",\n      \"command\": \"node \\\"/project/.agents/aidlc/scripts/context.mjs\\\" T1 --phase clarify --root \\\"/project\\\"\",\n      \"action\": {\n        \"op\": \"phase_context\",\n        \"taskId\": \"T1\",\n        \"args\": {\n          \"phase\": \"clarify\"\n        }\n      },\n      \"reason\": \"Continue clarify until the next human gate, real blocker, or completion\"\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "state_apply replays the same key",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 1,\n  \"state\": {\n    \"schemaVersion\": 4,\n    \"tasks\": {\n      \"T1\": {\n        \"id\": \"T1\",\n        \"title\": \"Task T1\",\n        \"type\": \"infra\",\n        \"phase\": \"clarify\",\n        \"gate\": \"G0_confirm\",\n        \"status\": \"active\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T1/intent.md\",\n          \"design\": \".agents/data/tasks/T1/design.md\",\n          \"workplan\": \".agents/data/tasks/T1/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"archive\": {}\n  },\n  \"index\": {\n    \"schemaVersion\": 1,\n    \"sourceRevision\": 1,\n    \"taskIds\": [\n      \"T1\"\n    ],\n    \"updatedAt\": \"<iso>\"\n  },\n  \"nextActions\": {\n    \"T1\": {\n      \"classification\": \"run_phase\",\n      \"phase\": \"clarify\",\n      \"gate\": \"G0_confirm\",\n      \"command\": \"node \\\"/project/.agents/aidlc/scripts/context.mjs\\\" T1 --phase clarify --root \\\"/project\\\"\",\n      \"action\": {\n        \"op\": \"phase_context\",\n        \"taskId\": \"T1\",\n        \"args\": {\n          \"phase\": \"clarify\"\n        }\n      },\n      \"reason\": \"Continue clarify until the next human gate, real blocker, or completion\"\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "state_apply with a stale revision",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"REVISION_CONFLICT\",\"current\":{\"workspace\":\"w\",\"revision\":1,\"state\":{\"schemaVersion\":4,\"tasks\":{\"T1\":{\"id\":\"T1\",\"title\":\"Task T1\",\"type\":\"infra\",\"phase\":\"clarify\",\"gate\":\"G0_confirm\",\"status\":\"active\",\"language\":\"en\",\"risk\":\"normal\",\"areas\":[\"root\"],\"branch\":\"-\",\"artifacts\":{\"intent\":\".agents/data/tasks/T1/intent.md\",\"design\":\".agents/data/tasks/T1/design.md\",\"workplan\":\".agents/data/tasks/T1/workplan.md\"},\"decisions\":[],\"tasks\":[],\"evidence\":[],\"createdAt\":\"<iso>\",\"updatedAt\":\"<iso>\"}},\"archive\":{}},\"index\":{\"schemaVersion\":1,\"sourceRevision\":1,\"taskIds\":[\"T1\"],\"updatedAt\":\"<iso>\"},\"updatedAt\":\"<iso>\"}}"
+      },
+      {
+        "label": "state_apply removes an unknown task",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 2,\n  \"state\": {\n    \"schemaVersion\": 4,\n    \"tasks\": {\n      \"T1\": {\n        \"id\": \"T1\",\n        \"title\": \"Task T1\",\n        \"type\": \"infra\",\n        \"phase\": \"clarify\",\n        \"gate\": \"G0_confirm\",\n        \"status\": \"active\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T1/intent.md\",\n          \"design\": \".agents/data/tasks/T1/design.md\",\n          \"workplan\": \".agents/data/tasks/T1/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"archive\": {}\n  },\n  \"index\": {\n    \"schemaVersion\": 1,\n    \"sourceRevision\": 2,\n    \"taskIds\": [\n      \"T1\"\n    ],\n    \"updatedAt\": \"<iso>\"\n  },\n  \"nextActions\": {},\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "state_apply with an unknown command type",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "Input validation error: Invalid arguments for tool state_apply: command.type: Invalid option: expected one of \"replaceState\"|\"upsertTask\"|\"removeTask\"|\"replaceIndex\"|\"transition\""
+      },
+      {
+        "label": "state_apply without a project root",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "Input validation error: Invalid arguments for tool state_apply: clientProjectRoot: Invalid input: expected string, received undefined"
+      },
+      {
+        "label": "task_get of the task",
+        "tool": "task_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 2,\n  \"task\": {\n    \"id\": \"T1\",\n    \"title\": \"Task T1\",\n    \"type\": \"infra\",\n    \"phase\": \"clarify\",\n    \"gate\": \"G0_confirm\",\n    \"status\": \"active\",\n    \"language\": \"en\",\n    \"risk\": \"normal\",\n    \"areas\": [\n      \"root\"\n    ],\n    \"branch\": \"-\",\n    \"artifacts\": {\n      \"intent\": \".agents/data/tasks/T1/intent.md\",\n      \"design\": \".agents/data/tasks/T1/design.md\",\n      \"workplan\": \".agents/data/tasks/T1/workplan.md\"\n    },\n    \"decisions\": [],\n    \"tasks\": [],\n    \"evidence\": [],\n    \"createdAt\": \"<iso>\",\n    \"updatedAt\": \"<iso>\"\n  },\n  \"nextAction\": {\n    \"classification\": \"run_phase\",\n    \"phase\": \"clarify\",\n    \"gate\": \"G0_confirm\",\n    \"command\": \"node \\\"/project/.agents/aidlc/scripts/context.mjs\\\" T1 --phase clarify --root \\\"/project\\\"\",\n    \"action\": {\n      \"op\": \"phase_context\",\n      \"taskId\": \"T1\",\n      \"args\": {\n        \"phase\": \"clarify\"\n      }\n    },\n    \"reason\": \"Continue clarify until the next human gate, real blocker, or completion\"\n  }\n}"
+      },
+      {
+        "label": "state_events_since",
+        "tool": "state_events_since",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "[\n  {\n    \"cursor\": 1,\n    \"revision\": 1,\n    \"command\": {\n      \"type\": \"upsertTask\",\n      \"taskId\": \"T1\",\n      \"task\": {\n        \"id\": \"T1\",\n        \"title\": \"Task T1\",\n        \"type\": \"infra\",\n        \"phase\": \"clarify\",\n        \"gate\": \"G0_confirm\",\n        \"status\": \"active\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T1/intent.md\",\n          \"design\": \".agents/data/tasks/T1/design.md\",\n          \"workplan\": \".agents/data/tasks/T1/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"recordedAt\": \"<iso>\"\n  },\n  {\n    \"cursor\": 2,\n    \"revision\": 2,\n    \"command\": {\n      \"type\": \"removeTask\",\n      \"taskId\": \"nope\"\n    },\n    \"recordedAt\": \"<iso>\"\n  }\n]"
+      },
+      {
+        "label": "work_item_request for github",
+        "tool": "work_item_request",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"provider\": \"github-issues\",\n  \"reference\": \"owner/repo/1\",\n  \"operation\": \"comment\",\n  \"ready\": true,\n  \"credentialEnv\": [\n    \"GITHUB_TOKEN\"\n  ],\n  \"target\": \"https://api.github.com\",\n  \"payloadFields\": [\n    \"body\"\n  ]\n}"
+      },
+      {
+        "label": "work_item_request for trello without credentials",
+        "tool": "work_item_request",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"TRELLO_KEY is required\"}"
+      },
+      {
+        "label": "work_item_request with an unknown provider",
+        "tool": "work_item_request",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "Input validation error: Invalid arguments for tool work_item_request: provider: Invalid option: expected one of \"jira\"|\"trello\"|\"github-issues\""
+      },
+      {
+        "label": "workspace_wait that times out",
+        "tool": "workspace_wait",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"revision\": 2,\n  \"changed\": false\n}"
+      },
+      {
+        "label": "workspace_wait that is already past",
+        "tool": "workspace_wait",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"revision\": 2,\n  \"changed\": true\n}"
+      },
+      {
+        "label": "workspace_wait on the fleet scope without fleet mode",
+        "tool": "workspace_wait",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"the fleet scope requires the fleet mode of the service\"}"
+      },
+      {
+        "label": "board_get on a fresh board",
+        "tool": "board_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 0,\n  \"board\": {\n    \"tasks\": []\n  },\n  \"updatedAt\": \"<iso>\",\n  \"cursor\": 0\n}"
+      },
+      {
+        "label": "board_apply upserts a board task",
+        "tool": "board_apply",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 1,\n  \"board\": {\n    \"tasks\": [\n      {\n        \"id\": \"B1\",\n        \"title\": \"Board one\",\n        \"description\": \"\",\n        \"status\": \"ready\",\n        \"priority\": \"normal\",\n        \"labels\": [],\n        \"assignees\": [],\n        \"artifactLinks\": [],\n        \"revision\": 1,\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    ]\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "board_apply with a stale revision",
+        "tool": "board_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"COORDINATION_CONFLICT\",\"current\":{\"workspace\":\"w\",\"revision\":1,\"board\":{\"tasks\":{\"B1\":{\"id\":\"B1\",\"title\":\"Board one\",\"description\":\"\",\"status\":\"ready\",\"priority\":\"normal\",\"labels\":[],\"assignees\":[],\"artifactLinks\":[],\"revision\":1,\"createdAt\":\"<iso>\",\"updatedAt\":\"<iso>\"}},\"comments\":{}},\"updatedAt\":\"<iso>\"}}"
+      },
+      {
+        "label": "board_apply with an invalid status",
+        "tool": "board_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "Input validation error: Invalid arguments for tool board_apply: command.task.status: Invalid option: expected one of \"backlog\"|\"ready\"|\"in_progress\"|\"blocked\"|\"done\"|\"cancelled\""
+      },
+      {
+        "label": "board_apply as a reader",
+        "tool": "board_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"board write is not permitted or invalid\"}"
+      },
+      {
+        "label": "task_comment_add",
+        "tool": "task_comment_add",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 2,\n  \"board\": {\n    \"tasks\": [\n      {\n        \"id\": \"B1\",\n        \"title\": \"Board one\",\n        \"description\": \"\",\n        \"status\": \"ready\",\n        \"priority\": \"normal\",\n        \"labels\": [],\n        \"assignees\": [],\n        \"artifactLinks\": [],\n        \"revision\": 1,\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    ]\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "task_comment_add on a missing task",
+        "tool": "task_comment_add",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"comment is not permitted or invalid\"}"
+      },
+      {
+        "label": "task_claim",
+        "tool": "task_claim",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 3,\n  \"board\": {\n    \"tasks\": [\n      {\n        \"id\": \"B1\",\n        \"title\": \"Board one\",\n        \"description\": \"\",\n        \"status\": \"ready\",\n        \"priority\": \"normal\",\n        \"labels\": [],\n        \"assignees\": [],\n        \"artifactLinks\": [],\n        \"revision\": 2,\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\",\n        \"claim\": {\n          \"actor\": \"alice\",\n          \"expiresAt\": \"<iso>\"\n        }\n      }\n    ]\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "task_claim conflicting with a live claim",
+        "tool": "task_claim",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"claim is held by another actor\"}"
+      },
+      {
+        "label": "board_get with filters",
+        "tool": "board_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 3,\n  \"board\": {\n    \"tasks\": []\n  },\n  \"updatedAt\": \"<iso>\",\n  \"cursor\": 3\n}"
+      },
+      {
+        "label": "task_thread_get",
+        "tool": "task_thread_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"revision\": 3,\n  \"task\": {\n    \"id\": \"B1\",\n    \"title\": \"Board one\",\n    \"description\": \"\",\n    \"status\": \"ready\",\n    \"priority\": \"normal\",\n    \"labels\": [],\n    \"assignees\": [],\n    \"artifactLinks\": [],\n    \"revision\": 2,\n    \"createdAt\": \"<iso>\",\n    \"updatedAt\": \"<iso>\",\n    \"claim\": {\n      \"actor\": \"alice\",\n      \"expiresAt\": \"<iso>\"\n    }\n  },\n  \"comments\": [\n    {\n      \"id\": 1,\n      \"author\": \"alice\",\n      \"authorType\": \"human\",\n      \"intent\": \"status\",\n      \"mentions\": [],\n      \"body\": \"hello\",\n      \"createdAt\": \"<iso>\"\n    }\n  ]\n}"
+      },
+      {
+        "label": "coordination_events_since",
+        "tool": "coordination_events_since",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "[\n  {\n    \"cursor\": 1,\n    \"taskId\": \"B1\",\n    \"type\": \"task\",\n    \"revision\": 1,\n    \"actor\": \"alice\",\n    \"timestamp\": \"<iso>\",\n    \"digest\": \"task:B1:1\"\n  },\n  {\n    \"cursor\": 2,\n    \"taskId\": \"B1\",\n    \"type\": \"comment\",\n    \"revision\": 2,\n    \"actor\": \"alice\",\n    \"timestamp\": \"<iso>\",\n    \"digest\": \"comment:B1:2\"\n  },\n  {\n    \"cursor\": 3,\n    \"taskId\": \"B1\",\n    \"type\": \"claim\",\n    \"revision\": 3,\n    \"actor\": \"alice\",\n    \"timestamp\": \"<iso>\",\n    \"digest\": \"claim:B1:3\"\n  }\n]"
+      },
+      {
+        "label": "a fleet tool in single-token mode",
+        "tool": "fleet_get",
+        "httpStatus": 200,
+        "isError": false,
+        "rpcError": "{\"code\":-32602,\"message\":\"Tool fleet_get not found\"}"
+      },
+      {
+        "label": "an unknown tool",
+        "tool": "no_such_tool",
+        "httpStatus": 200,
+        "isError": false,
+        "rpcError": "{\"code\":-32602,\"message\":\"Tool no_such_tool not found\"}"
+      },
+      {
+        "label": "a wrong token is refused before the tools",
+        "tool": "state_get",
+        "httpStatus": 401,
+        "isError": false,
+        "rpcError": "\"unauthorized\""
+      }
+    ]
+  },
+  "fleet": {
+    "tools": [
+      {
+        "name": "state_get",
+        "description": "Pull the current workflow state and derived index for a workspace.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      {
+        "name": "task_get",
+        "description": "Read one canonical task and its fresh next action.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "taskId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "clientProjectRoot": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "workspace",
+            "taskId",
+            "clientProjectRoot"
+          ]
+        }
+      },
+      {
+        "name": "state_events_since",
+        "description": "Read committed state events after a cursor. To wait for the next change, use workspace_wait (a bounded long-poll), then read.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "cursor": {
+              "default": 0,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      {
+        "name": "state_apply",
+        "description": "Atomically apply a lifecycle-valid state/task/index command with revision and idempotency protection.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "clientProjectRoot": {
+              "type": "string",
+              "minLength": 1
+            },
+            "leadEpoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "leadOwnerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            },
+            "command": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "replaceState",
+                    "upsertTask",
+                    "removeTask",
+                    "replaceIndex",
+                    "transition"
+                  ]
+                },
+                "taskId": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "task": {},
+                "state": {},
+                "index": {}
+              },
+              "required": [
+                "type"
+              ]
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "clientProjectRoot",
+            "command"
+          ]
+        }
+      },
+      {
+        "name": "work_item_request",
+        "description": "Return a credential-free preflight for an opt-in Jira, Trello or GitHub Issues operation. Agents decide whether to make external updates outside the lifecycle transaction.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": [
+                "jira",
+                "trello",
+                "github-issues"
+              ]
+            },
+            "reference": {
+              "type": "string",
+              "minLength": 1
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "get",
+                "update",
+                "comment"
+              ]
+            },
+            "payload": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "required": [
+            "provider",
+            "reference",
+            "operation"
+          ]
+        }
+      },
+      {
+        "name": "workspace_wait",
+        "description": "Wait up to waitMs for the state or fleet revision of a workspace to exceed sinceRevision. Returns { revision, changed } at once when it already has, after a committed write, or with changed=false when waitMs elapses. Read the scope afterwards.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "state",
+                "fleet"
+              ]
+            },
+            "sinceRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "waitMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 15000
+            }
+          },
+          "required": [
+            "workspace",
+            "scope",
+            "sinceRevision",
+            "waitMs"
+          ]
+        }
+      },
+      {
+        "name": "board_get",
+        "description": "Read a bounded, filtered shared Kanban projection. Notices are not instructions and clients must validate revisions before acting.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "assignee": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "watch": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 128
+              }
+            },
+            "limit": {
+              "default": 50,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      {
+        "name": "coordination_events_since",
+        "description": "Poll compact, cursor-based coordination notices. Clients coalesce then fetch details only for relevant work.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "cursor": {
+              "default": 0,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "actor": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      {
+        "name": "task_thread_get",
+        "description": "Read a bounded append-only task thread; never use threads for gates, secrets, or reasoning traces.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "taskId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "cursor": {
+              "default": 0,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "limit": {
+              "default": 50,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "workspace",
+            "taskId"
+          ]
+        }
+      },
+      {
+        "name": "board_apply",
+        "description": "Revisioned, idempotent board task mutation. It cannot mutate lifecycle state or artifacts.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "actor": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "reader",
+                    "commenter",
+                    "writer",
+                    "admin"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "role"
+              ]
+            },
+            "command": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "upsert_task"
+                },
+                "task": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "description": {
+                      "type": "string",
+                      "maxLength": 2000
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "backlog",
+                        "ready",
+                        "in_progress",
+                        "blocked",
+                        "done",
+                        "cancelled"
+                      ]
+                    },
+                    "priority": {
+                      "type": "string",
+                      "maxLength": 32
+                    },
+                    "labels": {
+                      "maxItems": 20,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 64
+                      }
+                    },
+                    "assignees": {
+                      "maxItems": 10,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 128
+                      }
+                    },
+                    "lifecycleTaskId": {
+                      "type": "string",
+                      "maxLength": 128
+                    },
+                    "artifactLinks": {
+                      "maxItems": 10,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 512
+                      }
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "status"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "task"
+              ]
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "actor",
+            "command"
+          ]
+        }
+      },
+      {
+        "name": "task_comment_add",
+        "description": "Append a short structured task comment with revision/idempotency protection; comments cannot approve gates.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "actor": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "reader",
+                    "commenter",
+                    "writer",
+                    "admin"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "role"
+              ]
+            },
+            "command": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "add_comment"
+                },
+                "taskId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "authorType": {
+                  "type": "string",
+                  "enum": [
+                    "human",
+                    "agent"
+                  ]
+                },
+                "intent": {
+                  "type": "string",
+                  "enum": [
+                    "question",
+                    "status",
+                    "handoff",
+                    "decision"
+                  ]
+                },
+                "mentions": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 128
+                  }
+                },
+                "body": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                }
+              },
+              "required": [
+                "type",
+                "taskId",
+                "authorType",
+                "intent",
+                "body"
+              ]
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "actor",
+            "command"
+          ]
+        }
+      },
+      {
+        "name": "task_claim",
+        "description": "Acquire or renew a revisioned short-lived task claim; conflicting live claims are rejected.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "actor": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "reader",
+                    "commenter",
+                    "writer",
+                    "admin"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "role"
+              ]
+            },
+            "command": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "claim"
+                },
+                "taskId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "leaseMs": {
+                  "type": "integer",
+                  "minimum": 60000,
+                  "maximum": 3600000
+                }
+              },
+              "required": [
+                "type",
+                "taskId",
+                "leaseMs"
+              ]
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "actor",
+            "command"
+          ]
+        }
+      },
+      {
+        "name": "fleet_get",
+        "description": "Read versioned feature and assignment records.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      {
+        "name": "feature_get",
+        "description": "Read one versioned feature manifest.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "featureId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace",
+            "featureId"
+          ]
+        }
+      },
+      {
+        "name": "feature_apply",
+        "description": "CAS-update a feature DAG using canonical task IDs.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "feature": {}
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "feature"
+          ]
+        }
+      },
+      {
+        "name": "feature_ready",
+        "description": "Read dependency-ready feature tasks from canonical completion state.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "featureId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace",
+            "featureId"
+          ]
+        }
+      },
+      {
+        "name": "supervisor_claim",
+        "description": "Fenced fleet supervisor_claim operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "leaseMs": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "ownerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "taskId",
+            "leaseMs",
+            "ownerToken"
+          ]
+        }
+      },
+      {
+        "name": "supervisor_heartbeat",
+        "description": "Fenced fleet supervisor_heartbeat operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "leaseMs": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "ownerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "taskId",
+            "epoch",
+            "leaseMs",
+            "ownerToken"
+          ]
+        }
+      },
+      {
+        "name": "supervisor_release",
+        "description": "Fenced fleet supervisor_release operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "ownerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "taskId",
+            "epoch",
+            "ownerToken"
+          ]
+        }
+      },
+      {
+        "name": "run_claim",
+        "description": "Fenced fleet run_claim operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "leaseMs": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "ownerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            },
+            "supervisorEpoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "supervisorOwnerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            },
+            "expectedStateRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "expectedTaskDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "checkpointSnapshotId": {
+              "type": "string"
+            },
+            "checkpointApprovalRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "taskId",
+            "leaseMs"
+          ]
+        }
+      },
+      {
+        "name": "run_heartbeat",
+        "description": "Fenced fleet run_heartbeat operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "leaseMs": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "ownerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "taskId",
+            "epoch",
+            "leaseMs"
+          ]
+        }
+      },
+      {
+        "name": "run_release",
+        "description": "Fenced fleet run_release operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "ownerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "taskId",
+            "epoch"
+          ]
+        }
+      },
+      {
+        "name": "job_schedule",
+        "description": "Fenced fleet job_schedule operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "itemId": {
+              "type": "string"
+            },
+            "workerId": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string",
+              "enum": [
+                "codex",
+                "claude",
+                "opencode"
+              ]
+            },
+            "attempt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "leadEpoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "ownerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            },
+            "ownedPaths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "baseCommit": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "jobId",
+            "taskId",
+            "itemId",
+            "workerId",
+            "agent",
+            "attempt",
+            "leadEpoch",
+            "ownedPaths",
+            "baseCommit",
+            "branch"
+          ]
+        }
+      },
+      {
+        "name": "job_claim",
+        "description": "Fenced fleet job_claim operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "leaseMs": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "jobId",
+            "leaseMs"
+          ]
+        }
+      },
+      {
+        "name": "job_heartbeat",
+        "description": "Fenced fleet job_heartbeat operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "leaseMs": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "jobId",
+            "epoch",
+            "leaseMs"
+          ]
+        }
+      },
+      {
+        "name": "job_checkpoint",
+        "description": "Fenced fleet job_checkpoint operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "checkpoint": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "jobId",
+            "epoch",
+            "sessionId",
+            "checkpoint"
+          ]
+        }
+      },
+      {
+        "name": "job_report",
+        "description": "Fenced fleet job_report operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "commitSha": {
+              "type": "string"
+            },
+            "changedPaths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "jobId",
+            "epoch",
+            "commitSha",
+            "changedPaths"
+          ]
+        }
+      },
+      {
+        "name": "job_abandon",
+        "description": "Fenced fleet job_abandon operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "epoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "jobId",
+            "epoch",
+            "reason"
+          ]
+        }
+      },
+      {
+        "name": "job_recover",
+        "description": "Fenced fleet job_recover operation.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "leadEpoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "ownerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            },
+            "commitSha": {
+              "type": "string"
+            },
+            "changedPaths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "jobId",
+            "leadEpoch",
+            "commitSha",
+            "changedPaths"
+          ]
+        }
+      },
+      {
+        "name": "job_reconcile",
+        "description": "Lead-only job reconciliation after checking canonical item state.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "leadEpoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "ownerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "ready",
+                "uncertain",
+                "integrated"
+              ]
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "jobId",
+            "leadEpoch",
+            "state"
+          ]
+        }
+      },
+      {
+        "name": "gate_inbox_get",
+        "description": "Read pending immutable gate review snapshots.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      {
+        "name": "gate_snapshot_put",
+        "description": "Publish a review snapshot at the current canonical task revision, binding G2 to an integration commit.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "leadEpoch": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "leadOwnerToken": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 256
+            },
+            "checkpoint": {
+              "type": "boolean"
+            },
+            "gate": {
+              "type": "string",
+              "enum": [
+                "G0_confirm",
+                "G1_review",
+                "G2_codereview"
+              ]
+            },
+            "reviewText": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20000
+            },
+            "integrationCommit": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "taskId",
+            "leadEpoch",
+            "gate",
+            "reviewText"
+          ]
+        }
+      },
+      {
+        "name": "gate_checkpoint_get",
+        "description": "Read durable supervisor gate checkpoint.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "taskId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace",
+            "taskId"
+          ]
+        }
+      },
+      {
+        "name": "gate_approve",
+        "description": "Reviewer-only atomic approval against an unchanged task revision and reviewed integration commit.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "snapshotId": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "clientProjectRoot": {
+              "type": "string"
+            },
+            "integrationCommit": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "taskId",
+            "snapshotId",
+            "source",
+            "clientProjectRoot"
+          ]
+        }
+      },
+      {
+        "name": "gate_reject",
+        "description": "Reviewer-only feedback against an unchanged task revision; returns the task to active so the loop can revise and re-present the gate.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "snapshotId": {
+              "type": "string"
+            },
+            "feedback": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "clientProjectRoot": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace",
+            "expectedRevision",
+            "idempotencyKey",
+            "taskId",
+            "snapshotId",
+            "feedback",
+            "clientProjectRoot"
+          ]
+        }
+      }
+    ],
+    "calls": [
+      {
+        "label": "state_apply by a lead without a fence",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"fleet lifecycle mutation requires one taskId, leadEpoch, and a task-scoped command\"}"
+      },
+      {
+        "label": "state_apply by a worker",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"credential role is not authorized for this operation\"}"
+      },
+      {
+        "label": "state_get by a worker",
+        "tool": "state_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 2,\n  \"state\": {\n    \"schemaVersion\": 4,\n    \"tasks\": {\n      \"T1\": {\n        \"id\": \"T1\",\n        \"title\": \"Task T1\",\n        \"type\": \"infra\",\n        \"phase\": \"clarify\",\n        \"gate\": \"G0_confirm\",\n        \"status\": \"active\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T1/intent.md\",\n          \"design\": \".agents/data/tasks/T1/design.md\",\n          \"workplan\": \".agents/data/tasks/T1/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [\n          {\n            \"id\": \"I1\",\n            \"label\": \"Item one\",\n            \"area\": \"root\",\n            \"status\": \"todo\"\n          }\n        ],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      },\n      \"T2\": {\n        \"id\": \"T2\",\n        \"title\": \"Task T2\",\n        \"type\": \"infra\",\n        \"phase\": \"done\",\n        \"gate\": \"none\",\n        \"status\": \"done\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T2/intent.md\",\n          \"design\": \".agents/data/tasks/T2/design.md\",\n          \"workplan\": \".agents/data/tasks/T2/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"archive\": {}\n  },\n  \"index\": {\n    \"schemaVersion\": 1,\n    \"sourceRevision\": 2,\n    \"taskIds\": [\n      \"T1\",\n      \"T2\"\n    ],\n    \"updatedAt\": \"<iso>\"\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "fleet_get on a fresh workspace",
+        "tool": "fleet_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 0,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {},\n    \"leads\": {},\n    \"supervisors\": {},\n    \"jobs\": {}\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "run_claim by a worker",
+        "tool": "run_claim",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"credential role is not authorized for this operation\"}"
+      },
+      {
+        "label": "run_claim by the lead",
+        "tool": "run_claim",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 1,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {},\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {}\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "run_claim with a stale revision",
+        "tool": "run_claim",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"FLEET_CONFLICT\",\"current\":{\"workspace\":\"w\",\"revision\":1,\"fleet\":{\"schemaVersion\":1,\"features\":{},\"leads\":{\"T1\":{\"taskId\":\"T1\",\"actor\":\"lead\",\"epoch\":1,\"expiresAt\":\"<iso>\"}},\"supervisors\":{},\"jobs\":{}},\"updatedAt\":\"<iso>\"},\"message\":\"fleet revision conflict\"}"
+      },
+      {
+        "label": "run_claim with a short owner token",
+        "tool": "run_claim",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "Input validation error: Invalid arguments for tool run_claim: ownerToken: Too small: expected string to have >=32 characters"
+      },
+      {
+        "label": "state_apply by a lead with a fence",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 3,\n  \"state\": {\n    \"schemaVersion\": 4,\n    \"tasks\": {\n      \"T1\": {\n        \"id\": \"T1\",\n        \"title\": \"Task T1\",\n        \"type\": \"infra\",\n        \"phase\": \"clarify\",\n        \"gate\": \"G0_confirm\",\n        \"status\": \"active\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T1/intent.md\",\n          \"design\": \".agents/data/tasks/T1/design.md\",\n          \"workplan\": \".agents/data/tasks/T1/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [\n          {\n            \"id\": \"I1\",\n            \"label\": \"Item one\",\n            \"area\": \"root\",\n            \"status\": \"todo\"\n          }\n        ],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      },\n      \"T2\": {\n        \"id\": \"T2\",\n        \"title\": \"Task T2\",\n        \"type\": \"infra\",\n        \"phase\": \"done\",\n        \"gate\": \"none\",\n        \"status\": \"done\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T2/intent.md\",\n          \"design\": \".agents/data/tasks/T2/design.md\",\n          \"workplan\": \".agents/data/tasks/T2/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"archive\": {}\n  },\n  \"index\": {\n    \"schemaVersion\": 1,\n    \"sourceRevision\": 3,\n    \"taskIds\": [\n      \"T1\",\n      \"T2\"\n    ],\n    \"updatedAt\": \"<iso>\"\n  },\n  \"nextActions\": {\n    \"T1\": {\n      \"classification\": \"run_phase\",\n      \"phase\": \"clarify\",\n      \"gate\": \"G0_confirm\",\n      \"command\": \"node \\\"/project/.agents/aidlc/scripts/context.mjs\\\" T1 --phase clarify --root \\\"/project\\\"\",\n      \"action\": {\n        \"op\": \"phase_context\",\n        \"taskId\": \"T1\",\n        \"args\": {\n          \"phase\": \"clarify\"\n        }\n      },\n      \"reason\": \"Continue clarify until the next human gate, real blocker, or completion\"\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "state_apply by a lead with a stale revision",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"REVISION_CONFLICT\",\"current\":{\"workspace\":\"w\",\"revision\":3,\"state\":{\"schemaVersion\":4,\"tasks\":{\"T1\":{\"id\":\"T1\",\"title\":\"Task T1\",\"type\":\"infra\",\"phase\":\"clarify\",\"gate\":\"G0_confirm\",\"status\":\"active\",\"language\":\"en\",\"risk\":\"normal\",\"areas\":[\"root\"],\"branch\":\"-\",\"artifacts\":{\"intent\":\".agents/data/tasks/T1/intent.md\",\"design\":\".agents/data/tasks/T1/design.md\",\"workplan\":\".agents/data/tasks/T1/workplan.md\"},\"decisions\":[],\"tasks\":[{\"id\":\"I1\",\"label\":\"Item one\",\"area\":\"root\",\"status\":\"todo\"}],\"evidence\":[],\"createdAt\":\"<iso>\",\"updatedAt\":\"<iso>\"},\"T2\":{\"id\":\"T2\",\"title\":\"Task T2\",\"type\":\"infra\",\"phase\":\"done\",\"gate\":\"none\",\"status\":\"done\",\"language\":\"en\",\"risk\":\"normal\",\"areas\":[\"root\"],\"branch\":\"-\",\"artifacts\":{\"intent\":\".agents/data/tasks/T2/intent.md\",\"design\":\".agents/data/tasks/T2/design.md\",\"workplan\":\".agents/data/tasks/T2/workplan.md\"},\"decisions\":[],\"tasks\":[],\"evidence\":[],\"createdAt\":\"<iso>\",\"updatedAt\":\"<iso>\"}},\"archive\":{}},\"index\":{\"schemaVersion\":1,\"sourceRevision\":3,\"taskIds\":[\"T1\",\"T2\"],\"updatedAt\":\"<iso>\"},\"updatedAt\":\"<iso>\"}}"
+      },
+      {
+        "label": "state_apply by a lead with a wrong owner token",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"stale or expired lead epoch\"}"
+      },
+      {
+        "label": "state_apply by a lead with a command that is not task-scoped",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"fleet lifecycle mutation requires one taskId, leadEpoch, and a task-scoped command\"}"
+      },
+      {
+        "label": "run_heartbeat",
+        "tool": "run_heartbeat",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 2,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {},\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {}\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "run_release with a wrong epoch",
+        "tool": "run_release",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"FLEET_CONFLICT\",\"message\":\"stale or expired lead claim\"}"
+      },
+      {
+        "label": "feature_get of a missing feature",
+        "tool": "feature_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 2,\n  \"feature\": null\n}"
+      },
+      {
+        "label": "feature_ready of a missing feature",
+        "tool": "feature_ready",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"feature not found\"}"
+      },
+      {
+        "label": "feature_apply by a worker",
+        "tool": "feature_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"credential role is not authorized for this operation\"}"
+      },
+      {
+        "label": "feature_apply naming an unknown task",
+        "tool": "feature_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"feature task does not exist in canonical state: T9\"}"
+      },
+      {
+        "label": "feature_apply with a malformed feature",
+        "tool": "feature_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"invalid feature manifest\"}"
+      },
+      {
+        "label": "feature_apply",
+        "tool": "feature_apply",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 3,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {}\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "feature_apply with a stale revision",
+        "tool": "feature_apply",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"FLEET_CONFLICT\",\"current\":{\"workspace\":\"w\",\"revision\":3,\"fleet\":{\"schemaVersion\":1,\"features\":{\"F1\":{\"schemaVersion\":1,\"id\":\"F1\",\"integrationBranch\":\"feature/one\",\"tasks\":[{\"id\":\"T1\",\"dependsOn\":[]},{\"id\":\"T2\",\"dependsOn\":[]}],\"revision\":1,\"updatedAt\":\"<iso>\"}},\"leads\":{\"T1\":{\"taskId\":\"T1\",\"actor\":\"lead\",\"epoch\":1,\"expiresAt\":\"<iso>\"}},\"supervisors\":{},\"jobs\":{}},\"updatedAt\":\"<iso>\"},\"message\":\"fleet revision conflict\"}"
+      },
+      {
+        "label": "feature_get",
+        "tool": "feature_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 3,\n  \"feature\": {\n    \"schemaVersion\": 1,\n    \"id\": \"F1\",\n    \"integrationBranch\": \"feature/one\",\n    \"tasks\": [\n      {\n        \"id\": \"T1\",\n        \"dependsOn\": []\n      },\n      {\n        \"id\": \"T2\",\n        \"dependsOn\": []\n      }\n    ],\n    \"revision\": 1,\n    \"updatedAt\": \"<iso>\"\n  }\n}"
+      },
+      {
+        "label": "feature_ready with one finished task",
+        "tool": "feature_ready",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"featureId\": \"F1\",\n  \"featureRevision\": 1,\n  \"stateRevision\": 3,\n  \"items\": [\n    {\n      \"taskId\": \"T1\",\n      \"ready\": true,\n      \"blockers\": []\n    },\n    {\n      \"taskId\": \"T2\",\n      \"ready\": false,\n      \"blockers\": []\n    }\n  ]\n}"
+      },
+      {
+        "label": "job_schedule by a worker",
+        "tool": "job_schedule",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"credential role is not authorized for this operation\"}"
+      },
+      {
+        "label": "job_schedule",
+        "tool": "job_schedule",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 4,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 0,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"ready\",\n        \"expiresAt\": null,\n        \"uncertainAt\": null,\n        \"sessionId\": null,\n        \"checkpoint\": null,\n        \"report\": null\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "job_schedule of a duplicate job",
+        "tool": "job_schedule",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"FLEET_CONFLICT\",\"message\":\"job ID already exists\"}"
+      },
+      {
+        "label": "job_schedule with a stale revision",
+        "tool": "job_schedule",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"FLEET_CONFLICT\",\"current\":{\"workspace\":\"w\",\"revision\":4,\"fleet\":{\"schemaVersion\":1,\"features\":{\"F1\":{\"schemaVersion\":1,\"id\":\"F1\",\"integrationBranch\":\"feature/one\",\"tasks\":[{\"id\":\"T1\",\"dependsOn\":[]},{\"id\":\"T2\",\"dependsOn\":[]}],\"revision\":1,\"updatedAt\":\"<iso>\"}},\"leads\":{\"T1\":{\"taskId\":\"T1\",\"actor\":\"lead\",\"epoch\":1,\"expiresAt\":\"<iso>\"}},\"supervisors\":{},\"jobs\":{\"J1\":{\"schemaVersion\":1,\"id\":\"J1\",\"taskId\":\"T1\",\"itemId\":\"I1\",\"workerId\":\"worker\",\"agent\":\"claude\",\"attempt\":1,\"leadEpoch\":1,\"epoch\":0,\"ownedPaths\":[\"src/a.mjs\"],\"baseCommit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"branch\":\"job/one\",\"state\":\"ready\",\"expiresAt\":null,\"uncertainAt\":null,\"sessionId\":null,\"checkpoint\":null,\"report\":null}}},\"updatedAt\":\"<iso>\"},\"message\":\"fleet revision conflict\"}"
+      },
+      {
+        "label": "job_claim by the worker",
+        "tool": "job_claim",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 5,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"leased\",\n        \"expiresAt\": \"<iso>\",\n        \"uncertainAt\": null,\n        \"sessionId\": null,\n        \"checkpoint\": null,\n        \"report\": null\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "job_claim of a missing job",
+        "tool": "job_claim",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"job is not assigned to worker\"}"
+      },
+      {
+        "label": "job_heartbeat",
+        "tool": "job_heartbeat",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 6,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"leased\",\n        \"expiresAt\": \"<iso>\",\n        \"uncertainAt\": null,\n        \"sessionId\": null,\n        \"checkpoint\": null,\n        \"report\": null\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "job_checkpoint",
+        "tool": "job_checkpoint",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 7,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"leased\",\n        \"expiresAt\": \"<iso>\",\n        \"uncertainAt\": null,\n        \"sessionId\": \"sess\",\n        \"checkpoint\": \"half\",\n        \"report\": null\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "job_report",
+        "tool": "job_report",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 8,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"reported\",\n        \"expiresAt\": \"<iso>\",\n        \"uncertainAt\": null,\n        \"sessionId\": \"sess\",\n        \"checkpoint\": \"half\",\n        \"report\": {\n          \"commitSha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n          \"changedPaths\": [\n            \"src/a.mjs\"\n          ],\n          \"summary\": \"done\",\n          \"reportedAt\": \"<iso>\"\n        }\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "job_report with a wrong epoch",
+        "tool": "job_report",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"FLEET_CONFLICT\",\"message\":\"stale or expired job claim\"}"
+      },
+      {
+        "label": "job_reconcile integrated while the item is not done",
+        "tool": "job_reconcile",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"canonical item must be done before job integration\"}"
+      },
+      {
+        "label": "job_reconcile integrated for a missing job",
+        "tool": "job_reconcile",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"canonical item must be done before job integration\"}"
+      },
+      {
+        "label": "job_reconcile by a worker",
+        "tool": "job_reconcile",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"credential role is not authorized for this operation\"}"
+      },
+      {
+        "label": "job_reconcile with an invalid state",
+        "tool": "job_reconcile",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "Input validation error: Invalid arguments for tool job_reconcile: state: Invalid option: expected one of \"ready\"|\"uncertain\"|\"integrated\""
+      },
+      {
+        "label": "job_reconcile with a stale revision",
+        "tool": "job_reconcile",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"FLEET_CONFLICT\",\"current\":{\"workspace\":\"w\",\"revision\":8,\"fleet\":{\"schemaVersion\":1,\"features\":{\"F1\":{\"schemaVersion\":1,\"id\":\"F1\",\"integrationBranch\":\"feature/one\",\"tasks\":[{\"id\":\"T1\",\"dependsOn\":[]},{\"id\":\"T2\",\"dependsOn\":[]}],\"revision\":1,\"updatedAt\":\"<iso>\"}},\"leads\":{\"T1\":{\"taskId\":\"T1\",\"actor\":\"lead\",\"epoch\":1,\"expiresAt\":\"<iso>\"}},\"supervisors\":{},\"jobs\":{\"J1\":{\"schemaVersion\":1,\"id\":\"J1\",\"taskId\":\"T1\",\"itemId\":\"I1\",\"workerId\":\"worker\",\"agent\":\"claude\",\"attempt\":1,\"leadEpoch\":1,\"epoch\":1,\"ownedPaths\":[\"src/a.mjs\"],\"baseCommit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"branch\":\"job/one\",\"state\":\"reported\",\"expiresAt\":\"<iso>\",\"uncertainAt\":null,\"sessionId\":\"sess\",\"checkpoint\":\"half\",\"report\":{\"commitSha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"changedPaths\":[\"src/a.mjs\"],\"summary\":\"done\",\"reportedAt\":\"<iso>\"}}}},\"updatedAt\":\"<iso>\"},\"message\":\"fleet revision conflict\"}"
+      },
+      {
+        "label": "state_apply marks the item done",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 4,\n  \"state\": {\n    \"schemaVersion\": 4,\n    \"tasks\": {\n      \"T1\": {\n        \"id\": \"T1\",\n        \"title\": \"Task T1\",\n        \"type\": \"infra\",\n        \"phase\": \"clarify\",\n        \"gate\": \"G0_confirm\",\n        \"status\": \"active\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T1/intent.md\",\n          \"design\": \".agents/data/tasks/T1/design.md\",\n          \"workplan\": \".agents/data/tasks/T1/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [\n          {\n            \"id\": \"I1\",\n            \"label\": \"Item one\",\n            \"area\": \"root\",\n            \"status\": \"done\"\n          }\n        ],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      },\n      \"T2\": {\n        \"id\": \"T2\",\n        \"title\": \"Task T2\",\n        \"type\": \"infra\",\n        \"phase\": \"done\",\n        \"gate\": \"none\",\n        \"status\": \"done\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T2/intent.md\",\n          \"design\": \".agents/data/tasks/T2/design.md\",\n          \"workplan\": \".agents/data/tasks/T2/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"archive\": {}\n  },\n  \"index\": {\n    \"schemaVersion\": 1,\n    \"sourceRevision\": 4,\n    \"taskIds\": [\n      \"T1\",\n      \"T2\"\n    ],\n    \"updatedAt\": \"<iso>\"\n  },\n  \"nextActions\": {\n    \"T1\": {\n      \"classification\": \"run_phase\",\n      \"phase\": \"clarify\",\n      \"gate\": \"G0_confirm\",\n      \"command\": \"node \\\"/project/.agents/aidlc/scripts/context.mjs\\\" T1 --phase clarify --root \\\"/project\\\"\",\n      \"action\": {\n        \"op\": \"phase_context\",\n        \"taskId\": \"T1\",\n        \"args\": {\n          \"phase\": \"clarify\"\n        }\n      },\n      \"reason\": \"Continue clarify until the next human gate, real blocker, or completion\"\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "job_reconcile integrated",
+        "tool": "job_reconcile",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 9,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"integrated\",\n        \"expiresAt\": null,\n        \"uncertainAt\": null,\n        \"sessionId\": \"sess\",\n        \"checkpoint\": \"half\",\n        \"report\": {\n          \"commitSha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n          \"changedPaths\": [\n            \"src/a.mjs\"\n          ],\n          \"summary\": \"done\",\n          \"reportedAt\": \"<iso>\"\n        }\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "job_reconcile integrated again with the same key",
+        "tool": "job_reconcile",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 9,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"integrated\",\n        \"expiresAt\": null,\n        \"uncertainAt\": null,\n        \"sessionId\": \"sess\",\n        \"checkpoint\": \"half\",\n        \"report\": {\n          \"commitSha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n          \"changedPaths\": [\n            \"src/a.mjs\"\n          ],\n          \"summary\": \"done\",\n          \"reportedAt\": \"<iso>\"\n        }\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "job_schedule of an integrated item",
+        "tool": "job_schedule",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"FLEET_CONFLICT\",\"message\":\"item already integrated\"}"
+      },
+      {
+        "label": "feature_ready after the item is integrated",
+        "tool": "feature_ready",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"featureId\": \"F1\",\n  \"featureRevision\": 1,\n  \"stateRevision\": 4,\n  \"items\": [\n    {\n      \"taskId\": \"T1\",\n      \"ready\": true,\n      \"blockers\": []\n    },\n    {\n      \"taskId\": \"T2\",\n      \"ready\": false,\n      \"blockers\": []\n    }\n  ]\n}"
+      },
+      {
+        "label": "job_abandon of a missing job",
+        "tool": "job_abandon",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"FLEET_CONFLICT\",\"message\":\"stale or expired job claim\"}"
+      },
+      {
+        "label": "job_recover of a missing job",
+        "tool": "job_recover",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"unknown job\"}"
+      },
+      {
+        "label": "fleet_get as a worker only sees its jobs",
+        "tool": "fleet_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 9,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"integrated\",\n        \"expiresAt\": null,\n        \"uncertainAt\": null,\n        \"sessionId\": \"sess\",\n        \"checkpoint\": \"half\",\n        \"report\": {\n          \"commitSha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n          \"changedPaths\": [\n            \"src/a.mjs\"\n          ],\n          \"summary\": \"done\",\n          \"reportedAt\": \"<iso>\"\n        }\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "fleet_get as another principal sees none",
+        "tool": "fleet_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 9,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"integrated\",\n        \"expiresAt\": null,\n        \"uncertainAt\": null,\n        \"sessionId\": \"sess\",\n        \"checkpoint\": \"half\",\n        \"report\": {\n          \"commitSha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n          \"changedPaths\": [\n            \"src/a.mjs\"\n          ],\n          \"summary\": \"done\",\n          \"reportedAt\": \"<iso>\"\n        }\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "workspace_wait on the fleet scope",
+        "tool": "workspace_wait",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"revision\": 9,\n  \"changed\": true\n}"
+      },
+      {
+        "label": "gate_inbox_get by a worker",
+        "tool": "gate_inbox_get",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"credential role is not authorized for this operation\"}"
+      },
+      {
+        "label": "gate_inbox_get by the lead",
+        "tool": "gate_inbox_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "[]"
+      },
+      {
+        "label": "gate_checkpoint_get before any snapshot",
+        "tool": "gate_checkpoint_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "null"
+      },
+      {
+        "label": "gate_snapshot_put by a reviewer",
+        "tool": "gate_snapshot_put",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"credential role is not authorized for this operation\"}"
+      },
+      {
+        "label": "gate_snapshot_put with a bad commit",
+        "tool": "gate_snapshot_put",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "Input validation error: Invalid arguments for tool gate_snapshot_put: integrationCommit: Invalid string: must match pattern /^[a-f0-9]{40}$/"
+      },
+      {
+        "label": "gate_snapshot_put with a stale revision",
+        "tool": "gate_snapshot_put",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"REVISION_CONFLICT\",\"current\":{\"workspace\":\"w\",\"revision\":4,\"state\":{\"schemaVersion\":4,\"tasks\":{\"T1\":{\"id\":\"T1\",\"title\":\"Task T1\",\"type\":\"infra\",\"phase\":\"clarify\",\"gate\":\"G0_confirm\",\"status\":\"active\",\"language\":\"en\",\"risk\":\"normal\",\"areas\":[\"root\"],\"branch\":\"-\",\"artifacts\":{\"intent\":\".agents/data/tasks/T1/intent.md\",\"design\":\".agents/data/tasks/T1/design.md\",\"workplan\":\".agents/data/tasks/T1/workplan.md\"},\"decisions\":[],\"tasks\":[{\"id\":\"I1\",\"label\":\"Item one\",\"area\":\"root\",\"status\":\"done\"}],\"evidence\":[],\"createdAt\":\"<iso>\",\"updatedAt\":\"<iso>\"},\"T2\":{\"id\":\"T2\",\"title\":\"Task T2\",\"type\":\"infra\",\"phase\":\"done\",\"gate\":\"none\",\"status\":\"done\",\"language\":\"en\",\"risk\":\"normal\",\"areas\":[\"root\"],\"branch\":\"-\",\"artifacts\":{\"intent\":\".agents/data/tasks/T2/intent.md\",\"design\":\".agents/data/tasks/T2/design.md\",\"workplan\":\".agents/data/tasks/T2/workplan.md\"},\"decisions\":[],\"tasks\":[],\"evidence\":[],\"createdAt\":\"<iso>\",\"updatedAt\":\"<iso>\"}},\"archive\":{}},\"index\":{\"schemaVersion\":1,\"sourceRevision\":4,\"taskIds\":[\"T1\",\"T2\"],\"updatedAt\":\"<iso>\"},\"updatedAt\":\"<iso>\"}}"
+      },
+      {
+        "label": "gate_snapshot_put of a task that is not waiting",
+        "tool": "gate_snapshot_put",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"task is not ready at requested gate\"}"
+      },
+      {
+        "label": "state_apply blocks the task on the user",
+        "tool": "state_apply",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 5,\n  \"state\": {\n    \"schemaVersion\": 4,\n    \"tasks\": {\n      \"T1\": {\n        \"id\": \"T1\",\n        \"title\": \"Task T1\",\n        \"type\": \"infra\",\n        \"phase\": \"clarify\",\n        \"gate\": \"G0_confirm\",\n        \"status\": \"blocked_on_user\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T1/intent.md\",\n          \"design\": \".agents/data/tasks/T1/design.md\",\n          \"workplan\": \".agents/data/tasks/T1/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [\n          {\n            \"id\": \"I1\",\n            \"label\": \"Item one\",\n            \"area\": \"root\",\n            \"status\": \"done\"\n          }\n        ],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      },\n      \"T2\": {\n        \"id\": \"T2\",\n        \"title\": \"Task T2\",\n        \"type\": \"infra\",\n        \"phase\": \"done\",\n        \"gate\": \"none\",\n        \"status\": \"done\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T2/intent.md\",\n          \"design\": \".agents/data/tasks/T2/design.md\",\n          \"workplan\": \".agents/data/tasks/T2/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"archive\": {}\n  },\n  \"index\": {\n    \"schemaVersion\": 1,\n    \"sourceRevision\": 5,\n    \"taskIds\": [\n      \"T1\",\n      \"T2\"\n    ],\n    \"updatedAt\": \"<iso>\"\n  },\n  \"nextActions\": {\n    \"T1\": {\n      \"classification\": \"await_user\",\n      \"phase\": \"clarify\",\n      \"gate\": \"G0_confirm\",\n      \"command\": \"node \\\"/project/.agents/aidlc/scripts/state.mjs\\\" gate approve T1 --gate G0_confirm --source <explicit-user-approval> --root \\\"/project\\\"\",\n      \"action\": {\n        \"op\": \"gate_approve\",\n        \"taskId\": \"T1\",\n        \"args\": {\n          \"gate\": \"G0_confirm\",\n          \"source\": \"<explicit-user-approval>\"\n        }\n      },\n      \"reason\": \"Explicit human approval is required at G0_confirm\"\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "gate_snapshot_put",
+        "tool": "gate_snapshot_put",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"id\": \"52e2f0b46a045ca1044e16b4061bbd5dbc66140df1d5ec1e585443e44df70e18\",\n  \"workspace\": \"w\",\n  \"taskId\": \"T1\",\n  \"gate\": \"G0_confirm\",\n  \"stateRevision\": 5,\n  \"taskDigest\": \"e508b57ad502f5b94f9befbdcb6c9066b442a9894e9bf92feb5c6afc51f1026a\",\n  \"integrationCommit\": null,\n  \"reviewText\": \"Please review\",\n  \"createdAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "gate_checkpoint_get after a snapshot",
+        "tool": "gate_checkpoint_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "null"
+      },
+      {
+        "label": "gate_inbox_get with a pending snapshot",
+        "tool": "gate_inbox_get",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "[\n  {\n    \"id\": \"52e2f0b46a045ca1044e16b4061bbd5dbc66140df1d5ec1e585443e44df70e18\",\n    \"taskId\": \"T1\",\n    \"gate\": \"G0_confirm\",\n    \"stateRevision\": 5,\n    \"taskDigest\": \"e508b57ad502f5b94f9befbdcb6c9066b442a9894e9bf92feb5c6afc51f1026a\",\n    \"integrationCommit\": null,\n    \"reviewText\": \"Please review\",\n    \"createdAt\": \"<iso>\",\n    \"currentRevision\": 5\n  }\n]"
+      },
+      {
+        "label": "gate_approve of an unknown snapshot",
+        "tool": "gate_approve",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"stale gate snapshot\"}"
+      },
+      {
+        "label": "gate_approve by the lead",
+        "tool": "gate_approve",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"credential role is not authorized for this operation\"}"
+      },
+      {
+        "label": "gate_reject of an unknown snapshot",
+        "tool": "gate_reject",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"stale gate snapshot\"}"
+      },
+      {
+        "label": "gate_reject by a worker",
+        "tool": "gate_reject",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"credential role is not authorized for this operation\"}"
+      },
+      {
+        "label": "gate_reject with an empty feedback",
+        "tool": "gate_reject",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "Input validation error: Invalid arguments for tool gate_reject: feedback: Too small: expected string to have >=1 characters"
+      },
+      {
+        "label": "gate_reject of the snapshot",
+        "tool": "gate_reject",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 6,\n  \"state\": {\n    \"schemaVersion\": 4,\n    \"tasks\": {\n      \"T1\": {\n        \"id\": \"T1\",\n        \"title\": \"Task T1\",\n        \"type\": \"infra\",\n        \"phase\": \"clarify\",\n        \"gate\": \"G0_confirm\",\n        \"status\": \"active\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T1/intent.md\",\n          \"design\": \".agents/data/tasks/T1/design.md\",\n          \"workplan\": \".agents/data/tasks/T1/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [\n          {\n            \"id\": \"I1\",\n            \"label\": \"Item one\",\n            \"area\": \"root\",\n            \"status\": \"done\"\n          }\n        ],\n        \"evidence\": [\n          {\n            \"kind\": \"diagnostic\",\n            \"result\": \"pass\",\n            \"source\": \"Fleet reviewer: feedback (52e2f0b46a045ca1044e16b4061bbd5dbc66140df1d5ec1e585443e44df70e18)\",\n            \"detail\": \"Cancelled gate wait at G0_confirm: needs work\",\n            \"recordedAt\": \"<iso>\"\n          }\n        ],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      },\n      \"T2\": {\n        \"id\": \"T2\",\n        \"title\": \"Task T2\",\n        \"type\": \"infra\",\n        \"phase\": \"done\",\n        \"gate\": \"none\",\n        \"status\": \"done\",\n        \"language\": \"en\",\n        \"risk\": \"normal\",\n        \"areas\": [\n          \"root\"\n        ],\n        \"branch\": \"-\",\n        \"artifacts\": {\n          \"intent\": \".agents/data/tasks/T2/intent.md\",\n          \"design\": \".agents/data/tasks/T2/design.md\",\n          \"workplan\": \".agents/data/tasks/T2/workplan.md\"\n        },\n        \"decisions\": [],\n        \"tasks\": [],\n        \"evidence\": [],\n        \"createdAt\": \"<iso>\",\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"archive\": {}\n  },\n  \"index\": {\n    \"schemaVersion\": 1,\n    \"sourceRevision\": 6,\n    \"taskIds\": [\n      \"T1\",\n      \"T2\"\n    ],\n    \"updatedAt\": \"<iso>\"\n  },\n  \"nextActions\": {\n    \"T1\": {\n      \"classification\": \"run_phase\",\n      \"phase\": \"clarify\",\n      \"gate\": \"G0_confirm\",\n      \"command\": \"node \\\"/project/.agents/aidlc/scripts/context.mjs\\\" T1 --phase clarify --root \\\"/project\\\"\",\n      \"action\": {\n        \"op\": \"phase_context\",\n        \"taskId\": \"T1\",\n        \"args\": {\n          \"phase\": \"clarify\"\n        }\n      },\n      \"reason\": \"Continue clarify until the next human gate, real blocker, or completion\"\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "gate_approve with a stale revision",
+        "tool": "gate_approve",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"REVISION_CONFLICT\",\"current\":{\"workspace\":\"w\",\"revision\":6,\"state\":{\"schemaVersion\":4,\"tasks\":{\"T1\":{\"id\":\"T1\",\"title\":\"Task T1\",\"type\":\"infra\",\"phase\":\"clarify\",\"gate\":\"G0_confirm\",\"status\":\"active\",\"language\":\"en\",\"risk\":\"normal\",\"areas\":[\"root\"],\"branch\":\"-\",\"artifacts\":{\"intent\":\".agents/data/tasks/T1/intent.md\",\"design\":\".agents/data/tasks/T1/design.md\",\"workplan\":\".agents/data/tasks/T1/workplan.md\"},\"decisions\":[],\"tasks\":[{\"id\":\"I1\",\"label\":\"Item one\",\"area\":\"root\",\"status\":\"done\"}],\"evidence\":[{\"kind\":\"diagnostic\",\"result\":\"pass\",\"source\":\"Fleet reviewer: feedback (52e2f0b46a045ca1044e16b4061bbd5dbc66140df1d5ec1e585443e44df70e18)\",\"detail\":\"Cancelled gate wait at G0_confirm: needs work\",\"recordedAt\":\"<iso>\"}],\"createdAt\":\"<iso>\",\"updatedAt\":\"<iso>\"},\"T2\":{\"id\":\"T2\",\"title\":\"Task T2\",\"type\":\"infra\",\"phase\":\"done\",\"gate\":\"none\",\"status\":\"done\",\"language\":\"en\",\"risk\":\"normal\",\"areas\":[\"root\"],\"branch\":\"-\",\"artifacts\":{\"intent\":\".agents/data/tasks/T2/intent.md\",\"design\":\".agents/data/tasks/T2/design.md\",\"workplan\":\".agents/data/tasks/T2/workplan.md\"},\"decisions\":[],\"tasks\":[],\"evidence\":[],\"createdAt\":\"<iso>\",\"updatedAt\":\"<iso>\"}},\"archive\":{}},\"index\":{\"schemaVersion\":1,\"sourceRevision\":6,\"taskIds\":[\"T1\",\"T2\"],\"updatedAt\":\"<iso>\"},\"updatedAt\":\"<iso>\"}}"
+      },
+      {
+        "label": "run_release",
+        "tool": "run_release",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 10,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {},\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"integrated\",\n        \"expiresAt\": null,\n        \"uncertainAt\": null,\n        \"sessionId\": \"sess\",\n        \"checkpoint\": \"half\",\n        \"report\": {\n          \"commitSha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n          \"changedPaths\": [\n            \"src/a.mjs\"\n          ],\n          \"summary\": \"done\",\n          \"reportedAt\": \"<iso>\"\n        }\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "supervisor_claim by a worker",
+        "tool": "supervisor_claim",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"STATE_ERROR\",\"message\":\"credential role is not authorized for this operation\"}"
+      },
+      {
+        "label": "supervisor_claim by the lead",
+        "tool": "supervisor_claim",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 11,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"integrated\",\n        \"expiresAt\": null,\n        \"uncertainAt\": null,\n        \"sessionId\": \"sess\",\n        \"checkpoint\": \"half\",\n        \"report\": {\n          \"commitSha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n          \"changedPaths\": [\n            \"src/a.mjs\"\n          ],\n          \"summary\": \"done\",\n          \"reportedAt\": \"<iso>\"\n        }\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "supervisor_heartbeat",
+        "tool": "supervisor_heartbeat",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 12,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"integrated\",\n        \"expiresAt\": null,\n        \"uncertainAt\": null,\n        \"sessionId\": \"sess\",\n        \"checkpoint\": \"half\",\n        \"report\": {\n          \"commitSha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n          \"changedPaths\": [\n            \"src/a.mjs\"\n          ],\n          \"summary\": \"done\",\n          \"reportedAt\": \"<iso>\"\n        }\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "supervisor_release with a wrong epoch",
+        "tool": "supervisor_release",
+        "httpStatus": 200,
+        "isError": true,
+        "text": "{\"code\":\"FLEET_CONFLICT\",\"message\":\"stale or expired supervisor claim\"}"
+      },
+      {
+        "label": "supervisor_release",
+        "tool": "supervisor_release",
+        "httpStatus": 200,
+        "isError": false,
+        "text": "{\n  \"workspace\": \"w\",\n  \"revision\": 13,\n  \"fleet\": {\n    \"schemaVersion\": 1,\n    \"features\": {\n      \"F1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"F1\",\n        \"integrationBranch\": \"feature/one\",\n        \"tasks\": [\n          {\n            \"id\": \"T1\",\n            \"dependsOn\": []\n          },\n          {\n            \"id\": \"T2\",\n            \"dependsOn\": []\n          }\n        ],\n        \"revision\": 1,\n        \"updatedAt\": \"<iso>\"\n      }\n    },\n    \"leads\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"supervisors\": {\n      \"T1\": {\n        \"taskId\": \"T1\",\n        \"actor\": \"lead\",\n        \"epoch\": 1,\n        \"expiresAt\": \"<iso>\"\n      }\n    },\n    \"jobs\": {\n      \"J1\": {\n        \"schemaVersion\": 1,\n        \"id\": \"J1\",\n        \"taskId\": \"T1\",\n        \"itemId\": \"I1\",\n        \"workerId\": \"worker\",\n        \"agent\": \"claude\",\n        \"attempt\": 1,\n        \"leadEpoch\": 1,\n        \"epoch\": 1,\n        \"ownedPaths\": [\n          \"src/a.mjs\"\n        ],\n        \"baseCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n        \"branch\": \"job/one\",\n        \"state\": \"integrated\",\n        \"expiresAt\": null,\n        \"uncertainAt\": null,\n        \"sessionId\": \"sess\",\n        \"checkpoint\": \"half\",\n        \"report\": {\n          \"commitSha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n          \"changedPaths\": [\n            \"src/a.mjs\"\n          ],\n          \"summary\": \"done\",\n          \"reportedAt\": \"<iso>\"\n        }\n      }\n    }\n  },\n  \"updatedAt\": \"<iso>\"\n}"
+      },
+      {
+        "label": "a wrong token is refused before the tools",
+        "tool": "fleet_get",
+        "httpStatus": 401,
+        "isError": false,
+        "rpcError": "\"unauthorized\""
+      }
+    ]
+  }
+}
