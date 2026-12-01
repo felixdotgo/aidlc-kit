@@ -178,10 +178,11 @@ test("read-only commands (loop status, assignment show, context) migrate the one
     const created = run("state.mjs", ["task", "create", "task-a", "--title", "Task A"]);
     assert.equal(created.status, 0, created.stderr);
     const data = join(root, ".agents/data");
-    const runtime = (name: string) => join(data, "tasks/task-a/runtime", name);
+    const dirA = readdirSync(join(data, "tasks")).find((name) => name.endsWith("-task-a")) ?? "task-a"; // the stamped folder task state records
+    const runtime = (name: string) => join(data, `tasks/${dirA}/runtime`, name);
     const claim = JSON.stringify({ schemaVersion: 1, taskId: "task-a", assignments: [] });
     mkdirSync(join(data, "loop/assignments"), { recursive: true });
-    mkdirSync(join(data, "tasks/task-a"), { recursive: true });
+    mkdirSync(join(data, "tasks/task-a"), { recursive: true }); // pre-runtime layout: the plain folder
     writeFileSync(join(data, "loop/assignments/task-a.json"), claim);
     writeFileSync(join(data, "tasks/task-a/requirement.md"), "Legacy requirement text");
     writeFileSync(join(data, "loop/task-a.json"), JSON.stringify({ schemaVersion: 1, taskId: "task-a", runId: "run-1", agent: "codex", status: "gate", iteration: 0, stallTurns: 0, sessionId: null, limits: {}, updatedAt: new Date().toISOString(), pausedByLoop: false, stopReason: null, checkpoint: null, lastFingerprint: null }));
@@ -253,12 +254,14 @@ test("read-only migration stays silent when the runtime copy exists or a refused
     const run = (script: string, args: string[]) => spawnSync(process.execPath, [join(scripts, script), ...args], { encoding: "utf8", cwd: root });
     assert.equal(run("state.mjs", ["task", "create", "task-a", "--title", "Task A"]).status, 0);
     const data = join(root, ".agents/data");
+    const dirA = readdirSync(join(data, "tasks")).find((name) => name.endsWith("-task-a")) ?? "task-a"; // the stamped folder task state records
     const reads = [["context.mjs", ["task-a", "--root", root]], ["assignment.mjs", ["show", "task-a", "--root", root]]] as const;
 
     // Both the older file and the runtime copy exist: readers use the runtime copy, so every read is silent.
-    mkdirSync(join(data, "tasks/task-a/runtime"), { recursive: true });
+    mkdirSync(join(data, `tasks/${dirA}/runtime`), { recursive: true });
+    mkdirSync(join(data, "tasks/task-a"), { recursive: true }); // pre-runtime layout: the plain folder
     writeFileSync(join(data, "tasks/task-a/requirement.md"), "old");
-    writeFileSync(join(data, "tasks/task-a/runtime/requirement.md"), "current");
+    writeFileSync(join(data, `tasks/${dirA}/runtime/requirement.md`), "current");
     for (let round = 0; round < 2; round += 1) for (const [script, args] of reads) {
       const result = run(script, [...args]);
       assert.equal(result.status, 0, result.stderr);
