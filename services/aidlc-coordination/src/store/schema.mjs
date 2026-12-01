@@ -167,17 +167,3 @@ export const EVENT_CURSOR_SQLITE_DDL = Object.freeze(
 export const EVENT_CURSOR_POSTGRES_DDL = Object.freeze(
   EVENT_CURSOR_TABLES.map((table) => `CREATE INDEX IF NOT EXISTS ${table}_workspace ON ${table} (workspace, id)`),
 );
-
-/** Integrated jobs moved out of the live fleet document (migration 4), SQLite dialect; `seq` keeps the order of archiving. */
-export const JOB_ARCHIVE_SQLITE_DDL = Object.freeze([
-  "CREATE TABLE IF NOT EXISTS fleet_archived_jobs (seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, job_id TEXT NOT NULL, " +
-    "task_id TEXT NOT NULL, job TEXT NOT NULL, archived_at INTEGER NOT NULL, UNIQUE(workspace, job_id));",
-  "CREATE INDEX IF NOT EXISTS fleet_archived_jobs_task ON fleet_archived_jobs (workspace, task_id);",
-]);
-
-/** Integrated jobs moved out of the live fleet document (migration 4), PostgreSQL dialect. */
-export const JOB_ARCHIVE_POSTGRES_DDL = Object.freeze([
-  "CREATE TABLE IF NOT EXISTS fleet_archived_jobs (seq BIGSERIAL PRIMARY KEY, workspace TEXT NOT NULL, job_id TEXT NOT NULL, " +
-    "task_id TEXT NOT NULL, job JSONB NOT NULL, archived_at BIGINT NOT NULL, UNIQUE(workspace, job_id))",
-  "CREATE INDEX IF NOT EXISTS fleet_archived_jobs_task ON fleet_archived_jobs (workspace, task_id)",
-]);
