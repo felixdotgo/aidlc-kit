@@ -332,6 +332,7 @@ test("git runs with a minimal environment", async (t) => {
   };
   const dropped = { GIT_DIR: "/elsewhere", git_work_tree: "/w", ANTHROPIC_API_KEY: "k", AIDLC_FLEET_TOKEN: "f", OPENAI_API_KEY: "o" };
   assert.deepEqual(gitEnv({ ...kept, ...dropped }), kept);
+  assert.equal(gitEnv({ GIT_DIR: "/elsewhere" }, { keepRedirecting: true }).GIT_DIR, "/elsewhere");
   const { parent } = fixture(t);
   const prior = process.env.OPENCODE_API_KEY;
   process.env.OPENCODE_API_KEY = "1";

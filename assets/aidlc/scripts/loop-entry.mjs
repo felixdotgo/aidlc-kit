@@ -314,7 +314,19 @@ async function startAction(ctx) {
   print(await runLoopDaemon({ root, authority, pollMs: ctx.config.loop?.pollMs, signal: signals.stop, cancelSignal: signals.cancel, onEvent: streamLog }));
 }
 
+/** Outside `start`, a terminal signal used to end the agent together with this process; keep that now the agent has its own group. */
+function endChildrenOnTerminalSignal() {
+  if (process.platform === WINDOWS_PLATFORM) return;
+  for (const name of [...SHUTDOWN_SIGNALS, HANGUP_SIGNAL]) {
+    process.on(name, () => {
+      killChildProcessGroups();
+      process.exit(EXIT_CODE.INTERRUPTED);
+    });
+  }
+}
+
 async function intakeAction(ctx) {
+  endChildrenOnTerminalSignal();
   const authority = await ctx.authority();
   const requirement = await readStdin("Requirement: ");
   const title = intakeOptions.title || titleArg || undefined;

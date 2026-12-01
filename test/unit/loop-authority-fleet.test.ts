@@ -133,7 +133,7 @@ const gateService = () => {
 
 test("an approve child that outlives its timeout is killed and reported clearly", async (t) => {
   const root = fixture(t, "setInterval(() => {}, 1000);\n");
-  const { authority } = await assemble(root, { leadCommandTimeoutMs: 300, callTool: gateService().callTool });
+  const { authority } = await assemble(root, { approveTimeoutMs: 300, callTool: gateService().callTool });
   const started = Date.now();
   await assert.rejects(() => authority.review.approve(approveInput), /Lead command timed out after 300 ms and was killed: remote-state gate approve task-a/);
   assert.ok(Date.now() - started < 5000, "the hung child does not block forever");
@@ -158,11 +158,10 @@ test("the insecure-http opt-in reaches the lead env and every lifecycle child, a
   assert.deepEqual(await authority.review.approve(approveInput), { optIn: "1" });
 });
 
-test("a raised HTTP timeout extends only the approval bound; lead commands keep theirs", async (t) => {
+test("an approval is bounded by what it may wait for, not by the lead command timeout", async (t) => {
   const slow = "setTimeout(() => console.log(JSON.stringify({ ok: true })), 900);\n";
-  const env = { ...fleetEnv, AIDLC_MCP_TIMEOUT_MS: "1000" };
-  const approving = await assemble(fixture(t, slow), { leadCommandTimeoutMs: 300, callTool: gateService().callTool }, env);
+  const approving = await assemble(fixture(t, slow), { leadCommandTimeoutMs: 300, callTool: gateService().callTool });
   assert.deepEqual(await approving.authority.review.approve(approveInput), { ok: true });
-  const commanding = await assemble(fixture(t, slow), { leadCommandTimeoutMs: 300 }, env);
+  const commanding = await assemble(fixture(t, slow), { leadCommandTimeoutMs: 300 });
   await assert.rejects(() => commanding.authority.review.feedback(feedback), /Lead command timed out after 300 ms and was killed/);
 });

@@ -15,7 +15,7 @@ export const isTransientRenewalFailure = (error) => isTransportError(error);
 /**
  * Start a periodic lease renewal. Renewals are serialized. A transient failure is tolerated until
  * `HEARTBEAT_MAX_TRANSIENT_FAILURES` happen in a row (a success resets the count); an authoritative failure, or a failure after which
- * the lease (`leaseMs`, when known) has less than one interval left, is remembered, passed to `onFailure`, and aborts `controller`.
+ * the lease (`leaseMs`; unknown counts as too short) no longer covers two more intervals, is remembered, passed to `onFailure`, and aborts `controller`.
  * `now`, `setIntervalFn` and `clearIntervalFn` are injectable for tests.
  * Returns `{ signal, failure(), settled(), stop() }`; `stop()` clears the timer and returns the pending renewal.
  */

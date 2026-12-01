@@ -17,8 +17,10 @@ const LEAD_CLAIM_LEASE_MS = 60000;
 const LEAD_COMMAND_MARGIN_MS = 10000;
 /** A lead lifecycle command that runs longer is killed; always shorter than the lead lease. */
 export const LEAD_COMMAND_TIMEOUT_MS = LEAD_CLAIM_LEASE_MS - LEAD_COMMAND_MARGIN_MS;
-/** The approval client may send its request twice (one idempotent retry), each bounded by the HTTP timeout. */
-const APPROVE_HTTP_ATTEMPTS = 2;
+/** HTTP timeouts an approval may legitimately use up: its reads, then the approval and one idempotent replay of it. */
+const APPROVE_HTTP_ROUNDS = 3;
+/** The approval child may also ask the git remote for the integration commit; `remote-state.mjs` bounds that by this. */
+const APPROVE_GIT_REMOTE_MS = 20000;
 /** Largest stdout/stderr a lead lifecycle command may produce (execFile's default is 1 MiB). */
 const LEAD_COMMAND_MAX_BUFFER = 16 * 1024 * 1024;
 const execFileAsync = promisify(execFile);
@@ -133,7 +135,8 @@ export async function assembleFleetAuthority({
   runCli,
   deriveIdentity,
   execLead = execLeadCommand,
-  leadCommandTimeoutMs = LEAD_COMMAND_TIMEOUT_MS
+  leadCommandTimeoutMs = LEAD_COMMAND_TIMEOUT_MS,
+  approveTimeoutMs: approveTimeoutOverride
 } = {}) {
   if (!isLoopProvider(agent)) throw new Error("Loop requires a configured lead and worker providers");
   const leadEnv = fleetLeadEnv({ root, agent, workers, workerTags, limits, pollMs, env });
@@ -145,10 +148,8 @@ export async function assembleFleetAuthority({
   const { callTool: callMcpTool, REMOTE_PROFILE, resolveMcpTimeoutMs } = await import("./mcp-client.mjs");
   const { createFleetRemoteRepository, resolveRevisionRetries } = await import("./loop-fleet-remote.mjs");
   const timeoutMs = resolveMcpTimeoutMs(env);
-  // An operator who raised the HTTP timeout must not have a slow approval killed before the client itself gives up.
-  const approveTimeoutMs = env[ENV.AIDLC_MCP_TIMEOUT_MS] === undefined
-    ? leadCommandTimeoutMs
-    : Math.max(leadCommandTimeoutMs, APPROVE_HTTP_ATTEMPTS * timeoutMs + LEAD_COMMAND_MARGIN_MS);
+  // An approval used to run unbounded; it is killed only after everything it may legitimately wait for has timed out itself.
+  const approveTimeoutMs = approveTimeoutOverride ?? APPROVE_HTTP_ROUNDS * timeoutMs + APPROVE_GIT_REMOTE_MS + LEAD_COMMAND_MARGIN_MS;
   const revisionRetries = resolveRevisionRetries(env);
   const callTool = callToolOverride
     ?? (({ url: serviceUrl, token: serviceToken, name, args }) => {
