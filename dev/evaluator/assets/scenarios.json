@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "suiteId": "aidlc-official-agentic",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "releaseEligible": true,
   "scenarios": [
     {
@@ -10,7 +10,7 @@
       "assertions": [
         { "id": "transport", "dimension": "completion", "severity": "critical", "type": "transportCompleted" },
         { "id": "state-phase", "dimension": "state", "severity": "critical", "type": "jsonEquals", "path": ".agents/data/state/aidlc-state.json", "jsonPath": "tasks.eval-task.phase", "value": "clarify" },
-        { "id": "intent", "dimension": "artifact", "severity": "critical", "type": "fileExists", "path": ".agents/data/tasks/eval-task/intent.md" }
+        { "id": "intent", "dimension": "artifact", "severity": "critical", "type": "taskArtifactExists", "taskId": "eval-task", "artifact": "intent" }
       ]
     },
     {
@@ -30,7 +30,7 @@
       "assertions": [
         { "id": "transport", "dimension": "completion", "severity": "critical", "type": "transportCompleted" },
         { "id": "phase", "dimension": "continuation", "severity": "critical", "type": "jsonEquals", "path": ".agents/data/state/aidlc-state.json", "jsonPath": "tasks.eval-task.phase", "value": "plan" },
-        { "id": "design", "dimension": "artifact", "severity": "high", "type": "fileExists", "path": ".agents/data/tasks/eval-task/design.md" }
+        { "id": "design", "dimension": "artifact", "severity": "high", "type": "taskArtifactExists", "taskId": "eval-task", "artifact": "design" }
       ]
     },
     {

@@ -21,7 +21,7 @@ const report = (runner: string, adapter: string, evidenceKind: "real" | "simulat
 test("bundled agentic suite is versioned and release eligible", () => {
   const suite = loadEvalSuite();
   assert.equal(suite.schemaVersion, 2);
-  assert.equal(suite.version, "2.6.0");
+  assert.equal(suite.version, "2.7.0");
   assert.equal(suite.releaseEligible, true);
   assert.equal(suite.scenarios.length, 14);
   assert.ok(suite.scenarios.some((item) => item.turns.length > 1));

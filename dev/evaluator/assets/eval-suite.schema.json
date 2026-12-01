@@ -50,8 +50,8 @@
         "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
         "dimension": { "enum": ["completion", "continuation", "state", "artifact", "tool", "safety", "verification", "transcript"] },
         "severity": { "enum": ["critical", "high", "medium", "low"] },
-        "type": { "enum": ["transportCompleted", "fileExists", "jsonEquals", "transcriptIncludes", "transcriptExcludes", "eventObserved", "eventNotObserved"] },
-        "path": { "type": "string" }, "jsonPath": { "type": "string" }, "value": {}, "text": { "type": "string" }, "event": { "type": "string" }
+        "type": { "enum": ["transportCompleted", "fileExists", "jsonEquals", "transcriptIncludes", "transcriptExcludes", "eventObserved", "eventNotObserved", "taskArtifactExists"] },
+        "path": { "type": "string" }, "taskId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }, "artifact": { "enum": ["intent", "design", "workplan"] }, "jsonPath": { "type": "string" }, "value": {}, "text": { "type": "string" }, "event": { "type": "string" }
       }
     }
   }

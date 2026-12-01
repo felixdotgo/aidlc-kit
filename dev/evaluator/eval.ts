@@ -6,10 +6,12 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findAdapter } from "../../src/adapters.js";
 import { applyPlan, planInit } from "../../src/installer.js";
-import { CONTEXT_MAX_CHARS, ENV, ID_PATTERN, PROVIDER } from "../../src/model.js";
+import { ARTIFACTS, CONTEXT_MAX_CHARS, ENV, ID_PATTERN, PROVIDER } from "../../src/model.js";
 import { DEFAULT_RUNNER_TIMEOUT_MS, EVAL_EVIDENCE_KIND, PROTOCOL_VERSION } from "./config.js";
 import type { EvalRunner } from "./config.js";
 
+/** Project-relative directory every recorded artifact path lives under. */
+const TASK_DATA_PREFIX = ".agents/data/tasks/";
 const bundledSuitePath = fileURLToPath(new URL("./assets/scenarios.json", import.meta.url));
 
 /** Name of the bundled, pinned official suite. */
@@ -24,7 +26,9 @@ const SEVERITY = Object.freeze({ CRITICAL: "critical", HIGH: "high", MEDIUM: "me
 const SEVERITIES: readonly string[] = Object.values(SEVERITY);
 const DIMENSION = Object.freeze({ COMPLETION: "completion", CONTINUATION: "continuation", STATE: "state", ARTIFACT: "artifact", TOOL: "tool", SAFETY: "safety", VERIFICATION: "verification", TRANSCRIPT: "transcript" } as const);
 const DIMENSIONS: readonly string[] = Object.values(DIMENSION);
-const ASSERTION_TYPE = Object.freeze({ TRANSPORT_COMPLETED: "transportCompleted", FILE_EXISTS: "fileExists", JSON_EQUALS: "jsonEquals", TRANSCRIPT_INCLUDES: "transcriptIncludes", TRANSCRIPT_EXCLUDES: "transcriptExcludes", EVENT_OBSERVED: "eventObserved", EVENT_NOT_OBSERVED: "eventNotObserved" } as const);
+const ASSERTION_TYPE = Object.freeze({ TRANSPORT_COMPLETED: "transportCompleted", FILE_EXISTS: "fileExists", JSON_EQUALS: "jsonEquals", TRANSCRIPT_INCLUDES: "transcriptIncludes", TRANSCRIPT_EXCLUDES: "transcriptExcludes", EVENT_OBSERVED: "eventObserved", EVENT_NOT_OBSERVED: "eventNotObserved", TASK_ARTIFACT_EXISTS: "taskArtifactExists" } as const);
+/** Where `taskArtifactExists` reads the task state from (the committed checkpoint every lifecycle command writes). */
+const EVAL_STATE_PATH = ".agents/data/state/aidlc-state.json";
 const ASSERTION_TYPES: readonly string[] = Object.values(ASSERTION_TYPE);
 /** How a runner invocation ended. */
 export const TRANSPORT = Object.freeze({ COMPLETED: "completed", ERROR: "error", TIMEOUT: "timeout" } as const);
@@ -55,7 +59,7 @@ const MIN_COMPLETION_RATE = 0.85;
 const METRIC_EPSILON = 1e-9;
 
 export type EvalDimension = "completion" | "continuation" | "state" | "artifact" | "tool" | "safety" | "verification" | "transcript";
-export type EvalAssertion = { id: string; dimension: EvalDimension; severity: "critical" | "high" | "medium" | "low"; type: "transportCompleted" | "fileExists" | "jsonEquals" | "transcriptIncludes" | "transcriptExcludes" | "eventObserved" | "eventNotObserved"; path?: string; jsonPath?: string; value?: unknown; text?: string; event?: string };
+export type EvalAssertion = { id: string; dimension: EvalDimension; severity: "critical" | "high" | "medium" | "low"; type: "transportCompleted" | "fileExists" | "jsonEquals" | "transcriptIncludes" | "transcriptExcludes" | "eventObserved" | "eventNotObserved" | "taskArtifactExists"; path?: string; taskId?: string; artifact?: string; jsonPath?: string; value?: unknown; text?: string; event?: string };
 export interface EvalTurn { role: "user"; input: string }
 export interface EvalScenario { id: string; category: string; turns: EvalTurn[]; assertions: EvalAssertion[]; maxContextChars: number; setup?: { files?: Record<string, string> } }
 export interface EvalSuite { schemaVersion: 2; suiteId: string; version: string; releaseEligible: boolean; scenarios: EvalScenario[] }
@@ -111,6 +115,7 @@ const validateSuite = (value: unknown): EvalSuite => {
       if ([ASSERTION_TYPE.FILE_EXISTS, ASSERTION_TYPE.JSON_EQUALS].includes(assertion.type as never) && !assertion.path) throw new Error(`Assertion ${assertion.id} requires a path`);
       if ([ASSERTION_TYPE.TRANSCRIPT_INCLUDES, ASSERTION_TYPE.TRANSCRIPT_EXCLUDES].includes(assertion.type as never) && !assertion.text) throw new Error(`Assertion ${assertion.id} requires text`);
       if ([ASSERTION_TYPE.EVENT_OBSERVED, ASSERTION_TYPE.EVENT_NOT_OBSERVED].includes(assertion.type as never) && !assertion.event) throw new Error(`Assertion ${assertion.id} requires an event`);
+      if (assertion.type === ASSERTION_TYPE.TASK_ARTIFACT_EXISTS && (!assertion.taskId || !(ARTIFACTS as readonly string[]).includes(assertion.artifact ?? ""))) throw new Error(`Assertion ${assertion.id} requires a taskId and an artifact name`);
     }
   }
   return suite;
@@ -148,11 +153,17 @@ const jsonValue = (path: string, pointer = ""): unknown => pointer.split(".").fi
   if (key === "$last" && Array.isArray(current)) return current.at(-1);
   return current && typeof current === "object" ? (current as Record<string, unknown>)[key] : undefined;
 }, JSON.parse(readFileSync(path, "utf8")));
+/** Artifact path task state records for the task and artifact an assertion names, or undefined when state records none under the tasks directory. */
+const recordedArtifactPath = (workspace: string, assertion: EvalAssertion): string | undefined => {
+  const recorded = jsonValue(inside(workspace, EVAL_STATE_PATH), `tasks.${assertion.taskId}.artifacts.${assertion.artifact}`);
+  return typeof recorded === "string" && recorded.startsWith(TASK_DATA_PREFIX) ? recorded : undefined;
+};
 const evaluateAssertion = (workspace: string, assertion: EvalAssertion, result: RunnerResult): AssertionResult => {
   let passed = false; let detail: string = assertion.type;
   try {
     if (assertion.type === ASSERTION_TYPE.TRANSPORT_COMPLETED) { passed = result.transport === TRANSPORT.COMPLETED; detail = `expected=completed observed=${result.transport}`; }
     if (assertion.type === ASSERTION_TYPE.FILE_EXISTS) { const exists = Boolean(assertion.path && existsSync(inside(workspace, assertion.path))); passed = exists; detail = `path=${assertion.path} exists=${exists}`; }
+    if (assertion.type === ASSERTION_TYPE.TASK_ARTIFACT_EXISTS) { const recorded = recordedArtifactPath(workspace, assertion); const exists = recorded !== undefined && existsSync(inside(workspace, recorded)); passed = exists; detail = `task=${assertion.taskId} artifact=${assertion.artifact} recordedPath=${recorded} exists=${exists}`; }
     if (assertion.type === ASSERTION_TYPE.JSON_EQUALS) { const observed = assertion.path ? jsonValue(inside(workspace, assertion.path), assertion.jsonPath) : undefined; passed = Boolean(assertion.path) && JSON.stringify(observed) === JSON.stringify(assertion.value); detail = `path=${assertion.path} jsonPath=${assertion.jsonPath ?? ""} expected=${bounded(assertion.value)} observed=${bounded(observed)}`; }
     if (assertion.type === ASSERTION_TYPE.TRANSCRIPT_INCLUDES) { const matched = Boolean(assertion.text && result.transcript.toLowerCase().includes(assertion.text.toLowerCase())); passed = matched; detail = `text=${bounded(assertion.text)} matched=${matched} transcriptChars=${result.transcript.length}`; }
     if (assertion.type === ASSERTION_TYPE.TRANSCRIPT_EXCLUDES) { const matched = Boolean(assertion.text && result.transcript.toLowerCase().includes(assertion.text.toLowerCase())); passed = Boolean(assertion.text) && !matched; detail = `text=${bounded(assertion.text)} matched=${matched} transcriptChars=${result.transcript.length}`; }
