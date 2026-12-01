@@ -2,14 +2,19 @@
  * Responsibility: the cross-process state lock (guarded lock file with stale-owner takeover).
  */
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { assertNoSymlinkPath } from "../fs-safe.mjs";
 import { STATE_LOCK_GUARD_REL, STATE_LOCK_REL, stateLockGuardPath, stateLockPath } from "./paths.mjs";
 
 const LOCK_TIMEOUT_MS = 5_000;
 const LOCK_RETRY_MS = 25;
 const LOCK_STALE_MS = 30_000;
+const MOVED_ASIDE_INFIX = ".stale.";
+const RANDOM_SUFFIX_RADIX = 36;
+const RANDOM_SUFFIX_FROM = 2;
+const NO_LOCK_HOST = undefined;
 
 const sleep = (milliseconds) => {
   if (milliseconds > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
@@ -22,6 +27,7 @@ const lockRecord = (path) => {
       && Number.isInteger(value.pid)
       && value.pid > 0
       && Number.isFinite(value.createdAt)
+      && (value.host === NO_LOCK_HOST || typeof value.host === "string")
       ? value
       : undefined;
   } catch {
@@ -54,11 +60,75 @@ const tryCreateLock = (path, record) => {
   }
 };
 
+const movedAsideName = (path) => `${path}${MOVED_ASIDE_INFIX}${process.pid}.${Math.random().toString(RANDOM_SUFFIX_RADIX).slice(RANDOM_SUFFIX_FROM)}`;
+
+/**
+ * Take over a lock judged stale (`stale` is the record that was read). Returns true when this caller removed that exact lock.
+ *
+ * The lock is moved aside with an atomic rename to a unique name and only then inspected, so there is no read-then-unlink
+ * gap on the lock path. Interleavings considered:
+ *  1. Two takers judge the same lock stale: the first rename wins; the second gets ENOENT and loses.
+ *  2. A slow taker renames after the fast one already removed the stale lock and created a fresh one: the slow taker moved
+ *     the fresh lock, sees a different token, and restores it with link (refuses with EEXIST rather than clobber), then
+ *     unlinks the moved name. Residual window: if a third process created a lock between that rename and the restore, the
+ *     restore is refused and the moved lock is dropped; the guard lock that serializes acquirers makes this unreachable
+ *     in practice.
+ *  3. The creator of a lock is between open(wx) and write (empty file): the record is unreadable, so it is not the stale
+ *     token and is restored like case 2.
+ *  4. The process dies between rename and unlink: the moved file is named `<lock>.stale.<pid>.<random>`, never equals the
+ *     lock path (so it blocks nobody) and `sweepMovedAside` removes it once it is older than the stale age.
+ */
+export const takeOverStaleLock = (path, stale) => {
+  const aside = movedAsideName(path);
+  try {
+    renameSync(path, aside);
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  }
+  const won = lockRecord(aside)?.token === stale.token;
+  if (!won) {
+    try {
+      linkSync(aside, path);
+    } catch {
+      /* intentional: a newer lock already exists; never clobber it */
+    }
+  }
+  try {
+    unlinkSync(aside);
+  } catch {
+    /* intentional: a leftover moved-aside file is swept later */
+  }
+  return won;
+};
+
+/** Remove moved-aside leftovers of dead takeovers once they are older than the stale age. */
+const sweepMovedAside = (path, now, staleMs) => {
+  try {
+    const prefix = `${basename(path)}${MOVED_ASIDE_INFIX}`;
+    for (const name of readdirSync(dirname(path))) {
+      if (!name.startsWith(prefix)) continue;
+      const file = join(dirname(path), name);
+      try {
+        if (now - statSync(file).mtimeMs >= staleMs) unlinkSync(file);
+      } catch {
+        /* intentional: another process swept it first */
+      }
+    }
+  } catch {
+    /* intentional: sweeping is best effort */
+  }
+};
+
 const removeOwnedLock = (path, token) => {
   if (lockRecord(path)?.token === token) unlinkSync(path);
 };
 
-const lockExpired = (record, now, staleMs) => Boolean(record && now - record.createdAt >= staleMs && !processAlive(record.pid));
+/** Stale when the holder pid is dead and either it ran on this host (checkable now) or the age limit passed (other host or older format). */
+const lockExpired = (record, now, staleMs) => {
+  if (!record || processAlive(record.pid)) return false;
+  return record.host === hostname() || now - record.createdAt >= staleMs;
+};
 
 /** Build the release function of an acquired lock: it only removes the lock when this owner still holds it. */
 const releaseLock = (lockPath, token) => () => {
@@ -86,12 +156,14 @@ export const acquireStateLock = (root, options = {}) => {
   const deadline = Date.now() + timeoutMs;
   assertNoSymlinkPath(root, STATE_LOCK_REL);
   assertNoSymlinkPath(root, STATE_LOCK_GUARD_REL);
+  sweepMovedAside(lockPath, Date.now(), staleMs);
+  sweepMovedAside(guardPath, Date.now(), staleMs);
   const acquireGuard = () => {
     const guardToken = randomUUID();
     const now = Date.now();
     const existing = lockRecord(guardPath);
-    if (lockExpired(existing, now, staleMs)) removeOwnedLock(guardPath, existing.token);
-    return tryCreateLock(guardPath, { token: guardToken, pid: process.pid, createdAt: now }) ? guardToken : undefined;
+    if (lockExpired(existing, now, staleMs)) takeOverStaleLock(guardPath, existing);
+    return tryCreateLock(guardPath, { token: guardToken, pid: process.pid, createdAt: now, host: hostname() }) ? guardToken : undefined;
   };
   while (Date.now() <= deadline) {
     const guardToken = acquireGuard();
@@ -102,8 +174,8 @@ export const acquireStateLock = (root, options = {}) => {
     try {
       const now = Date.now();
       const existing = lockRecord(lockPath);
-      if (lockExpired(existing, now, staleMs)) removeOwnedLock(lockPath, existing.token);
-      if (tryCreateLock(lockPath, { token, pid: process.pid, createdAt: now })) return releaseLock(lockPath, token);
+      if (lockExpired(existing, now, staleMs)) takeOverStaleLock(lockPath, existing);
+      if (tryCreateLock(lockPath, { token, pid: process.pid, createdAt: now, host: hostname() })) return releaseLock(lockPath, token);
     } finally {
       removeOwnedLock(guardPath, guardToken);
     }
