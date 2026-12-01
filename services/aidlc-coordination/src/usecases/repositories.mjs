@@ -29,7 +29,7 @@ export class StateRepository {
   }
 
   read(useCase) {
-    return runRead(this.withTransaction, this.withReadTransaction, useCase);
+    return runRead(this.withReadTransaction, useCase);
   }
 
   async get(workspace) {
@@ -103,7 +103,7 @@ export class FleetRepository {
   }
 
   read(useCase) {
-    return runRead(this.withTransaction, this.withReadTransaction, useCase);
+    return runRead(this.withReadTransaction, useCase);
   }
 
   async get(workspace) {
@@ -153,7 +153,7 @@ export class CoordinationRepository {
   }
 
   read(useCase) {
-    return runRead(this.withTransaction, this.withReadTransaction, useCase);
+    return runRead(this.withReadTransaction, useCase);
   }
 
   async get(workspace, filters = {}) {

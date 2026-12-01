@@ -70,12 +70,16 @@ test("fleet reads complete while another connection holds the SQLite write lock"
   );
 });
 
-test("a read of a workspace that does not exist yet still creates it, then later reads stay off the write lock", async () => {
+test("a read of a workspace that does not exist yet creates no row and returns the empty workspace", async () => {
   const repo = await migrated(new SqliteStateRepository(":memory:"));
   try {
-    assert.equal((await repo.get("fresh")).revision, 0);
-    const row = repo.db.prepare("SELECT revision FROM state_workspaces WHERE workspace = ?").get("fresh");
-    assert.equal(row.revision, 0);
+    const first = await repo.get("fresh");
+    assert.deepEqual([first.workspace, first.revision, first.state.tasks], ["fresh", 0, {}]);
+    assert.equal(repo.db.prepare("SELECT COUNT(*) AS n FROM state_workspaces WHERE workspace = ?").get("fresh").n, 0);
+    assert.deepEqual(await repo.eventsSince("fresh", 0), []);
+    assert.deepEqual(await repo.gateInbox("fresh"), []);
+    assert.equal(await repo.gateCheckpoint("fresh", "T1"), null);
+    assert.equal(repo.db.prepare("SELECT COUNT(*) AS n FROM state_workspaces").get().n, 0);
     assert.equal(repo.db.inTransaction, false);
   } finally {
     repo.close();
