@@ -9,6 +9,8 @@ import {
   AUDIT_SQLITE_DDL,
   COORDINATION_POSTGRES_DDL,
   COORDINATION_SQLITE_DDL,
+  EVENT_CURSOR_POSTGRES_DDL,
+  EVENT_CURSOR_SQLITE_DDL,
   FLEET_POSTGRES_DDL,
   IDEMPOTENCY_POSTGRES_DDL,
   IDEMPOTENCY_SQLITE_AFTER_COLUMNS,
@@ -52,5 +54,12 @@ export const MIGRATIONS = Object.freeze([
     sqliteColumns: IDEMPOTENCY_SQLITE_COLUMN_MIGRATIONS,
     sqliteAfterColumns: IDEMPOTENCY_SQLITE_AFTER_COLUMNS,
     postgres: IDEMPOTENCY_POSTGRES_DDL,
+  }),
+  // Additive only: (workspace, id) indexes behind the "events since cursor" reads of state_events and coordination_events; no data changes.
+  Object.freeze({
+    version: 4,
+    name: "event-cursor-indexes",
+    sqlite: EVENT_CURSOR_SQLITE_DDL,
+    postgres: EVENT_CURSOR_POSTGRES_DDL,
   }),
 ]);

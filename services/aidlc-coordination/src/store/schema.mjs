@@ -151,6 +151,23 @@ export const IDEMPOTENCY_POSTGRES_DDL = Object.freeze(
   ]),
 );
 
+/**
+ * Event cursor indexes (migration 4). The "events since cursor" reads of state_events and coordination_events filter by workspace and
+ * id and order by id, and the coordination board also asks for the highest id of a workspace. fleet_events is only written and
+ * already has its (workspace, id) index since migration 2. The unique (workspace, revision) key of state_events cannot serve these reads.
+ */
+const EVENT_CURSOR_TABLES = Object.freeze(["state_events", "coordination_events"]);
+
+/** Event cursor indexes (migration 4), SQLite dialect. */
+export const EVENT_CURSOR_SQLITE_DDL = Object.freeze(
+  EVENT_CURSOR_TABLES.map((table) => `CREATE INDEX IF NOT EXISTS ${table}_workspace ON ${table} (workspace, id);`),
+);
+
+/** Event cursor indexes (migration 4), PostgreSQL dialect. */
+export const EVENT_CURSOR_POSTGRES_DDL = Object.freeze(
+  EVENT_CURSOR_TABLES.map((table) => `CREATE INDEX IF NOT EXISTS ${table}_workspace ON ${table} (workspace, id)`),
+);
+
 /** Integrated jobs moved out of the live fleet document (migration 4), SQLite dialect; `seq` keeps the order of archiving. */
 export const JOB_ARCHIVE_SQLITE_DDL = Object.freeze([
   "CREATE TABLE IF NOT EXISTS fleet_archived_jobs (seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, job_id TEXT NOT NULL, " +

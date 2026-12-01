@@ -68,7 +68,7 @@ test("sqlite migrate creates the schema, records the version and is idempotent",
     assert.deepEqual(repo.pendingMigrations(), []);
     const rows = repo.db.prepare("SELECT version, name, applied_at FROM schema_migrations ORDER BY version").all();
     assert.equal(rows.length, ALL_VERSIONS.length);
-    assert.deepEqual(rows.map((row) => [row.version, row.name]), [[1, "initial-schema"], [2, "audit-trail"], [3, "idempotency-binding-and-retention"]]);
+    assert.deepEqual(rows.map((row) => [row.version, row.name]), [[1, "initial-schema"], [2, "audit-trail"], [3, "idempotency-binding-and-retention"], [4, "event-cursor-indexes"]]);
     assert.ok(!Number.isNaN(Date.parse(rows[0].applied_at)));
     assert.equal((await repo.get("w")).revision, 0);
   } finally {
@@ -416,6 +416,82 @@ test("postgres: migration 3 upgrades a schema 2 database with existing idempoten
       await assertUpgradedIdempotency({ ...repos, before, rows: async (sql) => (await repos.state.pool.query(sql)).rows });
     } finally {
       await Promise.all(Object.values(repos).map((repo) => repo.close()));
+    }
+  });
+});
+
+const SCHEMA_3 = MIGRATIONS.slice(0, 3);
+const CURSOR_INDEXES = Object.freeze({ state_events_workspace: "state_events", coordination_events_workspace: "coordination_events" });
+const SEEDED_EVENTS = 3;
+const STATE_EVENTS_SINCE_SQL = "SELECT id FROM state_events WHERE workspace = ? AND id > ? ORDER BY id ASC LIMIT 100";
+
+test("migration 4 only adds the event cursor indexes", () => {
+  const migration = MIGRATIONS.find((candidate) => candidate.version === 4);
+  assert.equal(migration.name, "event-cursor-indexes");
+  for (const statements of [migration.sqlite, migration.postgres]) {
+    assert.equal(statements.length, Object.keys(CURSOR_INDEXES).length);
+    assert.ok(statements.every((statement) => statement.startsWith("CREATE INDEX IF NOT EXISTS") && statement.includes("(workspace, id)")));
+  }
+});
+
+test("sqlite: migration 4 upgrades a schema 3 database, keeps its events and serves the cursor reads from the new indexes", async () => {
+  const { file, cleanup } = tempDb();
+  try {
+    const db = openSqliteDatabase(file);
+    assert.deepEqual(applySqliteMigrations(db, SCHEMA_3), [1, 2, 3]);
+    for (let revision = 1; revision <= SEEDED_EVENTS; revision += 1) {
+      db.prepare("INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at) VALUES (?, ?, ?, ?, ?)").run("old", revision, `k${revision}`, "{}", "2026-01-01T00:00:00.000Z");
+      db.prepare("INSERT INTO coordination_events (workspace, task_id, type, revision, actor, digest, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run("old", "B1", "task_upserted", revision, "human", "d", "2026-01-01T00:00:00.000Z");
+    }
+    for (const index of Object.keys(CURSOR_INDEXES)) assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(index), undefined);
+    db.close();
+    const state = new SqliteStateRepository(file);
+    const board = new SqliteCoordinationRepository(file);
+    try {
+      assert.deepEqual(state.pendingMigrations(), [4]);
+      assert.deepEqual(state.migrate(), [4]);
+      assert.deepEqual(state.migrate(), []);
+      for (const [index, table] of Object.entries(CURSOR_INDEXES)) {
+        const columns = state.db.prepare(`PRAGMA index_info(${index})`).all().map((column) => column.name);
+        assert.deepEqual(columns, ["workspace", "id"], `${table} index`);
+      }
+      assert.equal((await state.eventsSince("old", 0)).length, SEEDED_EVENTS);
+      assert.equal((await board.eventsSince("old", 0)).length, SEEDED_EVENTS);
+      const plan = state.db.prepare(`EXPLAIN QUERY PLAN ${STATE_EVENTS_SINCE_SQL}`).all("old", 1).map((row) => row.detail).join(" ");
+      assert.match(plan, /state_events_workspace \(workspace=\? AND id>\?\)/);
+    } finally {
+      state.close();
+      board.close();
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test("postgres: migration 4 upgrades a schema 3 database, keeps its events and creates the cursor indexes", { skip: !POSTGRES_URL }, async () => {
+  await withPostgresDatabase(async (url) => {
+    const pool = new pg.Pool({ connectionString: url });
+    assert.deepEqual(await applyPostgresMigrations(pool, SCHEMA_3), [1, 2, 3]);
+    for (let revision = 1; revision <= SEEDED_EVENTS; revision += 1) {
+      await pool.query("INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at) VALUES ($1, $2, $3, $4, $5)", ["old", revision, `k${revision}`, "{}", "2026-01-01T00:00:00.000Z"]);
+      await pool.query("INSERT INTO coordination_events (workspace, task_id, type, revision, actor, digest, recorded_at) VALUES ($1, $2, $3, $4, $5, $6, $7)", ["old", "B1", "task_upserted", revision, "human", "d", "2026-01-01T00:00:00.000Z"]);
+    }
+    const indexNames = async () => (await pool.query("SELECT indexname FROM pg_indexes WHERE indexname = ANY($1)", [Object.keys(CURSOR_INDEXES)])).rows.map((row) => row.indexname);
+    assert.deepEqual(await indexNames(), []);
+    await pool.end();
+    const state = new PostgresStateRepository(url);
+    const board = new PostgresCoordinationRepository(url);
+    try {
+      assert.deepEqual(await state.pendingMigrations(), [4]);
+      assert.deepEqual(await state.migrate(), [4]);
+      assert.deepEqual(await state.migrate(), []);
+      const created = (await state.pool.query("SELECT indexname, indexdef FROM pg_indexes WHERE indexname = ANY($1) ORDER BY indexname", [Object.keys(CURSOR_INDEXES)])).rows;
+      assert.deepEqual(created.map((row) => row.indexname), Object.keys(CURSOR_INDEXES).sort());
+      assert.ok(created.every((row) => row.indexdef.includes("(workspace, id)")));
+      assert.equal((await state.eventsSince("old", 0)).length, SEEDED_EVENTS);
+      assert.equal((await board.eventsSince("old", 0)).length, SEEDED_EVENTS);
+    } finally {
+      await Promise.all([state.close(), board.close()]);
     }
   });
 });
