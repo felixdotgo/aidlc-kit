@@ -2,6 +2,7 @@
  * The shared context of the MCP tool modules: the per-request dependencies plus the registration wrapper.
  * A tool module exports a list of definitions built once at module load; `registerTools` binds them to one server.
  */
+import { workspaceNotAllowedMessage } from "../access.mjs";
 import { COORDINATION_ROLE, LOOP_ROLE } from "../constants/index.mjs";
 import { failure, result, toolFailureEntry } from "./support.mjs";
 
@@ -15,26 +16,36 @@ const COORDINATION_ROLE_BY_LOOP_ROLE = {
 
 /**
  * Build the context handed to every tool module for one server.
- * `deps` is { server, repository, coordination, fleet, identity, providers, notifier, signal, log, requestId }.
- * The `tool` wrapper checks the roles (when given), serialises the result and maps errors to failure payloads.
+ * `deps` is { server, repository, coordination, fleet, identity, providers, notifier, signal, log, requestId, access }, where `access`
+ * is { principal, allowedWorkspaces }: the credential name and the workspaces it may use (null: every workspace).
+ * The `tool` wrapper checks the roles (when given), then the workspace allowlist for every tool that takes a `workspace` argument,
+ * serialises the result and maps errors to failure payloads. `audit` ({ principal, requestId }) is what mutations record.
  */
 export const createToolContext = (deps) => {
-  const { server, identity, log, requestId } = deps;
+  const { server, identity, log, requestId, access = {} } = deps;
+  const allowedWorkspaces = access.allowedWorkspaces ?? null;
+  const audit = Object.freeze({ principal: access.principal ?? identity?.id, requestId });
   const requireRole = (...allowed) => {
     if (identity && !allowed.includes(identity.role)) throw new Error(NOT_AUTHORIZED_MESSAGE);
   };
   const actorFor = (actor) => (identity ? { id: identity.id, role: COORDINATION_ROLE_BY_LOOP_ROLE[identity.role] } : actor);
-  const tool = (name, { description, inputSchema }, roles, handler) =>
-    server.registerTool(name, { description, inputSchema }, async (args) => {
+  const requireWorkspace = (workspace) => {
+    if (allowedWorkspaces && !allowedWorkspaces.includes(workspace)) throw new Error(workspaceNotAllowedMessage(workspace));
+  };
+  const tool = (name, { description, inputSchema }, roles, handler) => {
+    const takesWorkspace = inputSchema?.shape?.workspace !== undefined;
+    return server.registerTool(name, { description, inputSchema }, async (args) => {
       try {
         if (roles) requireRole(...roles);
+        if (takesWorkspace) requireWorkspace(args.workspace);
         return result(await handler(args));
       } catch (error) {
         log(toolFailureEntry(name, error, requestId));
         return failure(error);
       }
     });
-  return { ...deps, tool, requireRole, actorFor };
+  };
+  return { ...deps, tool, requireRole, actorFor, audit };
 };
 
 /**
@@ -43,6 +54,6 @@ export const createToolContext = (deps) => {
  */
 export const registerTools = (context, definitions) => {
   for (const { name, description, inputSchema, roles, handler } of definitions) {
-    context.tool(name, { description, inputSchema }, roles, handler(context));
+    context.tool(name, { description, inputSchema }, roles, handler({ ...context, audit: { ...context.audit, tool: name } }));
   }
 };

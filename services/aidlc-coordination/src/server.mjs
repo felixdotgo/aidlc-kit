@@ -34,14 +34,16 @@ const SERVICE_VERSION = readServiceVersion();
 /**
  * Build one MCP server whose tools delegate to the injected repositories.
  * `fleet` and the fleet and gate tools exist only when an authenticated `identity` is given.
- * `options` is { providers, version, requestId, log, notifier, signal }: provider credentials, reported version, request id for logs,
- * log-line sink, the app-level change notifier behind workspace_wait (a private one when absent) and the request's abort signal.
+ * `options` is { providers, version, requestId, access, log, notifier, signal }: provider credentials, reported
+ * version, request id for logs and audit, `access` ({ principal, allowedWorkspaces }: the credential name and the workspaces it may use, null for all), log-line sink,
+ * the app-level change notifier behind workspace_wait (a private one when absent) and the request's abort signal.
  */
 export const buildServer = (repository, coordination, fleet, identity = null, options = {}) => {
-  const { providers = {}, version, requestId, log = writeStderrLine, notifier = createChangeNotifier(), signal } = options;
+  const { providers = {}, version, requestId, access = {}, log = writeStderrLine, signal } = options;
+  const { notifier = createChangeNotifier() } = options;
   // The config reports an unset version as null, so fall back for null as well as undefined.
   const server = new McpServer({ name: SERVICE_NAME, version: version ?? SERVICE_VERSION });
-  const context = createToolContext({ server, repository, coordination, fleet, identity, providers, notifier, signal, log, requestId });
+  const context = createToolContext({ server, repository, coordination, fleet, identity, providers, notifier, signal, log, requestId, access });
   registerStateTools(context);
   registerBoardTools(context);
   if (identity) {
