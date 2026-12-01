@@ -4,9 +4,9 @@
  */
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { copyCore, mirrorToDist } from "./core-manifest.mjs";
+import { copyCore, mirrorToDist, REPO_ROOT } from "./core-manifest.mjs";
 
-const DIST_ROOT = "dist";
+const DIST_ROOT = join(REPO_ROOT, "dist");
 const EMITTED_DECLARATION_SUFFIX = ".d.mts";
 
 /** Delete every emitted `.d.mts` under `directory`. */
