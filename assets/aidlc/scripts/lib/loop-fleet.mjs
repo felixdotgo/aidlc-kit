@@ -119,6 +119,143 @@ const fleetRoster = (workerIds, workerProviders, workerTags) => {
   return effectiveWorkers(Object.fromEntries(workerIds.map((workerId) => [workerId, workerProviders?.[workerId]])), workerTags);
 };
 
+/** How a coordinator stage ends: leave the run with `result`, go round the loop again, or carry on to the next stage. */
+const STEP = Object.freeze({ RETURN: "return", RETRY: "retry", PROCEED: "proceed" });
+const leave = (result) => ({ step: STEP.RETURN, result });
+const retry = () => ({ step: STEP.RETRY });
+const proceed = (value) => ({ step: STEP.PROCEED, value });
+
+/** Milliseconds a worker turn that stopped renewing gets before its job counts as quiesced. */
+const quiesceWindowMs = (limits) => limits.turnTimeoutMs + limits.heartbeatMs + QUIESCE_MARGIN_MS;
+
+const reconcileRunJobs = (run) => reconcileFleetJobs({
+  repository: run.repository, taskId: run.taskId, leadEpoch: run.epoch, snapshot: run.snapshot, handoff: run.handoff,
+  allowCodeOnlyRetry: run.allowCodeOnlyRetry, quiesceMs: quiesceWindowMs(run.limits),
+});
+
+/** The run is stopped without changing canonical task state. */
+const stoppedResult = (run, reason) => ({ status: LOOP_RUN_STATE.STOPPED, taskId: run.taskId, reason, revision: run.snapshot.revision });
+
+/** Reconciliation left jobs pending: wait for the ones that are only quiescing, otherwise report them. `undefined` when none are pending. */
+async function waitOrReportPending(run, reconciled) {
+  if (!reconciled.pending.length) return undefined;
+  if (reconciled.pending.every((entry) => entry.waitUntil)) { await sleep(run.pollMs, run.signal, run.stopSignal); return retry(); }
+  return leave({ status: LOOP_RESULT_STATUS.RECONCILE, taskId: run.taskId, revision: run.snapshot.revision, pending: reconciled.pending });
+}
+
+/** The task awaits a human: reconcile jobs, then save the review snapshot and report the gate. */
+async function handleGate(run) {
+  const { taskId, epoch, snapshot, gateView, handoff, onEvent, saveGateSnapshot } = run;
+  const pending = await waitOrReportPending(run, await reconcileRunJobs(run));
+  if (pending) return pending;
+  const gate = snapshot.nextAction.gate;
+  const baseReview = await (gateView ?? ((value) => formatGateView(value.task, [], OUTPUT_FORMAT.MARKDOWN)))(snapshot);
+  if (typeof baseReview !== "string" || !baseReview.trim()) throw new Error("Empty gate review snapshot");
+  const integrationCommit = gate === GATE.G2_CODEREVIEW ? await required(handoff, "currentCommit")() : undefined;
+  const review = integrationCommit ? `${baseReview.trimEnd()}\n\nIntegration commit: ${integrationCommit}\n` : baseReview;
+  const idempotencyKey = key("gate", taskId, snapshot.revision, gate, integrationCommit ?? "");
+  const saved = await saveGateSnapshot({ taskId, leadEpoch: epoch, expectedRevision: snapshot.revision, gate, gateView: review, integrationCommit, idempotencyKey });
+  onEvent({ type: LOOP_EVENT.GATE, taskId, gate, snapshotId: saved.snapshotId });
+  return leave({ status: LOOP_RUN_STATE.GATE, taskId, gate, snapshotId: saved.snapshotId, revision: snapshot.revision, gateView: review });
+}
+
+/** Integrate every verified worker result, recording each item done and its job integrated. */
+async function integrateVerified(run, reconciled, verified) {
+  const { repository, taskId, epoch, handoff, completeItem, readTask, onEvent } = run;
+  for (const entry of verified) {
+    const job = reconciled.jobs.find((candidate) => candidate.assignmentId === entry.assignmentId);
+    const integrated = await handoff.integrate({ job, artifact: entry.artifact });
+    const fresh = validateSnapshot(await readTask({ taskId }), taskId);
+    await completeItem({ taskId, itemId: job.itemId, job, integrated, snapshot: fresh, leadEpoch: epoch });
+    const committed = validateSnapshot(await readTask({ taskId }), taskId);
+    if (committed.task.tasks?.find((item) => item.id === job.itemId)?.status !== ITEM_STATUS.DONE) throw new Error(`Canonical item ${job.itemId} was not completed after integration`);
+    const idempotencyKey = key("integrated", job.assignmentId, epoch, integrated.integrationCommit);
+    await required(repository, "reconcileJob")({ assignmentId: job.assignmentId, leadEpoch: epoch, decision: JOB_STATUS.INTEGRATED, idempotencyKey });
+    onEvent({ type: LOOP_EVENT.JOB_INTEGRATED, taskId, itemId: job.itemId, assignmentId: job.assignmentId, commitSha: integrated.integrationCommit });
+  }
+}
+
+/** Build phase: reconcile jobs and integrate verified results. Proceeds with the reconciliation once no job is pending. */
+async function reconcileAndIntegrate(run) {
+  const { taskId, handoff, completeItem } = run;
+  const reconciled = await reconcileRunJobs(run);
+  const pending = await waitOrReportPending(run, reconciled);
+  if (!pending) return proceed(reconciled);
+  if (pending.step === STEP.RETRY) return pending;
+  const verified = reconciled.pending.filter((entry) => entry.artifact?.valid);
+  if (verified.length && typeof handoff?.integrate === "function" && typeof completeItem === "function") {
+    await integrateVerified(run, reconciled, verified);
+    return retry();
+  }
+  return leave({ status: LOOP_RESULT_STATUS.RECONCILE, taskId, revision: run.snapshot.revision, pending: reconciled.pending });
+}
+
+/** Schedule the ready items on the least-loaded eligible workers, then wait while jobs are active. Proceeds to a lead turn when nothing is active. */
+async function scheduleReady(run, reconciled) {
+  const { repository, taskId, epoch, snapshot, limits, workerIds, workerProviders, roster, reservedJobs, handoff, scheduleJob, pickupTimeoutMs, pollMs, onEvent, readySeen } = run;
+  const active = reconciled.jobs.filter((job) => ACTIVE_JOB_STATES.includes(job.state));
+  const pathClaims = [...active, ...reservedJobs].filter((job) => ACTIVE_JOB_STATES.includes(job.state));
+  const reserved = new Set(active.map((job) => job.itemId));
+  const load = new Map(workerIds.map((id) => [id, active.filter((job) => job.workerId === id).length]));
+  const unsatisfiable = [];
+  for (const item of readyItems(snapshot.task)) {
+    if (active.length >= limits.maxWorkers) break;
+    if (reserved.has(item.id)) continue;
+    if (!workerIds.length) throw new Error("Fleet dispatch requires at least one configured worker ID");
+    // Least-loaded worker carrying every required tag; an item no worker can take is skipped this pass.
+    const [choice] = assignWorkers([item], roster, Object.fromEntries(load)).assigned;
+    if (!choice) { unsatisfiable.push(item); continue; }
+    if (typeof handoff?.prepare !== "function") throw new Error("Fleet dispatch requires Git handoff prepare adapter");
+    const artifact = await handoff.prepare({ taskId, item, snapshot });
+    if (pathClaims.some((job) => pathsOverlap(artifact.ownedPaths, job.ownedPaths))) continue;
+    const { workerId } = choice;
+    const agent = workerProviders ? workerProviders[workerId] : artifact.agent;
+    if (!isLoopProvider(agent)) throw new Error(`Invalid provider for worker ${workerId}`);
+    const { baseCommit, branch, ownedPaths } = artifact;
+    const job = await scheduleJob({ taskId, itemId: item.id, workerId, leadEpoch: epoch, expectedRevision: snapshot.revision, baseCommit, branch, ownedPaths, agent, idempotencyKey: randomUUID() });
+    active.push(job); reserved.add(item.id);
+    pathClaims.push({ ...job, ownedPaths: artifact.ownedPaths, state: JOB_STATUS.READY });
+    load.set(workerId, load.get(workerId) + 1);
+    onEvent({ type: LOOP_EVENT.JOB_SCHEDULED, taskId, itemId: item.id, assignmentId: job.assignmentId });
+  }
+  // The roster never changes during a run: with nothing in flight, an untakeable item stops the coordinator.
+  if (!active.length && unsatisfiable.length) throw noEligibleWorkerError(taskId, unsatisfiable);
+  if (!active.length) return proceed();
+  for (const job of active) {
+    if (job.state !== JOB_STATUS.READY) { readySeen.delete(job.assignmentId); continue; }
+    if (!readySeen.has(job.assignmentId)) readySeen.set(job.assignmentId, Date.now());
+    if (Date.now() - readySeen.get(job.assignmentId) >= pickupTimeoutMs) {
+      await required(repository, "reconcileJob")({ assignmentId: job.assignmentId, leadEpoch: epoch, decision: JOB_STATUS.UNCERTAIN, idempotencyKey: randomUUID() });
+      return leave({ status: LOOP_RUN_STATE.BLOCKED, taskId, reason: `Worker did not claim assignment ${job.assignmentId} within ${pickupTimeoutMs} ms` });
+    }
+  }
+  onEvent({ type: LOOP_EVENT.JOBS_ACTIVE, taskId, assignments: active.map((job) => job.assignmentId) });
+  await waitForChangeOrSleep(repository, { scope: WAIT_SCOPE.FLEET, timeoutMs: pollMs, signals: [run.signal, run.stopSignal] });
+  return retry();
+}
+
+/** One lead turn: build its packet, run the driver, and pause the run after too many turns without canonical progress. */
+async function leadTurn(run, before) {
+  const { taskId, epoch, snapshot, limits, packet, driver, readTask, cancelSignal, leaseLost } = run;
+  if (typeof packet !== "function" || typeof driver !== "function") throw new Error("Fleet lead requires packet and driver adapters");
+  const prompt = await packet(snapshot, epoch);
+  if (typeof prompt !== "string" || !prompt) throw new Error("Empty fleet lead packet");
+  try { await driver({ taskId, snapshot, leadEpoch: epoch, prompt, timeoutMs: limits.turnTimeoutMs, signal: run.signal }); }
+  catch (error) {
+    if (!leaseLost.aborted && cancelSignal?.aborted) return leave(stoppedResult(run, "cancelled the in-flight lead turn"));
+    throw error;
+  }
+  run.turns++;
+  const after = validateSnapshot(await readTask({ taskId }), taskId);
+  const nextSignal = digestJson({ revision: after.revision, action: after.nextAction });
+  run.stalls = nextSignal === before || nextSignal === run.lastSignal ? run.stalls + 1 : 0;
+  run.lastSignal = nextSignal;
+  if (run.stalls >= limits.maxStallTurns) {
+    return leave({ status: LOOP_RUN_STATE.PAUSED, taskId, reason: `${run.stalls} lead turns without canonical progress`, revision: after.revision });
+  }
+  return retry();
+}
+
 /**
  * One fenced coordinator invocation. The repository is the remote authority;
  * no local lifecycle file or PID lease is consulted in fleet mode.
@@ -149,116 +286,44 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
   const listJobs = required(repository, "listJobs");
   const scheduleJob = required(repository, "scheduleJob");
   const saveGateSnapshot = required(repository, "saveGateSnapshot");
-  let snapshot = validateSnapshot(await readTask({ taskId }), taskId);
+  const snapshot = validateSnapshot(await readTask({ taskId }), taskId);
   const claim = claimedLead ?? await claimLead({ taskId, ownerId, leaseMs: limits.leaseMs, expectedRevision: snapshot.revision, idempotencyKey: randomUUID() });
   if (!Number.isSafeInteger(claim?.epoch) || claim.epoch < 1) throw new Error("Lead claim lacks a fencing epoch");
   const epoch = claim.epoch;
-  let turns = 0, stalls = 0, lastSignal = null;
   const startedAt = Date.now();
-  const readySeen = new Map();
+  const run = {
+    repository, taskId, epoch, limits, pollMs, pickupTimeoutMs, workerIds, workerProviders, roster, reservedJobs, allowCodeOnlyRetry, handoff, packet, driver, gateView,
+    completeItem, cancelSignal, stopSignal, onEvent, readTask, saveGateSnapshot, scheduleJob, snapshot, turns: 0, stalls: 0, lastSignal: null, readySeen: new Map(),
+  };
   try {
     return await withHeartbeat(() => renewLead({ taskId, ownerId, epoch, leaseMs: limits.leaseMs }), limits, async (leaseSignal) => {
-      const leaseLost = anySignal(leaseSignal, supervisorSignal);
-      const signal = anySignal(leaseLost, cancelSignal);
+      run.leaseLost = anySignal(leaseSignal, supervisorSignal);
+      run.signal = anySignal(run.leaseLost, cancelSignal);
       const stopping = () => Boolean(stopSignal?.aborted || cancelSignal?.aborted);
-      const stopped = (reason) => ({ status: LOOP_RUN_STATE.STOPPED, taskId, reason, revision: snapshot.revision });
       for (;;) {
-        if (leaseLost.aborted) throw new Error(`Lead lease renewal failed: the lead lease (run_claim, lead epoch ${epoch}) for ${taskId} could not be renewed or the supervisor lease was lost; another lead may have taken over or the coordination service is unreachable. Inspect: ${LEASES_COMMAND} ${taskId}`);
-        if (stopping()) return stopped(cancelSignal?.aborted ? "cancel requested" : "stop requested");
+        if (run.leaseLost.aborted) throw new Error(`Lead lease renewal failed: the lead lease (run_claim, lead epoch ${epoch}) for ${taskId} could not be renewed or the supervisor lease was lost; another lead may have taken over or the coordination service is unreachable. Inspect: ${LEASES_COMMAND} ${taskId}`);
+        if (stopping()) return stoppedResult(run, cancelSignal?.aborted ? "cancel requested" : "stop requested");
         if (Date.now() - startedAt >= limits.maxTurns * limits.turnTimeoutMs) return { status: LOOP_RUN_STATE.PAUSED, taskId, reason: "coordinator wall-time limit reached" };
-        snapshot = validateSnapshot(await readTask({ taskId }), taskId);
-        const kind = actionKind(snapshot.nextAction);
+        run.snapshot = validateSnapshot(await readTask({ taskId }), taskId);
+        const kind = actionKind(run.snapshot.nextAction);
         if (kind === NEXT_ACTION.AWAIT_USER) {
-          const reconciled = await reconcileFleetJobs({ repository, taskId, leadEpoch: epoch, snapshot, handoff, allowCodeOnlyRetry, quiesceMs: limits.turnTimeoutMs + limits.heartbeatMs + QUIESCE_MARGIN_MS });
-          if (reconciled.pending.length && reconciled.pending.every((entry) => entry.waitUntil)) { await sleep(pollMs, signal, stopSignal); continue; }
-          if (reconciled.pending.length) return { status: LOOP_RESULT_STATUS.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
-          const gate = snapshot.nextAction.gate;
-          const baseReview = await (gateView ?? ((value) => formatGateView(value.task, [], OUTPUT_FORMAT.MARKDOWN)))(snapshot);
-          if (typeof baseReview !== "string" || !baseReview.trim()) throw new Error("Empty gate review snapshot");
-          const integrationCommit = gate === GATE.G2_CODEREVIEW ? await required(handoff, "currentCommit")() : undefined;
-          const review = integrationCommit ? `${baseReview.trimEnd()}\n\nIntegration commit: ${integrationCommit}\n` : baseReview;
-          const saved = await saveGateSnapshot({ taskId, leadEpoch: epoch, expectedRevision: snapshot.revision, gate, gateView: review, integrationCommit, idempotencyKey: key("gate", taskId, snapshot.revision, gate, integrationCommit ?? "") });
-          onEvent({ type: LOOP_EVENT.GATE, taskId, gate, snapshotId: saved.snapshotId });
-          return { status: LOOP_RUN_STATE.GATE, taskId, gate, snapshotId: saved.snapshotId, revision: snapshot.revision, gateView: review };
+          const gate = await handleGate(run);
+          if (gate.step === STEP.RETRY) continue;
+          return gate.result;
         }
-        if ([NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(kind)) return { status: kind, taskId, revision: snapshot.revision, nextAction: snapshot.nextAction };
-        if (turns >= limits.maxTurns) return { status: LOOP_RUN_STATE.PAUSED, taskId, reason: "turn limit reached", revision: snapshot.revision };
-        const before = digestJson({ revision: snapshot.revision, action: snapshot.nextAction });
-        if (kind === NEXT_ACTION.RUN_PHASE && snapshot.task.phase === PHASE.BUILD) {
-          const reconciled = await reconcileFleetJobs({ repository, taskId, leadEpoch: epoch, snapshot, handoff, allowCodeOnlyRetry, quiesceMs: limits.turnTimeoutMs + limits.heartbeatMs + QUIESCE_MARGIN_MS });
-          if (reconciled.pending.length && reconciled.pending.every((entry) => entry.waitUntil)) { await sleep(pollMs, signal, stopSignal); continue; }
-          if (reconciled.pending.length) {
-            const verified = reconciled.pending.filter((entry) => entry.artifact?.valid);
-            if (verified.length && typeof handoff?.integrate === "function" && typeof completeItem === "function") {
-              for (const entry of verified) {
-                const job = reconciled.jobs.find((candidate) => candidate.assignmentId === entry.assignmentId);
-                const integrated = await handoff.integrate({ job, artifact: entry.artifact });
-                const fresh = validateSnapshot(await readTask({ taskId }), taskId);
-                await completeItem({ taskId, itemId: job.itemId, job, integrated, snapshot: fresh, leadEpoch: epoch });
-                const committed = validateSnapshot(await readTask({ taskId }), taskId);
-                if (committed.task.tasks?.find((item) => item.id === job.itemId)?.status !== ITEM_STATUS.DONE) throw new Error(`Canonical item ${job.itemId} was not completed after integration`);
-                await required(repository, "reconcileJob")({ assignmentId: job.assignmentId, leadEpoch: epoch, decision: JOB_STATUS.INTEGRATED, idempotencyKey: key("integrated", job.assignmentId, epoch, integrated.integrationCommit) });
-                onEvent({ type: LOOP_EVENT.JOB_INTEGRATED, taskId, itemId: job.itemId, assignmentId: job.assignmentId, commitSha: integrated.integrationCommit });
-              }
-              continue;
-            }
-            return { status: LOOP_RESULT_STATUS.RECONCILE, taskId, revision: snapshot.revision, pending: reconciled.pending };
-          }
-          const jobs = reconciled.jobs;
-          const active = jobs.filter((job) => ACTIVE_JOB_STATES.includes(job.state));
-          const pathClaims = [...active, ...reservedJobs].filter((job) => ACTIVE_JOB_STATES.includes(job.state));
-          const reserved = new Set(active.map((job) => job.itemId));
-          const load = new Map(workerIds.map((id) => [id, active.filter((job) => job.workerId === id).length]));
-          const unsatisfiable = [];
-          for (const item of readyItems(snapshot.task)) {
-            if (active.length >= limits.maxWorkers) break;
-            if (reserved.has(item.id)) continue;
-            if (!workerIds.length) throw new Error("Fleet dispatch requires at least one configured worker ID");
-            // Least-loaded worker carrying every required tag; an item no worker can take is skipped this pass.
-            const [choice] = assignWorkers([item], roster, Object.fromEntries(load)).assigned;
-            if (!choice) { unsatisfiable.push(item); continue; }
-            if (typeof handoff?.prepare !== "function") throw new Error("Fleet dispatch requires Git handoff prepare adapter");
-            const artifact = await handoff.prepare({ taskId, item, snapshot });
-            if (pathClaims.some((job) => pathsOverlap(artifact.ownedPaths, job.ownedPaths))) continue;
-            const { workerId } = choice;
-            const agent = workerProviders ? workerProviders[workerId] : artifact.agent;
-            if (!isLoopProvider(agent)) throw new Error(`Invalid provider for worker ${workerId}`);
-            const job = await scheduleJob({ taskId, itemId: item.id, workerId, leadEpoch: epoch, expectedRevision: snapshot.revision, baseCommit: artifact.baseCommit, branch: artifact.branch, ownedPaths: artifact.ownedPaths, agent, idempotencyKey: randomUUID() });
-            active.push(job); reserved.add(item.id);
-            pathClaims.push({ ...job, ownedPaths: artifact.ownedPaths, state: JOB_STATUS.READY });
-            load.set(workerId, load.get(workerId) + 1);
-            onEvent({ type: LOOP_EVENT.JOB_SCHEDULED, taskId, itemId: item.id, assignmentId: job.assignmentId });
-          }
-          // The roster never changes during a run: with nothing in flight, an untakeable item stops the coordinator.
-          if (!active.length && unsatisfiable.length) throw noEligibleWorkerError(taskId, unsatisfiable);
-          if (active.length) {
-            for (const job of active) {
-              if (job.state !== JOB_STATUS.READY) { readySeen.delete(job.assignmentId); continue; }
-              if (!readySeen.has(job.assignmentId)) readySeen.set(job.assignmentId, Date.now());
-              if (Date.now() - readySeen.get(job.assignmentId) >= pickupTimeoutMs) {
-                await required(repository, "reconcileJob")({ assignmentId: job.assignmentId, leadEpoch: epoch, decision: JOB_STATUS.UNCERTAIN, idempotencyKey: randomUUID() });
-                return { status: LOOP_RUN_STATE.BLOCKED, taskId, reason: `Worker did not claim assignment ${job.assignmentId} within ${pickupTimeoutMs} ms` };
-              }
-            }
-            onEvent({ type: LOOP_EVENT.JOBS_ACTIVE, taskId, assignments: active.map((job) => job.assignmentId) });
-            await waitForChangeOrSleep(repository, { scope: WAIT_SCOPE.FLEET, timeoutMs: pollMs, signals: [signal, stopSignal] });
-            continue;
-          }
+        if ([NEXT_ACTION.BLOCKED, NEXT_ACTION.TERMINAL, NEXT_ACTION.COMPLETE].includes(kind)) return { status: kind, taskId, revision: run.snapshot.revision, nextAction: run.snapshot.nextAction };
+        if (run.turns >= limits.maxTurns) return { status: LOOP_RUN_STATE.PAUSED, taskId, reason: "turn limit reached", revision: run.snapshot.revision };
+        const before = digestJson({ revision: run.snapshot.revision, action: run.snapshot.nextAction });
+        if (kind === NEXT_ACTION.RUN_PHASE && run.snapshot.task.phase === PHASE.BUILD) {
+          const integrated = await reconcileAndIntegrate(run);
+          if (integrated.step === STEP.RETRY) continue;
+          if (integrated.step === STEP.RETURN) return integrated.result;
+          const scheduled = await scheduleReady(run, integrated.value);
+          if (scheduled.step === STEP.RETRY) continue;
+          if (scheduled.step === STEP.RETURN) return scheduled.result;
         }
-        if (typeof packet !== "function" || typeof driver !== "function") throw new Error("Fleet lead requires packet and driver adapters");
-        const prompt = await packet(snapshot, epoch);
-        if (typeof prompt !== "string" || !prompt) throw new Error("Empty fleet lead packet");
-        try { await driver({ taskId, snapshot, leadEpoch: epoch, prompt, timeoutMs: limits.turnTimeoutMs, signal }); }
-        catch (error) {
-          if (!leaseLost.aborted && cancelSignal?.aborted) return stopped("cancelled the in-flight lead turn");
-          throw error;
-        }
-        turns++;
-        const after = validateSnapshot(await readTask({ taskId }), taskId);
-        const nextSignal = digestJson({ revision: after.revision, action: after.nextAction });
-        stalls = nextSignal === before || nextSignal === lastSignal ? stalls + 1 : 0;
-        lastSignal = nextSignal;
-        if (stalls >= limits.maxStallTurns) return { status: LOOP_RUN_STATE.PAUSED, taskId, reason: `${stalls} lead turns without canonical progress`, revision: after.revision };
+        const turn = await leadTurn(run, before);
+        if (turn.step === STEP.RETURN) return turn.result;
       }
     });
   } finally {
