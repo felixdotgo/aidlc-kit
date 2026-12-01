@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node src/main.mjs",
     "migrate": "node src/migrate.mjs",
+    "contract": "node scripts/generate-contract.mjs",
     "test": "node --test test/*.test.mjs",
     "lint": "node -e \"const { readdirSync } = require('node:fs'); const { join } = require('node:path'); const { execFileSync } = require('node:child_process'); for (const file of readdirSync('src', { recursive: true }).filter((name) => name.endsWith('.mjs'))) execFileSync(process.execPath, ['--check', join('src', file)], { stdio: 'inherit' });\""
   },

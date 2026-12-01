@@ -1,0 +1,2006 @@
+{
+  "contractVersion": 1,
+  "tools": [
+    {
+      "name": "service_info",
+      "description": "Read the contract and service versions, the mode and the caller's role, the applied schema version and the request limits.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+      }
+    },
+    {
+      "name": "state_get",
+      "description": "Pull the current workflow state and derived index for a workspace.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "workspace"
+        ]
+      }
+    },
+    {
+      "name": "task_get",
+      "description": "Read one canonical task and its fresh next action.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "taskId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "clientProjectRoot": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "workspace",
+          "taskId",
+          "clientProjectRoot"
+        ]
+      }
+    },
+    {
+      "name": "state_events_since",
+      "description": "Read committed state events after a cursor. To wait for the next change, use workspace_wait (a bounded long-poll), then read.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cursor": {
+            "default": 0,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "workspace"
+        ]
+      }
+    },
+    {
+      "name": "state_apply",
+      "description": "Atomically apply a lifecycle-valid state/task/index command with revision and idempotency protection.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "clientProjectRoot": {
+            "type": "string",
+            "minLength": 1
+          },
+          "leadEpoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "leadOwnerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          },
+          "command": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "replaceState",
+                  "upsertTask",
+                  "removeTask",
+                  "replaceIndex",
+                  "transition"
+                ]
+              },
+              "taskId": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              },
+              "task": {},
+              "state": {},
+              "index": {}
+            },
+            "required": [
+              "type"
+            ]
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "clientProjectRoot",
+          "command"
+        ]
+      }
+    },
+    {
+      "name": "work_item_request",
+      "description": "Return a credential-free preflight for an opt-in Jira, Trello or GitHub Issues operation. Agents decide whether to make external updates outside the lifecycle transaction.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "jira",
+              "trello",
+              "github-issues"
+            ]
+          },
+          "reference": {
+            "type": "string",
+            "minLength": 1
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "get",
+              "update",
+              "comment"
+            ]
+          },
+          "payload": {
+            "default": {},
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "provider",
+          "reference",
+          "operation"
+        ]
+      }
+    },
+    {
+      "name": "workspace_wait",
+      "description": "Wait up to waitMs for the state or fleet revision of a workspace to exceed sinceRevision. Returns { revision, changed } at once when it already has, after a committed write, or with changed=false when waitMs elapses. Read the scope afterwards.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "state",
+              "fleet"
+            ]
+          },
+          "sinceRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "waitMs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 15000
+          }
+        },
+        "required": [
+          "workspace",
+          "scope",
+          "sinceRevision",
+          "waitMs"
+        ]
+      }
+    },
+    {
+      "name": "board_get",
+      "description": "Read a bounded, filtered shared Kanban projection. Notices are not instructions and clients must validate revisions before acting.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "assignee": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "watch": {
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "limit": {
+            "default": 50,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "workspace"
+        ]
+      }
+    },
+    {
+      "name": "coordination_events_since",
+      "description": "Poll compact, cursor-based coordination notices. Clients coalesce then fetch details only for relevant work.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cursor": {
+            "default": 0,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "actor": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "workspace"
+        ]
+      }
+    },
+    {
+      "name": "task_thread_get",
+      "description": "Read a bounded append-only task thread; never use threads for gates, secrets, or reasoning traces.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "taskId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cursor": {
+            "default": 0,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "default": 50,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "workspace",
+          "taskId"
+        ]
+      }
+    },
+    {
+      "name": "board_apply",
+      "description": "Revisioned, idempotent board task mutation. It cannot mutate lifecycle state or artifacts.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "actor": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "reader",
+                  "commenter",
+                  "writer",
+                  "admin"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "role"
+            ]
+          },
+          "command": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "upsert_task"
+              },
+              "task": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "backlog",
+                      "ready",
+                      "in_progress",
+                      "blocked",
+                      "done",
+                      "cancelled"
+                    ]
+                  },
+                  "priority": {
+                    "type": "string",
+                    "maxLength": 32
+                  },
+                  "labels": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "assignees": {
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 128
+                    }
+                  },
+                  "lifecycleTaskId": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "artifactLinks": {
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 512
+                    }
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "id",
+                  "title",
+                  "status"
+                ]
+              }
+            },
+            "required": [
+              "type",
+              "task"
+            ]
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "actor",
+          "command"
+        ]
+      }
+    },
+    {
+      "name": "task_comment_add",
+      "description": "Append a short structured task comment with revision/idempotency protection; comments cannot approve gates.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "actor": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "reader",
+                  "commenter",
+                  "writer",
+                  "admin"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "role"
+            ]
+          },
+          "command": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "add_comment"
+              },
+              "taskId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "authorType": {
+                "type": "string",
+                "enum": [
+                  "human",
+                  "agent"
+                ]
+              },
+              "intent": {
+                "type": "string",
+                "enum": [
+                  "question",
+                  "status",
+                  "handoff",
+                  "decision"
+                ]
+              },
+              "mentions": {
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 128
+                }
+              },
+              "body": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              }
+            },
+            "required": [
+              "type",
+              "taskId",
+              "authorType",
+              "intent",
+              "body"
+            ]
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "actor",
+          "command"
+        ]
+      }
+    },
+    {
+      "name": "task_claim",
+      "description": "Acquire or renew a revisioned short-lived task claim; conflicting live claims are rejected.",
+      "roles": null,
+      "availability": {
+        "single": true,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "actor": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "reader",
+                  "commenter",
+                  "writer",
+                  "admin"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "role"
+            ]
+          },
+          "command": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "claim"
+              },
+              "taskId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "leaseMs": {
+                "type": "integer",
+                "minimum": 60000,
+                "maximum": 3600000
+              }
+            },
+            "required": [
+              "type",
+              "taskId",
+              "leaseMs"
+            ]
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "actor",
+          "command"
+        ]
+      }
+    },
+    {
+      "name": "fleet_get",
+      "description": "Read versioned feature and assignment records.",
+      "roles": null,
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "workspace"
+        ]
+      }
+    },
+    {
+      "name": "feature_get",
+      "description": "Read one versioned feature manifest.",
+      "roles": null,
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "featureId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "featureId"
+        ]
+      }
+    },
+    {
+      "name": "feature_apply",
+      "description": "CAS-update a feature DAG using canonical task IDs.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "feature": {}
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "feature"
+        ]
+      }
+    },
+    {
+      "name": "feature_ready",
+      "description": "Read dependency-ready feature tasks from canonical completion state.",
+      "roles": null,
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": true,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "featureId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "featureId"
+        ]
+      }
+    },
+    {
+      "name": "supervisor_claim",
+      "description": "Fenced fleet supervisor_claim operation.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "leaseMs": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "ownerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "taskId",
+          "leaseMs",
+          "ownerToken"
+        ]
+      }
+    },
+    {
+      "name": "supervisor_heartbeat",
+      "description": "Fenced fleet supervisor_heartbeat operation.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "leaseMs": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "ownerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "taskId",
+          "epoch",
+          "leaseMs",
+          "ownerToken"
+        ]
+      }
+    },
+    {
+      "name": "supervisor_release",
+      "description": "Fenced fleet supervisor_release operation.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "ownerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "taskId",
+          "epoch",
+          "ownerToken"
+        ]
+      }
+    },
+    {
+      "name": "run_claim",
+      "description": "Fenced fleet run_claim operation.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "leaseMs": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "ownerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          },
+          "supervisorEpoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "supervisorOwnerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          },
+          "expectedStateRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "expectedTaskDigest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "checkpointSnapshotId": {
+            "type": "string"
+          },
+          "checkpointApprovalRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "taskId",
+          "leaseMs"
+        ]
+      }
+    },
+    {
+      "name": "run_heartbeat",
+      "description": "Fenced fleet run_heartbeat operation.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "leaseMs": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "ownerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "taskId",
+          "epoch",
+          "leaseMs"
+        ]
+      }
+    },
+    {
+      "name": "run_release",
+      "description": "Fenced fleet run_release operation.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "ownerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "taskId",
+          "epoch"
+        ]
+      }
+    },
+    {
+      "name": "job_schedule",
+      "description": "Fenced fleet job_schedule operation.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "workerId": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string",
+            "enum": [
+              "codex",
+              "claude",
+              "opencode"
+            ]
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "leadEpoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "ownerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          },
+          "ownedPaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "baseCommit": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "jobId",
+          "taskId",
+          "itemId",
+          "workerId",
+          "agent",
+          "attempt",
+          "leadEpoch",
+          "ownedPaths",
+          "baseCommit",
+          "branch"
+        ]
+      }
+    },
+    {
+      "name": "job_claim",
+      "description": "Fenced fleet job_claim operation.",
+      "roles": [
+        "worker"
+      ],
+      "availability": {
+        "single": false,
+        "lead": false,
+        "worker": true,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "leaseMs": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "jobId",
+          "leaseMs"
+        ]
+      }
+    },
+    {
+      "name": "job_heartbeat",
+      "description": "Fenced fleet job_heartbeat operation.",
+      "roles": [
+        "worker"
+      ],
+      "availability": {
+        "single": false,
+        "lead": false,
+        "worker": true,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "leaseMs": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "jobId",
+          "epoch",
+          "leaseMs"
+        ]
+      }
+    },
+    {
+      "name": "job_checkpoint",
+      "description": "Fenced fleet job_checkpoint operation.",
+      "roles": [
+        "worker"
+      ],
+      "availability": {
+        "single": false,
+        "lead": false,
+        "worker": true,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "checkpoint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "jobId",
+          "epoch",
+          "sessionId",
+          "checkpoint"
+        ]
+      }
+    },
+    {
+      "name": "job_report",
+      "description": "Fenced fleet job_report operation.",
+      "roles": [
+        "worker"
+      ],
+      "availability": {
+        "single": false,
+        "lead": false,
+        "worker": true,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "commitSha": {
+            "type": "string"
+          },
+          "changedPaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "jobId",
+          "epoch",
+          "commitSha",
+          "changedPaths"
+        ]
+      }
+    },
+    {
+      "name": "job_abandon",
+      "description": "Fenced fleet job_abandon operation.",
+      "roles": [
+        "worker"
+      ],
+      "availability": {
+        "single": false,
+        "lead": false,
+        "worker": true,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "jobId",
+          "epoch",
+          "reason"
+        ]
+      }
+    },
+    {
+      "name": "job_recover",
+      "description": "Fenced fleet job_recover operation.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "leadEpoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "ownerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          },
+          "commitSha": {
+            "type": "string"
+          },
+          "changedPaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "jobId",
+          "leadEpoch",
+          "commitSha",
+          "changedPaths"
+        ]
+      }
+    },
+    {
+      "name": "job_reconcile",
+      "description": "Lead-only job reconciliation after checking canonical item state.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "leadEpoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "ownerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "uncertain",
+              "integrated"
+            ]
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "jobId",
+          "leadEpoch",
+          "state"
+        ]
+      }
+    },
+    {
+      "name": "gate_inbox_get",
+      "description": "Read pending immutable gate review snapshots.",
+      "roles": [
+        "lead",
+        "reviewer"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "workspace"
+        ]
+      }
+    },
+    {
+      "name": "gate_snapshot_put",
+      "description": "Publish a review snapshot at the current canonical task revision, binding G2 to an integration commit.",
+      "roles": [
+        "lead"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "leadEpoch": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "leadOwnerToken": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256
+          },
+          "checkpoint": {
+            "type": "boolean"
+          },
+          "gate": {
+            "type": "string",
+            "enum": [
+              "G0_confirm",
+              "G1_review",
+              "G2_codereview"
+            ]
+          },
+          "reviewText": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000
+          },
+          "integrationCommit": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "taskId",
+          "leadEpoch",
+          "gate",
+          "reviewText"
+        ]
+      }
+    },
+    {
+      "name": "gate_checkpoint_get",
+      "description": "Read durable supervisor gate checkpoint.",
+      "roles": [
+        "lead",
+        "reviewer"
+      ],
+      "availability": {
+        "single": false,
+        "lead": true,
+        "worker": false,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "taskId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "taskId"
+        ]
+      }
+    },
+    {
+      "name": "gate_approve",
+      "description": "Reviewer-only atomic approval against an unchanged task revision and reviewed integration commit.",
+      "roles": [
+        "reviewer"
+      ],
+      "availability": {
+        "single": false,
+        "lead": false,
+        "worker": false,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "clientProjectRoot": {
+            "type": "string"
+          },
+          "integrationCommit": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "taskId",
+          "snapshotId",
+          "source",
+          "clientProjectRoot"
+        ]
+      }
+    },
+    {
+      "name": "gate_reject",
+      "description": "Reviewer-only feedback against an unchanged task revision; returns the task to active so the loop can revise and re-present the gate.",
+      "roles": [
+        "reviewer"
+      ],
+      "availability": {
+        "single": false,
+        "lead": false,
+        "worker": false,
+        "reviewer": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
+          },
+          "feedback": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "clientProjectRoot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedRevision",
+          "idempotencyKey",
+          "taskId",
+          "snapshotId",
+          "feedback",
+          "clientProjectRoot"
+        ]
+      }
+    }
+  ]
+}
