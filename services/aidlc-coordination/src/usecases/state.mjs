@@ -1,6 +1,7 @@
 /**
  * Canonical lifecycle state use cases written once over the StateTx port: read, event feed and the fenced apply script.
  */
+import { ValidationError } from "../errors.mjs";
 import { resolve } from "node:path";
 import { STATE_OPERATION, TASK_STATUS } from "../constants/index.mjs";
 import {
@@ -54,7 +55,7 @@ export const applyState = async (tx, input) => {
   if (fenced) {
     const fleet = await tx.lockFleet(workspace);
     verifyFence(fleet, command.taskId, leadEpoch, leadOwnerToken, await tx.now());
-    if (await tx.hasPendingGitOperation(workspace, command.taskId)) throw new Error(PENDING_GIT_OPERATION_MESSAGE);
+    if (await tx.hasPendingGitOperation(workspace, command.taskId)) throw new ValidationError(PENDING_GIT_OPERATION_MESSAGE);
   }
   await ensureWorkspace(tx, workspace);
   const row = await tx.lockWorkspace(workspace);

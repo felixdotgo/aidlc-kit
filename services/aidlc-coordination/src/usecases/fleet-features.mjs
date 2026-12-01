@@ -2,6 +2,7 @@
  * Feature and job reconciliation use cases written once over the FleetTx port. Each one reads the canonical lifecycle state and the
  * fleet record inside the same transaction, so a check and the write that depends on it cannot be separated by another writer.
  */
+import { NotFoundError, ValidationError } from "../errors.mjs";
 import { FLEET_COMMAND, ITEM_STATUS, JOB_STATUS, LOOP_ROLE, TASK_STATUS } from "../constants/index.mjs";
 import { emptyState } from "../lifecycle-core.mjs";
 import { featureReady, validateCanonicalFeature } from "../domain/fleet-commands.mjs";
@@ -36,7 +37,7 @@ export const applyFeature = async (tx, { workspace, expectedRevision, idempotenc
 export const readFeatureReady = async (tx, { workspace, featureId }) => {
   const current = await getFleet(tx, { workspace });
   const feature = current.fleet.features[featureId];
-  if (!feature) throw new Error(FEATURE_NOT_FOUND_MESSAGE);
+  if (!feature) throw new NotFoundError(FEATURE_NOT_FOUND_MESSAGE);
   const canonical = await canonicalSnapshot(tx, workspace);
   const completed = feature.tasks
     .filter((member) => canonical.state.tasks[member.id]?.status === TASK_STATUS.DONE || canonical.state.archive?.[member.id]?.status === TASK_STATUS.DONE)
@@ -49,7 +50,7 @@ const assertItemDone = async (tx, workspace, jobId) => {
   const job = (await getFleet(tx, { workspace })).fleet.jobs[jobId];
   const canonical = await canonicalSnapshot(tx, workspace);
   const item = job && canonical.state.tasks[job.taskId]?.tasks.find((candidate) => candidate.id === job.itemId);
-  if (item?.status !== ITEM_STATUS.DONE) throw new Error(ITEM_NOT_DONE_MESSAGE);
+  if (item?.status !== ITEM_STATUS.DONE) throw new ValidationError(ITEM_NOT_DONE_MESSAGE);
 };
 
 /** Lead-only job reconciliation: integrating a job first checks the canonical item state, then the command is applied. */

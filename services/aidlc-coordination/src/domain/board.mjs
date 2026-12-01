@@ -2,6 +2,7 @@
  * Pure coordination board rules: command validation and application on a board value.
  * No database, environment or ambient clock; time is injected as epoch milliseconds.
  */
+import { ValidationError } from "../errors.mjs";
 import {
   AUTHOR_TYPE,
   BOARD_COMMAND,
@@ -35,7 +36,7 @@ const forbidden = /(?:api[_-]?key|authorization|bearer\s+|password|secret)/i;
 export const text = (value, limit = 4096) => typeof value === "string" && Boolean(value.trim()) && value.length <= limit;
 
 const denySensitive = (value, label) => {
-  if (!text(value) || forbidden.test(value)) throw new Error(`${label} is required, bounded, and must not contain credentials`);
+  if (!text(value) || forbidden.test(value)) throw new ValidationError(`${label} is required, bounded, and must not contain credentials`);
 };
 
 /** Raised when a board write carries a stale workspace or task revision; carries the current snapshot. */
@@ -75,7 +76,7 @@ const upsertTask = (board, command, role, at, current) => {
     !text(task?.title, TASK_TITLE_MAX_CHARS) ||
     !statuses.has(task?.status)
   ) {
-    throw new Error("board write is not permitted or invalid");
+    throw new ValidationError("board write is not permitted or invalid");
   }
   const taskId = task.id;
   const previous = board.tasks[taskId];
@@ -100,7 +101,7 @@ const upsertTask = (board, command, role, at, current) => {
 
 const addComment = (board, command, actor, role, at) => {
   if (!COMMENTER_ROLES.includes(role) || !board.tasks[command.taskId] || !intents.has(command.intent) || !text(command.body, COMMENT_BODY_MAX_CHARS)) {
-    throw new Error("comment is not permitted or invalid");
+    throw new ValidationError("comment is not permitted or invalid");
   }
   denySensitive(command.body, "comment body");
   const taskId = command.taskId;
@@ -121,10 +122,10 @@ const addComment = (board, command, actor, role, at) => {
 
 const claimTask = (board, command, actor, role, at, now) => {
   const validLease = Number.isInteger(command.leaseMs) && command.leaseMs >= REMOTE_LEASE_MS.MIN && command.leaseMs <= REMOTE_LEASE_MS.MAX;
-  if (!WRITER_ROLES.includes(role) || !board.tasks[command.taskId] || !validLease) throw new Error("claim is not permitted or invalid");
+  if (!WRITER_ROLES.includes(role) || !board.tasks[command.taskId] || !validLease) throw new ValidationError("claim is not permitted or invalid");
   const taskId = command.taskId;
   const task = board.tasks[taskId];
-  if (task.claim && Date.parse(task.claim.expiresAt) > now && task.claim.actor !== actor) throw new Error("claim is held by another actor");
+  if (task.claim && Date.parse(task.claim.expiresAt) > now && task.claim.actor !== actor) throw new ValidationError("claim is held by another actor");
   task.claim = { actor, expiresAt: new Date(now + command.leaseMs).toISOString() };
   task.revision += 1;
   task.updatedAt = at;
@@ -143,6 +144,6 @@ export const applyBoardCommand = (board, command, actor, role, now = Date.now(),
   if (command.type === BOARD_COMMAND.UPSERT_TASK) outcome = upsertTask(next, command, role, at, current ?? { revision: undefined, board });
   else if (command.type === BOARD_COMMAND.ADD_COMMENT) outcome = addComment(next, command, actor, role, at);
   else if (command.type === BOARD_COMMAND.CLAIM) outcome = claimTask(next, command, actor, role, at, now);
-  else throw new Error("unsupported coordination command");
+  else throw new ValidationError("unsupported coordination command");
   return { board: next, taskId: outcome.taskId, type: outcome.type, at };
 };

@@ -3,7 +3,8 @@
  * No database, environment or ambient clock; time is injected (default Date.now).
  */
 import { createHash } from "node:crypto";
-import { nextAction } from "../lifecycle-core.mjs";
+import { ruleNextAction as nextAction } from "./core-rules.mjs";
+import { ForbiddenError, NotFoundError, ValidationError } from "../errors.mjs";
 import {
   EVIDENCE_KIND,
   EVIDENCE_RESULT,
@@ -60,18 +61,18 @@ export const validateFeature = (feature) => {
     feature.tasks.length > MAX_FEATURE_TASKS ||
     !branchName(feature.integrationBranch)
   )
-    throw new Error("invalid feature manifest");
+    throw new ValidationError("invalid feature manifest");
   const tasks = new Map();
   for (const task of feature.tasks) {
     if (!id(task?.id) || tasks.has(task.id) || !Array.isArray(task.dependsOn) || task.dependsOn.some((dependency) => !id(dependency)))
-      throw new Error("invalid or duplicate feature task");
+      throw new ValidationError("invalid or duplicate feature task");
     tasks.set(task.id, task);
   }
   const visiting = new Set(),
     visited = new Set();
   const visit = (taskId) => {
-    if (!tasks.has(taskId)) throw new Error(`unknown feature dependency: ${taskId}`);
-    if (visiting.has(taskId)) throw new Error("feature dependency cycle");
+    if (!tasks.has(taskId)) throw new ValidationError(`unknown feature dependency: ${taskId}`);
+    if (visiting.has(taskId)) throw new ValidationError("feature dependency cycle");
     if (visited.has(taskId)) return;
     visiting.add(taskId);
     for (const dependency of tasks.get(taskId).dependsOn) visit(dependency);
@@ -102,8 +103,8 @@ export const validateCanonicalFeature = (feature, state) => {
   const manifest = validateFeature(feature);
   for (const member of manifest.tasks) {
     const task = state.tasks?.[member.id];
-    if (!task) throw new Error(`feature task does not exist in canonical state: ${member.id}`);
-    if (task.featureId && task.featureId !== manifest.id) throw new Error(`task belongs to another feature: ${member.id}`);
+    if (!task) throw new ValidationError(`feature task does not exist in canonical state: ${member.id}`);
+    if (task.featureId && task.featureId !== manifest.id) throw new ValidationError(`task belongs to another feature: ${member.id}`);
   }
   return manifest;
 };
@@ -174,12 +175,12 @@ const isOwnerToken = (value) => typeof value === "string" && value.length >= OWN
 const COMMIT_SHA_PATTERN = /^[a-f0-9]{40}$/;
 
 const applyFeatureCommand = (state, c, { role, time }) => {
-  if (role !== LOOP_ROLE.LEAD) throw new Error("lead credential required");
+  if (role !== LOOP_ROLE.LEAD) throw new ForbiddenError("lead credential required");
   const feature = validateFeature(c.feature);
   for (const existing of Object.values(state.features)) {
     for (const member of existing.tasks) {
       if (existing.id !== feature.id && feature.tasks.some((task) => task.id === member.id)) {
-        throw new Error(`task already belongs to feature ${existing.id}`);
+        throw new ValidationError(`task already belongs to feature ${existing.id}`);
       }
     }
   }
@@ -189,7 +190,7 @@ const applyFeatureCommand = (state, c, { role, time }) => {
 };
 
 const applySupervisorClaim = (state, c, { actor, role, time }) => {
-  if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !validLease(c.leaseMs) || !isOwnerToken(c.ownerToken)) throw new Error("invalid supervisor claim");
+  if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !validLease(c.leaseMs) || !isOwnerToken(c.ownerToken)) throw new ValidationError("invalid supervisor claim");
   state.supervisors ??= {};
   const old = state.supervisors[c.taskId];
   const lead = state.leads[c.taskId];
@@ -206,21 +207,21 @@ const applySupervisorClaim = (state, c, { actor, role, time }) => {
 };
 
 const applySupervisorLease = (state, c, { actor, role, time }) => {
-  if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !Number.isInteger(c.epoch)) throw new Error("invalid supervisor mutation");
+  if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !Number.isInteger(c.epoch)) throw new ValidationError("invalid supervisor mutation");
   const supervisor = requireSupervisor(state, c.taskId, actor, c.epoch, time, c.ownerToken);
   if (c.type === FLEET_COMMAND.SUPERVISOR_HEARTBEAT) {
-    if (!validLease(c.leaseMs)) throw new Error("invalid lease duration");
+    if (!validLease(c.leaseMs)) throw new ValidationError("invalid lease duration");
     supervisor.expiresAt = iso(time + c.leaseMs);
   } else supervisor.expiresAt = iso(time);
 };
 
 const applyRunClaim = (state, c, { actor, role, time }) => {
-  if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !validLease(c.leaseMs)) throw new Error("invalid lead claim");
-  if (c.ownerToken !== undefined && !isOwnerToken(c.ownerToken)) throw new Error("invalid owner token");
+  if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !validLease(c.leaseMs)) throw new ValidationError("invalid lead claim");
+  if (c.ownerToken !== undefined && !isOwnerToken(c.ownerToken)) throw new ValidationError("invalid owner token");
   const supervisor = state.supervisors?.[c.taskId];
   if (supervisor) {
     requireSupervisor(state, c.taskId, actor, c.supervisorEpoch, time, c.supervisorOwnerToken);
-    if (typeof c.ownerToken !== "string" || c.ownerToken.length < OWNER_TOKEN_LENGTH.MIN) throw new Error("supervised run requires a secret owner token");
+    if (typeof c.ownerToken !== "string" || c.ownerToken.length < OWNER_TOKEN_LENGTH.MIN) throw new ValidationError("supervised run requires a secret owner token");
   }
   const old = state.leads[c.taskId];
   if (old && Date.parse(old.expiresAt) > time) throw new FleetConflict("lead claim is held");
@@ -248,10 +249,10 @@ const applyRunClaim = (state, c, { actor, role, time }) => {
 };
 
 const applyRunLease = (state, c, { actor, role, time }) => {
-  if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !Number.isInteger(c.epoch)) throw new Error("invalid lead mutation");
+  if (role !== LOOP_ROLE.LEAD || !id(c.taskId) || !Number.isInteger(c.epoch)) throw new ValidationError("invalid lead mutation");
   const lead = requireLead(state, c.taskId, actor, c.epoch, time, c.ownerToken);
   if (c.type === FLEET_COMMAND.RUN_HEARTBEAT) {
-    if (!validLease(c.leaseMs)) throw new Error("invalid lease duration");
+    if (!validLease(c.leaseMs)) throw new ValidationError("invalid lease duration");
     lead.expiresAt = iso(time + c.leaseMs);
   } else lead.expiresAt = iso(time);
 };
@@ -271,7 +272,7 @@ const validScheduleInput = (c) =>
   branchName(c.branch);
 
 const applyJobSchedule = (state, c, { actor, role, time }) => {
-  if (role !== LOOP_ROLE.LEAD || !validScheduleInput(c)) throw new Error("invalid job schedule");
+  if (role !== LOOP_ROLE.LEAD || !validScheduleInput(c)) throw new ValidationError("invalid job schedule");
   requireLead(state, c.taskId, actor, c.leadEpoch, time, c.ownerToken);
   if (state.jobs[c.jobId]) throw new FleetConflict("job ID already exists");
   const priorJobs = Object.values(state.jobs).filter((job) => job.taskId === c.taskId && job.itemId === c.itemId);
@@ -302,9 +303,9 @@ const applyJobSchedule = (state, c, { actor, role, time }) => {
 };
 
 const applyJobClaim = (state, c, { actor, role, time }) => {
-  if (role !== LOOP_ROLE.WORKER || !id(c.jobId) || !validLease(c.leaseMs)) throw new Error("invalid job claim");
+  if (role !== LOOP_ROLE.WORKER || !id(c.jobId) || !validLease(c.leaseMs)) throw new ValidationError("invalid job claim");
   const job = state.jobs[c.jobId];
-  if (!job || job.workerId !== actor) throw new Error("job is not assigned to worker");
+  if (!job || job.workerId !== actor) throw new ValidationError("job is not assigned to worker");
   const lead = state.leads[job.taskId];
   if (!lead || lead.epoch !== job.leadEpoch || Date.parse(lead.expiresAt) <= time) throw new FleetConflict("stale or expired lead claim");
   verifyBoundSupervisor(state, lead, time);
@@ -327,7 +328,7 @@ const recordJobCheckpoint = (job, c) => {
     typeof c.checkpoint !== "string" ||
     c.checkpoint.length > JOB_CHECKPOINT_MAX_CHARS
   ) {
-    throw new Error("invalid job checkpoint");
+    throw new ValidationError("invalid job checkpoint");
   }
   if (job.sessionId && job.sessionId !== c.sessionId) throw new FleetConflict("job session cannot change within a leased attempt");
   job.sessionId = c.sessionId;
@@ -335,7 +336,7 @@ const recordJobCheckpoint = (job, c) => {
 };
 
 const recordJobAbandon = (job, c, time) => {
-  if (typeof c.reason !== "string" || !c.reason.trim() || c.reason.length > JOB_REASON_MAX_CHARS) throw new Error("invalid abandonment reason");
+  if (typeof c.reason !== "string" || !c.reason.trim() || c.reason.length > JOB_REASON_MAX_CHARS) throw new ValidationError("invalid abandonment reason");
   job.state = JOB_STATUS.UNCERTAIN;
   job.uncertainAt = iso(time);
   job.report = { reason: c.reason, reportedAt: iso(time) };
@@ -343,7 +344,7 @@ const recordJobAbandon = (job, c, time) => {
 };
 
 const recordJobReport = (job, c, time) => {
-  if (!COMMIT_SHA_PATTERN.test(c.commitSha) || !validChangedPaths(job, c.changedPaths)) throw new Error("invalid or out-of-scope job report");
+  if (!COMMIT_SHA_PATTERN.test(c.commitSha) || !validChangedPaths(job, c.changedPaths)) throw new ValidationError("invalid or out-of-scope job report");
   job.report = {
     commitSha: c.commitSha,
     changedPaths: c.changedPaths,
@@ -355,12 +356,12 @@ const recordJobReport = (job, c, time) => {
 };
 
 const applyJobWorkerMutation = (state, c, { actor, role, time }) => {
-  if (role !== LOOP_ROLE.WORKER || !id(c.jobId) || !Number.isInteger(c.epoch)) throw new Error("invalid job mutation");
+  if (role !== LOOP_ROLE.WORKER || !id(c.jobId) || !Number.isInteger(c.epoch)) throw new ValidationError("invalid job mutation");
   const job = requireJob(state, c.jobId, actor, c.epoch, time);
   const lead = state.leads[job.taskId];
   if (!lead || lead.epoch !== job.leadEpoch || Date.parse(lead.expiresAt) <= time) throw new FleetConflict("stale or expired lead claim");
   if (c.type === FLEET_COMMAND.JOB_HEARTBEAT) {
-    if (!validLease(c.leaseMs)) throw new Error("invalid lease duration");
+    if (!validLease(c.leaseMs)) throw new ValidationError("invalid lease duration");
     job.expiresAt = iso(time + c.leaseMs);
   } else if (c.type === FLEET_COMMAND.JOB_CHECKPOINT) recordJobCheckpoint(job, c);
   else if (c.type === FLEET_COMMAND.JOB_ABANDON) recordJobAbandon(job, c, time);
@@ -368,12 +369,12 @@ const applyJobWorkerMutation = (state, c, { actor, role, time }) => {
 };
 
 const applyJobRecover = (state, c, { actor, role, time }) => {
-  if (role !== LOOP_ROLE.LEAD || !id(c.jobId)) throw new Error("invalid job recovery");
+  if (role !== LOOP_ROLE.LEAD || !id(c.jobId)) throw new ValidationError("invalid job recovery");
   const job = state.jobs[c.jobId];
-  if (!job) throw new Error("unknown job");
+  if (!job) throw new NotFoundError("unknown job");
   requireLead(state, job.taskId, actor, c.leadEpoch, time, c.ownerToken);
   if (![JOB_STATUS.UNCERTAIN, JOB_STATUS.READY].includes(job.state)) throw new FleetConflict("job is not awaiting recovery");
-  if (!COMMIT_SHA_PATTERN.test(c.commitSha) || !validChangedPaths(job, c.changedPaths)) throw new Error("invalid or out-of-scope recovered commit");
+  if (!COMMIT_SHA_PATTERN.test(c.commitSha) || !validChangedPaths(job, c.changedPaths)) throw new ValidationError("invalid or out-of-scope recovered commit");
   job.leadEpoch = c.leadEpoch;
   job.report = {
     commitSha: c.commitSha,
@@ -389,15 +390,15 @@ const applyJobRecover = (state, c, { actor, role, time }) => {
 const RECONCILE_TARGETS = [JOB_STATUS.READY, JOB_STATUS.UNCERTAIN, JOB_STATUS.INTEGRATED];
 
 const applyJobReconcile = (state, c, { actor, role, time }) => {
-  if (role !== LOOP_ROLE.LEAD || !id(c.jobId) || !RECONCILE_TARGETS.includes(c.state)) throw new Error("invalid job reconciliation");
+  if (role !== LOOP_ROLE.LEAD || !id(c.jobId) || !RECONCILE_TARGETS.includes(c.state)) throw new ValidationError("invalid job reconciliation");
   const job = state.jobs[c.jobId];
-  if (!job) throw new Error("unknown job");
+  if (!job) throw new NotFoundError("unknown job");
   requireLead(state, job.taskId, actor, c.leadEpoch, time, c.ownerToken);
   if (c.state === JOB_STATUS.INTEGRATED && (job.state !== JOB_STATUS.REPORTED || !job.report?.commitSha || job.leadEpoch !== c.leadEpoch)) {
-    throw new Error("only a current-epoch reported commit may be integrated");
+    throw new ValidationError("only a current-epoch reported commit may be integrated");
   }
   if (c.state === JOB_STATUS.READY) {
-    if (job.state !== JOB_STATUS.UNCERTAIN) throw new Error("only an uncertain job may be retried");
+    if (job.state !== JOB_STATUS.UNCERTAIN) throw new ValidationError("only an uncertain job may be retried");
     job.leadEpoch = c.leadEpoch;
     job.sessionId = null;
     job.checkpoint = null;
@@ -433,7 +434,7 @@ export const applyFleetCommand = (before, command, actor, role, time = now()) =>
   const state = copy(before);
   const c = command ?? {};
   const handler = FLEET_COMMAND_HANDLERS.get(c.type);
-  if (!handler) throw new Error("unsupported fleet command");
+  if (!handler) throw new ValidationError("unsupported fleet command");
   handler(state, c, { actor, role, time });
   return state;
 };
@@ -441,7 +442,7 @@ export const applyFleetCommand = (before, command, actor, role, time = now()) =>
 /** Validate the identity and revision preconditions of a fleet mutation. */
 export const validateMutation = (workspace, revision, key, actor, role) => {
   if (!id(workspace) || !Number.isInteger(revision) || revision < 0 || !id(key) || !id(actor) || ![LOOP_ROLE.LEAD, LOOP_ROLE.WORKER].includes(role))
-    throw new Error("invalid fleet mutation precondition");
+    throw new ValidationError("invalid fleet mutation precondition");
 };
 /** Copy of a fleet record with every owner token hash removed. */
 export const publicFleet = (input) => {
@@ -539,7 +540,7 @@ export const gitIntent = (input) => {
     !/^[a-f0-9]{40}$/.test(newOid ?? "") ||
     oldOid === newOid
   )
-    throw new Error("invalid Git operation intent");
+    throw new ValidationError("invalid Git operation intent");
   return { workspace, taskId, epoch, ownerToken, operationId, ref, oldOid, newOid };
 };
 /** Require a supervisor-bound live lead lease (with a safety margin) for a Git operation; time is injectable (epoch ms). */
@@ -581,13 +582,13 @@ export const fleetRevisionConflict = (current) => new FleetConflict("fleet revis
 
 /** Validate a Git operation lookup request. */
 export const assertGitLookup = ({ workspace, operationId }) => {
-  if (!id(workspace) || !id(operationId)) throw new Error("invalid Git operation lookup");
+  if (!id(workspace) || !id(operationId)) throw new ValidationError("invalid Git operation lookup");
 };
 
 /** Validate a Git fence request (identity fields and callback). */
 export const assertGitFenceRequest = ({ workspace, taskId, epoch, ownerToken, operationId }, callback) => {
   if (!id(workspace) || !id(taskId) || !Number.isInteger(epoch) || typeof ownerToken !== "string" || !id(operationId) || typeof callback !== "function") {
-    throw new Error("invalid Git fence request");
+    throw new ValidationError("invalid Git fence request");
   }
 };
 

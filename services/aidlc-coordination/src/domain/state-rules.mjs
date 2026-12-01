@@ -5,7 +5,15 @@
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { hasCurrentBuildApproval, nextAction, stampLegacyG2Waits, transitionDiagnostics, transitionTask, validateState } from "../lifecycle-core.mjs";
+import {
+  ruleHasCurrentBuildApproval as hasCurrentBuildApproval,
+  ruleNextAction as nextAction,
+  ruleStampLegacyG2Waits as stampLegacyG2Waits,
+  ruleTransitionDiagnostics as transitionDiagnostics,
+  ruleTransitionTask as transitionTask,
+  ruleValidateState as validateState,
+} from "./core-rules.mjs";
+import { ForbiddenError, ValidationError } from "../errors.mjs";
 import {
   DIAGNOSTIC_LEVEL,
   EVIDENCE_KIND,
@@ -36,13 +44,13 @@ export const FINGERPRINT_STATUS = Object.freeze({ MATCH: "match", NEW: "new" });
 /** Classify the stored fingerprint digest (undefined when absent) against the current digest; throws on mismatch. */
 export const classifyFingerprint = (existingDigest, digest) => {
   if (existingDigest === undefined) return FINGERPRINT_STATUS.NEW;
-  if (existingDigest !== digest) throw new Error(FINGERPRINT_MISMATCH_MESSAGE);
+  if (existingDigest !== digest) throw new ValidationError(FINGERPRINT_MISMATCH_MESSAGE);
   return FINGERPRINT_STATUS.MATCH;
 };
 
 /** Reject an unseen authenticated key that was already used by an unauthenticated (legacy) request. */
 export const assertNotLegacyKey = (legacyKeyExists) => {
-  if (legacyKeyExists) throw new Error(LEGACY_KEY_MESSAGE);
+  if (legacyKeyExists) throw new ValidationError(LEGACY_KEY_MESSAGE);
 };
 
 // Rows persisted by a pre-v4 service are the only trusted source of legacy G2 stamps; the stamp
@@ -63,7 +71,7 @@ const assertMarkersUnchanged = (before, after) => {
   for (const [taskId, current] of Object.entries(after.tasks ?? {})) {
     const marker = current?.legacyG2Wait;
     if (marker !== undefined && !same(marker, before.tasks?.[taskId]?.legacyG2Wait)) {
-      throw new Error(`Task ${taskId} legacy G2 wait marker is migration-owned and cannot be created or changed by a client`);
+      throw new ValidationError(`Task ${taskId} legacy G2 wait marker is migration-owned and cannot be created or changed by a client`);
     }
   }
 };
@@ -96,31 +104,31 @@ const assertWaitingTaskIntegrity = (taskId, previous, current, appended) => {
   if (!leftWait) {
     // Readiness-bearing state is frozen while a task waits at a gate; only evidence may be appended.
     if (!same(withoutVolatile(current), withoutVolatile(previous))) {
-      throw new Error(`Task ${taskId} is frozen while waiting at ${previous.gate}; only evidence may be appended`);
+      throw new ValidationError(`Task ${taskId} is frozen while waiting at ${previous.gate}; only evidence may be appended`);
     }
     return;
   }
   // Mirrors the local CLI recovery for an invalid wait at the gateless wrap phase; it flips only the status and is not a human approval.
   if (isGatelessWrapRecovery(previous, current)) {
-    if (!same(withoutVolatile(current), withoutVolatile(previous))) throw new Error(`Task ${taskId} gateless wrap recovery may only return the wait to active`);
+    if (!same(withoutVolatile(current), withoutVolatile(previous))) throw new ValidationError(`Task ${taskId} gateless wrap recovery may only return the wait to active`);
     return;
   }
   const approved = appended.some((item) => isSourcedApproval(item, previous.gate));
   const cancelled = appended.some((item) => isAuditedCancellation(item, previous.gate));
   if (!approved && !cancelled && !isSourcedClosure(current) && !isSourcedHandoff(current)) {
-    throw new Error(`Task ${taskId} cannot leave ${previous.gate} without a same-gate approval, audited cancellation, or sourced closure/handoff record`);
+    throw new ValidationError(`Task ${taskId} cannot leave ${previous.gate} without a same-gate approval, audited cancellation, or sourced closure/handoff record`);
   }
 };
 
 const assertTaskIntegrity = (taskId, previous, current) => {
   if (!current) {
-    if (previous.status === TASK_STATUS.BLOCKED_ON_USER) throw new Error(`Task ${taskId} cannot be removed while waiting at ${previous.gate}`);
+    if (previous.status === TASK_STATUS.BLOCKED_ON_USER) throw new ValidationError(`Task ${taskId} cannot be removed while waiting at ${previous.gate}`);
     return;
   }
   const priorEvidence = Array.isArray(previous.evidence) ? previous.evidence : [];
   const currentEvidence = Array.isArray(current.evidence) ? current.evidence : [];
   if (currentEvidence.length < priorEvidence.length || !same(currentEvidence.slice(0, priorEvidence.length), priorEvidence)) {
-    throw new Error(`Task ${taskId} evidence history is append-only`);
+    throw new ValidationError(`Task ${taskId} evidence history is append-only`);
   }
   if (previous.status !== TASK_STATUS.BLOCKED_ON_USER) return;
   assertWaitingTaskIntegrity(taskId, previous, current, currentEvidence.slice(priorEvidence.length));
@@ -144,7 +152,7 @@ export const mutationResult = (before, state, index, touchedTaskIds = []) => {
   for (const taskId of touchedTaskIds) {
     const task = state.tasks?.[taskId];
     if (task?.status === TASK_STATUS.BLOCKED_ON_USER && nextAction(task).classification !== NEXT_ACTION.AWAIT_USER)
-      throw new Error(`Task ${taskId} cannot enter or hold blocked_on_user unless its gate wait is valid and ready`);
+      throw new ValidationError(`Task ${taskId} cannot enter or hold blocked_on_user unless its gate wait is valid and ready`);
   }
   return { state, index, touchedTaskIds };
 };
@@ -153,7 +161,7 @@ export const rejectLeadApprovals = (before, after) => {
   for (const [taskId, task] of Object.entries(after.tasks ?? {})) {
     const prior = before.tasks?.[taskId]?.evidence ?? [];
     const appended = (task.evidence ?? []).slice(prior.length).filter((item) => item.kind === EVIDENCE_KIND.APPROVAL);
-    if (appended.some((item) => item.result === EVIDENCE_RESULT.PASS)) throw new Error("lead credential cannot record human gate approval");
+    if (appended.some((item) => item.result === EVIDENCE_RESULT.PASS)) throw new ForbiddenError("lead credential cannot record human gate approval");
     if (
       appended.length &&
       !(
@@ -167,7 +175,7 @@ export const rejectLeadApprovals = (before, after) => {
         task.status === TASK_STATUS.ACTIVE
       )
     )
-      throw new Error("lead credential cannot record gate approval evidence");
+      throw new ForbiddenError("lead credential cannot record gate approval evidence");
   }
 };
 const SMALL_TRACK_REFUSED_MESSAGE = "fleet tasks cannot use the small track; create the task without --small, or write it without a track";
@@ -176,7 +184,7 @@ export const assertLeadTransitions = (before, after) => {
   for (const [taskId, task] of Object.entries(after.tasks ?? {})) {
     const previous = before.tasks?.[taskId];
     // Only tasks this write creates or changes are checked, so a stale non-standard task cannot block writes to others.
-    if ((!previous || !same(task, previous)) && task.track !== undefined && task.track !== TASK_TRACK.STANDARD) throw new Error(SMALL_TRACK_REFUSED_MESSAGE);
+    if ((!previous || !same(task, previous)) && task.track !== undefined && task.track !== TASK_TRACK.STANDARD) throw new ValidationError(SMALL_TRACK_REFUSED_MESSAGE);
     if (!previous) {
       if (
         task.phase !== PHASE.CLARIFY ||
@@ -184,7 +192,7 @@ export const assertLeadTransitions = (before, after) => {
         task.status !== TASK_STATUS.ACTIVE ||
         task.evidence.some((item) => item.kind === EVIDENCE_KIND.APPROVAL)
       )
-        throw new Error("new fleet task must start active at G0 without approvals");
+        throw new ValidationError("new fleet task must start active at G0 without approvals");
       continue;
     }
     if (task.phase === previous.phase) continue;
@@ -210,10 +218,10 @@ export const assertLeadTransitions = (before, after) => {
         .some((item) => item.kind === EVIDENCE_KIND.APPROVAL && item.gate === GATE.G1_REVIEW && item.result === EVIDENCE_RESULT.FAIL)
     )
       continue;
-    throw new Error(`lead credential cannot change phase ${previous.phase} to ${task.phase}; human gate approval is required`);
+    throw new ForbiddenError(`lead credential cannot change phase ${previous.phase} to ${task.phase}; human gate approval is required`);
   }
   for (const [taskId, previous] of Object.entries(before.tasks ?? {}))
-    if (!after.tasks?.[taskId] && !TERMINAL_TASK_STATUSES.includes(previous.status)) throw new Error("active fleet task cannot be removed");
+    if (!after.tasks?.[taskId] && !TERMINAL_TASK_STATUSES.includes(previous.status)) throw new ValidationError("active fleet task cannot be removed");
 };
 
 /** Raised when the expected revision is stale; carries the current snapshot. */
@@ -227,58 +235,58 @@ export class RevisionConflict extends Error {
 
 /** Apply one typed state command to a snapshot without touching it; returns { state, index, touchedTaskIds }. */
 export const applyStateCommand = (current, command) => {
-  if (!command || typeof command !== "object" || typeof command.type !== "string") throw new Error("state.apply requires a typed command");
+  if (!command || typeof command !== "object" || typeof command.type !== "string") throw new ValidationError("state.apply requires a typed command");
   const state = structuredClone(current.state);
   let index = structuredClone(current.index);
   if (command.type === STATE_COMMAND.REPLACE_STATE) {
-    if (!command.state || typeof command.state !== "object" || Array.isArray(command.state)) throw new Error("replaceState requires an object state");
+    if (!command.state || typeof command.state !== "object" || Array.isArray(command.state)) throw new ValidationError("replaceState requires an object state");
     const nextState = structuredClone(command.state);
     return mutationResult(current.state, nextState, index, [...new Set([...Object.keys(current.state.tasks ?? {}), ...Object.keys(nextState.tasks ?? {})])]);
   }
   if (command.type === STATE_COMMAND.UPSERT_TASK) {
     if (typeof command.taskId !== "string" || !command.taskId || !command.task || typeof command.task !== "object" || Array.isArray(command.task))
-      throw new Error("upsertTask requires taskId and task");
+      throw new ValidationError("upsertTask requires taskId and task");
     state.tasks ??= {};
     state.tasks[command.taskId] = structuredClone(command.task);
     index = { ...index, taskIds: Object.keys(state.tasks).sort() };
     return mutationResult(current.state, state, index, [command.taskId]);
   }
   if (command.type === STATE_COMMAND.REMOVE_TASK) {
-    if (typeof command.taskId !== "string" || !command.taskId) throw new Error("removeTask requires taskId");
+    if (typeof command.taskId !== "string" || !command.taskId) throw new ValidationError("removeTask requires taskId");
     delete state.tasks?.[command.taskId];
     index = { ...index, taskIds: Object.keys(state.tasks ?? {}).sort() };
     return mutationResult(current.state, state, index, [command.taskId]);
   }
   if (command.type === STATE_COMMAND.TRANSITION) {
-    if (typeof command.taskId !== "string" || typeof command.target !== "string") throw new Error("transition requires taskId and target");
+    if (typeof command.taskId !== "string" || typeof command.target !== "string") throw new ValidationError("transition requires taskId and target");
     transitionTask(state, command.taskId, command.target);
     index = { ...index, taskIds: Object.keys(state.tasks ?? {}).sort() };
     return mutationResult(current.state, state, index, [command.taskId]);
   }
   if (command.type === STATE_COMMAND.REPLACE_INDEX) {
-    if (!command.index || typeof command.index !== "object" || Array.isArray(command.index)) throw new Error("replaceIndex requires an object index");
+    if (!command.index || typeof command.index !== "object" || Array.isArray(command.index)) throw new ValidationError("replaceIndex requires an object index");
     return mutationResult(current.state, state, structuredClone(command.index));
   }
-  throw new Error(`Unsupported state command: ${command.type}`);
+  throw new ValidationError(`Unsupported state command: ${command.type}`);
 };
 
 /** Validate the arguments of a state.apply call; throws the same messages for every adapter. */
 export const assertApplyPreconditions = (expectedRevision, idempotencyKey, clientProjectRoot) => {
-  if (!Number.isInteger(expectedRevision) || expectedRevision < 0) throw new Error("expectedRevision must be a non-negative integer");
-  if (typeof idempotencyKey !== "string" || !idempotencyKey.trim()) throw new Error("idempotencyKey is required");
+  if (!Number.isInteger(expectedRevision) || expectedRevision < 0) throw new ValidationError("expectedRevision must be a non-negative integer");
+  if (typeof idempotencyKey !== "string" || !idempotencyKey.trim()) throw new ValidationError("idempotencyKey is required");
   if (typeof clientProjectRoot !== "string" || !clientProjectRoot.trim() || !isAbsolute(clientProjectRoot))
-    throw new Error("clientProjectRoot must be an absolute path");
+    throw new ValidationError("clientProjectRoot must be an absolute path");
 };
 
 /** Validate the idempotency key of a gate snapshot publication. */
 export const assertSnapshotPreconditions = (idempotencyKey) => {
-  if (typeof idempotencyKey !== "string" || !idempotencyKey.trim()) throw new Error("idempotencyKey is required");
+  if (typeof idempotencyKey !== "string" || !idempotencyKey.trim()) throw new ValidationError("idempotencyKey is required");
 };
 
 /** Validate the arguments of a gate decision (`approval` or `rejection`). */
 export const assertGateDecisionPreconditions = (idempotencyKey, clientProjectRoot, decision) => {
   if (typeof idempotencyKey !== "string" || !idempotencyKey.trim() || typeof clientProjectRoot !== "string" || !isAbsolute(clientProjectRoot)) {
-    throw new Error(`invalid ${decision} precondition`);
+    throw new ValidationError(`invalid ${decision} precondition`);
   }
 };
 

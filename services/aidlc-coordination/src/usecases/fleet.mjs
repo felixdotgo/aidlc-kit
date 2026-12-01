@@ -1,6 +1,7 @@
 /**
  * Fleet use cases written once over the FleetTx port: lease and job mutations, Git operation intents and fenced Git callbacks.
  */
+import { ValidationError } from "../errors.mjs";
 import { GIT_OPERATION_STATUS, isId } from "../constants/index.mjs";
 import {
   GIT_FENCE_MARGIN_MS,
@@ -48,7 +49,7 @@ const fleetAuditEvent = (workspace, command, audit, revision, time) => ({
 
 /** Public fleet view of a workspace. */
 export const getFleet = async (tx, { workspace }) => {
-  if (!isId(workspace)) throw new Error(INVALID_WORKSPACE_MESSAGE);
+  if (!isId(workspace)) throw new ValidationError(INVALID_WORKSPACE_MESSAGE);
   await ensureFleet(tx, workspace);
   const current = await tx.readFleetView(workspace);
   return { ...current, fleet: publicFleet(current.fleet) };
@@ -126,7 +127,7 @@ export const withGitFence = async (tx, { workspace, taskId, epoch, ownerToken, o
     },
   });
   await assertValid();
-  if (!complete) throw new Error(GIT_CALLBACK_INCOMPLETE_MESSAGE);
+  if (!complete) throw new ValidationError(GIT_CALLBACK_INCOMPLETE_MESSAGE);
   await tx.completeGitOperation(workspace, operationId);
   return result;
 };

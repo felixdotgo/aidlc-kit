@@ -2,6 +2,7 @@
  * Named queries on the canonical state tables (state_workspaces, state_gate_checkpoints, state_gate_snapshots)
  * for callers that do not own those tables, such as the fleet adapters. The state adapters reuse them too.
  */
+import { ValidationError } from "../errors.mjs";
 import { GATE_CHECKPOINT_STATUS } from "../constants/index.mjs";
 
 /** SQLite: revision and state JSON of a workspace, or undefined. */
@@ -22,7 +23,7 @@ export const sqliteConsumeCheckpoint = (db, workspace, taskId, checkpointId, fai
     .run(workspace, taskId, checkpointId);
   if (changed.changes) return;
   const cp = db.prepare("SELECT snapshot_id,status FROM state_gate_checkpoints WHERE workspace=? AND task_id=?").get(workspace, taskId);
-  if (!cp || cp.snapshot_id !== checkpointId || cp.status !== GATE_CHECKPOINT_STATUS.CONSUMED) throw new Error(failureMessage);
+  if (!cp || cp.snapshot_id !== checkpointId || cp.status !== GATE_CHECKPOINT_STATUS.CONSUMED) throw new ValidationError(failureMessage);
 };
 
 /** PostgreSQL: revision and state of a workspace without locking, or undefined. */
@@ -54,5 +55,5 @@ export const postgresConsumeCheckpoint = async (client, workspace, taskId, check
   );
   if (changed.rowCount) return;
   const cp = (await client.query("SELECT snapshot_id,status FROM state_gate_checkpoints WHERE workspace=$1 AND task_id=$2", [workspace, taskId])).rows[0];
-  if (!cp || cp.snapshot_id !== checkpointId || cp.status !== GATE_CHECKPOINT_STATUS.CONSUMED) throw new Error(failureMessage);
+  if (!cp || cp.snapshot_id !== checkpointId || cp.status !== GATE_CHECKPOINT_STATUS.CONSUMED) throw new ValidationError(failureMessage);
 };

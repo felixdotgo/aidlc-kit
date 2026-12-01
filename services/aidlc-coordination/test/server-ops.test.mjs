@@ -3,13 +3,14 @@ import test from "node:test";
 import { buildServer, createApp } from "../src/server.mjs";
 import { providerPreflight } from "../src/providers.mjs";
 import { RevisionConflict } from "../src/repository.mjs";
+import { NotFoundError } from "../src/errors.mjs";
 import { SERVICE_ERROR_CODE, WORK_ITEM_PROVIDER } from "../src/constants/index.mjs";
 import { startService } from "./service-process.mjs";
 import { readFileSync } from "node:fs";
 
 const failingRepository = {
   get: async () => {
-    throw new Error("task not found: secret-payload-should-not-be-in-args-log");
+    throw new NotFoundError("task not found: secret-payload-should-not-be-in-args-log");
   },
   apply: async () => {
     throw new RevisionConflict({ revision: 4 });

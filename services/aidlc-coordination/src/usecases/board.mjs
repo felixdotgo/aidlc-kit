@@ -1,6 +1,7 @@
 /**
  * Coordination board use cases written once over the BoardTx port: reads, event feed and the revisioned apply script.
  */
+import { NotFoundError, ValidationError } from "../errors.mjs";
 import { BOARD_EVENT, PAGE_LIMIT } from "../constants/index.mjs";
 import {
   BOARD_PRECONDITION_ERROR,
@@ -34,7 +35,7 @@ export const getBoard = async (tx, { workspace, filters }) => {
 export const getThread = async (tx, { workspace, taskId, cursor, limit }) => {
   await ensureBoard(tx, workspace);
   const current = await tx.readBoard(workspace);
-  if (!current.board.tasks[taskId]) throw new Error(TASK_NOT_FOUND_MESSAGE);
+  if (!current.board.tasks[taskId]) throw new NotFoundError(TASK_NOT_FOUND_MESSAGE);
   return {
     revision: current.revision,
     task: current.board.tasks[taskId],
@@ -61,7 +62,7 @@ export const boardEventsSince = async (tx, { workspace, cursor, filters }) => {
 
 /** Compare-and-swap one board command with idempotent replay. */
 export const applyBoard = async (tx, { workspace, expectedRevision, idempotencyKey, actor, role, command }) => {
-  if (!isBoardPreconditionValid(expectedRevision, idempotencyKey, actor, role)) throw new Error(BOARD_PRECONDITION_ERROR);
+  if (!isBoardPreconditionValid(expectedRevision, idempotencyKey, actor, role)) throw new ValidationError(BOARD_PRECONDITION_ERROR);
   await ensureBoard(tx, workspace);
   const cached = await tx.getIdempotent(workspace, idempotencyKey);
   if (cached) return cached;

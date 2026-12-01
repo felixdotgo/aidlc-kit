@@ -1,6 +1,7 @@
 /**
  * Gate use cases written once over the StateTx port: review snapshot put, approve and reject.
  */
+import { ValidationError } from "../errors.mjs";
 import { resolve } from "node:path";
 import { GATE_CHECKPOINT_STATUS, STATE_COMMAND, STATE_OPERATION } from "../constants/index.mjs";
 import {
@@ -39,7 +40,7 @@ export const putGateSnapshot = async (tx, input) => {
   if (current.revision !== expectedRevision) throw new RevisionConflict(current);
   if (checkpoint) {
     const prior = await tx.lockGateCheckpoint(workspace, taskId);
-    if (prior?.status === GATE_CHECKPOINT_STATUS.APPROVED) throw new Error(APPROVED_CHECKPOINT_MESSAGE);
+    if (prior?.status === GATE_CHECKPOINT_STATUS.APPROVED) throw new ValidationError(APPROVED_CHECKPOINT_MESSAGE);
   }
   const boundReviewText = reviewWithCommit(gate, reviewText, integrationCommit);
   validateGateSnapshot(current, taskId, gate, boundReviewText, integrationCommit);

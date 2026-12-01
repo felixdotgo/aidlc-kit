@@ -3,7 +3,8 @@
  * No database, environment or clock access beyond injectable timestamps.
  */
 import { createHash } from "node:crypto";
-import { nextAction, transitionTask } from "../lifecycle-core.mjs";
+import { ruleNextAction as nextAction, ruleTransitionTask as transitionTask } from "./core-rules.mjs";
+import { ValidationError } from "../errors.mjs";
 import { EVIDENCE_KIND, EVIDENCE_RESULT, GATE, GATE_CHECKPOINT_STATUS, NEXT_ACTION, PHASE, TASK_STATUS } from "../constants/index.mjs";
 import { mutationResult } from "./state-rules.mjs";
 
@@ -27,45 +28,45 @@ export const reviewWithCommit = (gate, reviewText, integrationCommit) =>
 export const validateGateSnapshot = (current, taskId, gate, reviewText, integrationCommit) => {
   const task = current.state.tasks?.[taskId];
   if (!task || task.gate !== gate || task.status !== TASK_STATUS.BLOCKED_ON_USER || nextAction(task).classification !== NEXT_ACTION.AWAIT_USER)
-    throw new Error("task is not ready at requested gate");
+    throw new ValidationError("task is not ready at requested gate");
   if (typeof reviewText !== "string" || !reviewText.trim() || reviewText.length > GATE_REVIEW_TEXT_MAX_CHARS)
-    throw new Error("bounded gate review text is required");
+    throw new ValidationError("bounded gate review text is required");
   if (
     (integrationCommit !== undefined && integrationCommit !== null && !/^[a-f0-9]{40}$/.test(integrationCommit)) ||
     (gate === GATE.G2_CODEREVIEW && !/^[a-f0-9]{40}$/.test(integrationCommit ?? ""))
   )
-    throw new Error("G2 review snapshot requires a 40-character integration commit SHA");
+    throw new ValidationError("G2 review snapshot requires a 40-character integration commit SHA");
 };
 /**
  * Record a human approval against an unchanged snapshot and advance the task; the timestamp is injectable.
  * `approvedBy` is the authenticated principal that approved; it is stored in the evidence only when given.
  */
 export const approveSnapshot = (current, snapshot, taskId, source, integrationCommit, recordedAt = new Date().toISOString(), approvedBy = undefined) => {
-  if (typeof source !== "string" || !source.trim() || source.length > GATE_SOURCE_MAX_CHARS) throw new Error("explicit approval source is required");
+  if (typeof source !== "string" || !source.trim() || source.length > GATE_SOURCE_MAX_CHARS) throw new ValidationError("explicit approval source is required");
   if (!snapshot || snapshot.task_id !== taskId || !current.state.tasks?.[taskId] || snapshot.task_digest !== taskDigest(current.state.tasks[taskId]))
-    throw new Error("stale gate snapshot");
+    throw new ValidationError("stale gate snapshot");
   if (snapshot.integration_commit && snapshot.integration_commit !== integrationCommit)
-    throw new Error("reviewed integration commit does not match approval request");
+    throw new ValidationError("reviewed integration commit does not match approval request");
   const task = current.state.tasks?.[taskId];
   if (!task || task.gate !== snapshot.gate || task.status !== TASK_STATUS.BLOCKED_ON_USER || nextAction(task).classification !== NEXT_ACTION.AWAIT_USER)
-    throw new Error("gate is no longer ready");
+    throw new ValidationError("gate is no longer ready");
   const state = structuredClone(current.state);
   const approval = { kind: EVIDENCE_KIND.APPROVAL, gate: snapshot.gate, source, result: EVIDENCE_RESULT.PASS, recordedAt };
   if (approvedBy) approval.approvedBy = approvedBy;
   state.tasks[taskId].evidence.push(approval);
   const target = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP }[snapshot.gate];
-  if (!target) throw new Error("invalid gate");
+  if (!target) throw new ValidationError("invalid gate");
   transitionTask(state, taskId, target);
   return mutationResult(current.state, state, current.index, [taskId]);
 };
 /** Record reviewer feedback against an unchanged snapshot and return the task to active; the timestamp is injectable. */
 export const rejectSnapshot = (current, snapshot, taskId, feedback, snapshotId, recordedAt = new Date().toISOString()) => {
-  if (typeof feedback !== "string" || !feedback.trim() || feedback.length > GATE_FEEDBACK_MAX_CHARS) throw new Error("bounded feedback text is required");
+  if (typeof feedback !== "string" || !feedback.trim() || feedback.length > GATE_FEEDBACK_MAX_CHARS) throw new ValidationError("bounded feedback text is required");
   if (!snapshot || snapshot.task_id !== taskId || !current.state.tasks?.[taskId] || snapshot.task_digest !== taskDigest(current.state.tasks[taskId]))
-    throw new Error("stale gate snapshot");
+    throw new ValidationError("stale gate snapshot");
   const task = current.state.tasks?.[taskId];
   if (!task || task.gate !== snapshot.gate || task.status !== TASK_STATUS.BLOCKED_ON_USER || nextAction(task).classification !== NEXT_ACTION.AWAIT_USER)
-    throw new Error("gate is no longer ready");
+    throw new ValidationError("gate is no longer ready");
   const state = structuredClone(current.state);
   state.tasks[taskId].evidence.push({
     kind: EVIDENCE_KIND.DIAGNOSTIC,
@@ -89,7 +90,7 @@ export const verifyFence = (fleet, taskId, epoch, ownerToken, time = Date.now())
     Date.parse(lead.expiresAt) <= time ||
     (lead.ownerTokenHash && (typeof ownerToken !== "string" || createHash("sha256").update(ownerToken).digest("hex") !== lead.ownerTokenHash))
   )
-    throw new Error("stale or expired lead epoch");
+    throw new ValidationError("stale or expired lead epoch");
   const supervisor = fleet?.supervisors?.[taskId];
   if (
     supervisor &&
@@ -99,7 +100,7 @@ export const verifyFence = (fleet, taskId, epoch, ownerToken, time = Date.now())
       lead.supervisorOwnerTokenHash !== supervisor.ownerTokenHash ||
       Date.parse(supervisor.expiresAt) <= time)
   )
-    throw new Error("stale or expired supervisor epoch");
+    throw new ValidationError("stale or expired supervisor epoch");
 };
 
 /**
@@ -108,10 +109,10 @@ export const verifyFence = (fleet, taskId, epoch, ownerToken, time = Date.now())
  */
 export const assertCheckpointAllowsDecision = (managed, checkpointRow, gateSnapshotId, decision) => {
   if (managed && (!checkpointRow || checkpointRow.status !== GATE_CHECKPOINT_STATUS.PENDING || checkpointRow.snapshot_id !== gateSnapshotId)) {
-    throw new Error(`supervised ${decision} requires matching pending checkpoint`);
+    throw new ValidationError(`supervised ${decision} requires matching pending checkpoint`);
   }
   if (checkpointRow?.status === GATE_CHECKPOINT_STATUS.PENDING && checkpointRow.snapshot_id !== gateSnapshotId)
-    throw new Error("gate checkpoint does not match snapshot");
+    throw new ValidationError("gate checkpoint does not match snapshot");
 };
 
 /** Immutable review snapshot record for a task at the current canonical revision; `createdAt` is injectable. */

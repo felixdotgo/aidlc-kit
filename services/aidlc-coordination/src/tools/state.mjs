@@ -1,6 +1,7 @@
 /**
  * Canonical state, work-item and workspace-wait MCP tools.
  */
+import { NotFoundError, ValidationError } from "../errors.mjs";
 import { z } from "zod";
 import { providerPreflight } from "../providers.mjs";
 import { nextAction } from "../lifecycle-core.mjs";
@@ -33,7 +34,7 @@ const FLEET_TASK_SCOPED_COMMANDS = [STATE_COMMAND.UPSERT_TASK, STATE_COMMAND.REM
 /** Revision reader per wait scope; the fleet scope exists only where the fleet repository does. */
 const revisionReader = ({ repository, fleet }, scope, id) => {
   if (scope === WAIT_SCOPE.STATE) return async () => Number((await repository.get(id)).revision);
-  if (!fleet) throw new Error(FLEET_SCOPE_REQUIRES_FLEET_MESSAGE);
+  if (!fleet) throw new ValidationError(FLEET_SCOPE_REQUIRES_FLEET_MESSAGE);
   return async () => Number((await fleet.get(id)).revision);
 };
 
@@ -58,7 +59,7 @@ const STATE_TOOLS = [
       async ({ workspace: id, taskId, clientProjectRoot }) => {
         const current = await repository.get(id);
         const task = current.state.tasks[taskId];
-        if (!task) throw new Error(TASK_NOT_FOUND_MESSAGE);
+        if (!task) throw new NotFoundError(TASK_NOT_FOUND_MESSAGE);
         return { workspace: id, revision: current.revision, task, nextAction: nextAction(task, clientProjectRoot) };
       },
   },
@@ -94,7 +95,7 @@ const STATE_TOOLS = [
       ({ repository, identity, audit }) =>
       async ({ workspace: id, expectedRevision, idempotencyKey, clientProjectRoot, command, leadEpoch, leadOwnerToken }) => {
         if (identity && (!Number.isInteger(leadEpoch) || !command.taskId || !FLEET_TASK_SCOPED_COMMANDS.includes(command.type))) {
-          throw new Error(FLEET_LIFECYCLE_MUTATION_MESSAGE);
+          throw new ValidationError(FLEET_LIFECYCLE_MUTATION_MESSAGE);
         }
         return repository.apply(id, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, identity?.id, audit);
       },
