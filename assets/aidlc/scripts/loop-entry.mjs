@@ -28,16 +28,19 @@
  * failure) and `--title <title>` (overrides the derived title) after the action.
  * Gate approval for local tasks stays on the trusted terminal (`loop-gate.mjs`).
  */
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { requireLocalAuthority } from "./lib/authority.mjs";
-import { isLoopProvider } from "./lib/loop-drivers.mjs";
+import { isLoopProvider, LOOP_PROVIDER_LIST } from "./lib/loop-drivers.mjs";
+import { createDockerRunner } from "./lib/loop-container.mjs";
+import { CONTAINER_PREFIX, PROJECT_LABEL_KEY, projectLabelValue } from "./lib/loop-local-docker.mjs";
 import { createLoopAuthority } from "./lib/loop-authority.mjs";
 import { runLoopDaemon } from "./lib/loop-daemon.mjs";
 import { streamLog } from "./lib/loop-stream.mjs";
-import { buildWorkerImage, defaultWorkerImageTag, recordWorkerImage } from "./lib/loop-worker-image.mjs";
+import { buildWorkerImageAsync, defaultWorkerImageTag, recordWorkerImage } from "./lib/loop-worker-image.mjs";
 import { formatLeases, runLeases } from "./lib/loop-leases.mjs";
 import { migrateAllTaskRuntime, migrateTaskRuntimeBeforeRead } from "./lib/task-runtime-migrate.mjs";
 import { formatLoopEnvReport, loadLoopEnv, loopRoster, publicReport } from "./lib/loop-env.mjs";
@@ -66,6 +69,12 @@ const FLAG_PREFIX = "--";
 /** Arguments after `loop-entry.mjs <action>` for the actions that parse their own switches. */
 const ACTION_ARGV_OFFSET = 3;
 const SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM"];
+/** The third shutdown signal must not hang: every cleanup command is bounded by this. */
+const FORCE_EXIT_COMMAND_TIMEOUT_MS = 3000;
+const WINDOWS_PLATFORM = "win32";
+const PROCESS_TABLE_COLUMNS = 3;
+const KILL_SIGNAL = "SIGKILL";
+const DOCKER_REMOVE_ARGS = ["rm", "-f"];
 const FLEET_LEASES_MISSING_CREDENTIAL = "lead credential not set (AIDLC_FLEET_URL, AIDLC_FLEET_TOKEN, AIDLC_FLEET_WORKSPACE); fleet leases not shown";
 const FEEDBACK_SHAPE_MESSAGE = "Feedback must be a JSON object { reason, source }";
 const rawArgv = process.argv.slice(2);
@@ -210,11 +219,11 @@ function runEnvAction(argv) {
 }
 
 /** `worker-image`: build (or rebuild) a worker image without requiring loop configuration. */
-function runWorkerImageAction() {
+async function runWorkerImageAction() {
   const provider = providerArg || PROVIDER.OPENCODE;
-  if (!isLoopProvider(provider)) throw new Error("Expected --provider codex, claude, or opencode");
+  if (!isLoopProvider(provider)) throw new Error(`Expected --provider ${LOOP_PROVIDER_LIST}`);
   const image = tagArg || defaultWorkerImageTag(provider);
-  buildWorkerImage({ root, provider, image });
+  await buildWorkerImageAsync({ root, provider, image });
   recordWorkerImage({ root, provider, image });
   console.log(`Built worker image: ${image}`);
   console.log("Recorded worker image; the loop supervisor will use it automatically.");
@@ -234,6 +243,38 @@ const STANDALONE_ACTIONS = Object.freeze({
  * Two-stage shutdown: 1st signal stops after the current turn, 2nd cancels the in-flight agent turn,
  * 3rd exits immediately. Runs end as `stopped` (tasks are not paused) and resume on the next daemon start.
  */
+/**
+ * Last-resort cleanup before the immediate exit: each agent CLI runs in its own process group (the group leader is a direct
+ * child of this daemon), so the exit alone would leave it and its descendants running. Kills the group of every direct
+ * child that leads one (other direct children are killed alone) and force-removes this project's worker containers.
+ * Every step is bounded and best effort; nothing here may throw or hang the exit.
+ * Not covered: a descendant that left its process group, and containers of other projects.
+ */
+function killChildProcessGroups() {
+  if (process.platform === WINDOWS_PLATFORM) return;
+  try {
+    const table = execFileSync("ps", ["-eo", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: FORCE_EXIT_COMMAND_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"] });
+    for (const line of table.split("\n")) {
+      const columns = line.trim().split(/\s+/).map(Number);
+      if (columns.length !== PROCESS_TABLE_COLUMNS) continue;
+      const [pid, parent, group] = columns;
+      if (parent !== process.pid) continue;
+      try { process.kill(group === pid ? -pid : pid, KILL_SIGNAL); } catch { /* already gone */ }
+    }
+  } catch { /* no ps, or it timed out: nothing more can be done */ }
+}
+
+function removeWorkerContainers() {
+  try {
+    const docker = createDockerRunner({ hostPath: process.env[ENV.PATH], timeoutMs: FORCE_EXIT_COMMAND_TIMEOUT_MS });
+    const filter = `label=${PROJECT_LABEL_KEY}=${projectLabelValue(root)}`;
+    const rows = docker(["ps", "-a", "--filter", filter, "--format", "{{.Names}}"], { capture: true }).split("\n");
+    for (const name of rows.map((row) => row.trim()).filter((row) => row.startsWith(CONTAINER_PREFIX) && ID_PATTERN.test(row))) {
+      try { docker([...DOCKER_REMOVE_ARGS, name]); } catch { /* keep removing the others */ }
+    }
+  } catch { /* no docker, or it timed out */ }
+}
+
 function installShutdownHandlers() {
   const stop = new AbortController();
   const cancel = new AbortController();
@@ -246,7 +287,11 @@ function installShutdownHandlers() {
     } else if (received === 2) {
       process.stderr.write("\nloop: cancelling the in-flight turn — send the signal again to exit immediately\n");
       cancel.abort();
-    } else process.exit(EXIT_CODE.INTERRUPTED);
+    } else {
+      killChildProcessGroups();
+      removeWorkerContainers();
+      process.exit(EXIT_CODE.INTERRUPTED);
+    }
   };
   for (const name of SHUTDOWN_SIGNALS) process.on(name, onSignal);
   return { stop: stop.signal, cancel: cancel.signal };
