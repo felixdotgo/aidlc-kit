@@ -31,7 +31,8 @@ export function startHeartbeat(renew, intervalMs, {
     controller.abort(error);
   };
   const tick = async () => {
-    if (failure) return;
+    // After an abort the lease is still renewed while the work winds down, as before; further failures change nothing.
+    if (failure) { try { await renew(); } catch { /* already aborted */ } return; }
     try {
       await renew();
       consecutive = 0;
