@@ -423,7 +423,7 @@ test("tool errors and HTTP responses are not retried and a second transport fail
   assert.equal(reads, 1);
 });
 
-test("gate snapshot --review-file is confined to regular files inside the project", async () => {
+test("gate snapshot --review-file accepts a regular file anywhere and checks type and size before uploading", async () => {
   const project = await mkdtemp(resolve(tmpdir(), "aidlc-review-project-"));
   const outside = await mkdtemp(resolve(tmpdir(), "aidlc-review-outside-"));
   try {
@@ -433,23 +433,21 @@ test("gate snapshot --review-file is confined to regular files inside the projec
       snapshot: async (_revision: number, _id: string, _gate: string, text: string) => { uploads.push(text); return { ok: true }; }
     };
     const run = (file: string) => runRemoteState(["gate", "snapshot", "task", "--gate", "G1_review", "--review-file", file], client, project);
-    const refused = (file: string) => assert.rejects(() => run(file), new RegExp(`--review-file must be a regular file inside the project: ${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-    await writeFile(resolve(outside, "secret.txt"), "secret");
-    await refused(resolve(outside, "secret.txt"));
     await mkdir(resolve(project, "folder"));
-    await refused(resolve(project, "folder"));
-    await symlink(resolve(outside, "secret.txt"), resolve(project, "link.txt"));
-    await refused(resolve(project, "link.txt"));
-    await symlink(outside, resolve(project, "linked-dir"));
-    await refused(resolve(project, "linked-dir", "secret.txt"));
+    await assert.rejects(() => run(resolve(project, "folder")), /--review-file must be a regular file: /);
     await writeFile(resolve(project, "huge.txt"), "x".repeat(80001));
     await assert.rejects(() => run(resolve(project, "huge.txt")), /Review text must contain 1–20000 characters/);
     await writeFile(resolve(project, "empty.txt"), "  ");
     await assert.rejects(() => run(resolve(project, "empty.txt")), /Review text must contain 1–20000 characters/);
-    assert.equal(uploads.length, 0);
+    await assert.rejects(() => run(resolve(project, "missing.txt")), /ENOENT/);
+    assert.equal(uploads.length, 0, "nothing is uploaded for a refused file");
+
     await writeFile(resolve(project, "review.txt"), "Reviewed");
     assert.deepEqual((await run(resolve(project, "review.txt"))).result, { ok: true });
-    assert.deepEqual(uploads, ["Reviewed"]);
+    // A lead may keep its review text outside the project (a temporary directory, a scratchpad): that keeps working.
+    await writeFile(resolve(outside, "scratch-review.txt"), "Reviewed elsewhere");
+    assert.deepEqual((await run(resolve(outside, "scratch-review.txt"))).result, { ok: true });
+    assert.deepEqual(uploads, ["Reviewed", "Reviewed elsewhere"]);
   } finally {
     await rm(project, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });

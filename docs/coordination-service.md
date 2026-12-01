@@ -70,6 +70,8 @@ docker compose --env-file .env --profile fleet -f services/aidlc-coordination/co
 
 The remote lifecycle client needs `AIDLC_FLEET_URL` (full HTTPS `/mcp` URL), `AIDLC_FLEET_WORKSPACE`, and `AIDLC_FLEET_PROJECT_ROOT` (absolute); lead mutations also `AIDLC_FLEET_TOKEN` and the current `AIDLC_FLEET_LEAD_EPOCH` from its claim.
 
+The client refuses to send a token over plain `http` to anything but loopback (`localhost`, `127.0.0.0/8`, `[::1]`): the error names the host and the fix. On a trusted network without TLS, set `AIDLC_FLEET_ALLOW_INSECURE_HTTP=1` in the environment of the process that runs the client. A response larger than 32 MiB is rejected, and a mutation that fails at transport level (connection error, timeout) is retried once with the same idempotency key.
+
 ### Create tasks and a feature manifest
 
 Create task records before the manifest: claim a lead epoch, export it, create the task with the feature ID, release; repeat per task; then create and link the manifest:

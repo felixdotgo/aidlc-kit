@@ -326,86 +326,53 @@ test("assertFeaturePrerequisites needs a manifest entry and finished prerequisit
   assert.doesNotThrow(() => assertFeaturePrerequisites(state, task, feature));
 });
 
-// --- Item and decision ids are normalized, never rejected for their characters ------------------------------------
+// --- Item and decision ids are stored exactly as written ----------------------------------------------------------
 
-// @ts-ignore -- dependency-free canonical implementation, typed here as untyped.
-import * as mutationsModule from "../../assets/aidlc/scripts/lib/core/mutations.mjs";
 // @ts-ignore -- dependency-free canonical implementation, typed here as untyped.
 import * as commandsModule from "../../assets/aidlc/scripts/lib/core/commands.mjs";
 import { existsSync } from "node:fs";
 
-const { normalizeEntryId, resolveEntryId }: any = mutationsModule;
-const { commandDescriptor, formatCommand, formatRemoteCommand, LIFECYCLE_COMMAND, COMMAND_PLACEHOLDER }: any = commandsModule;
+const { commandDescriptor, formatCommand, formatRemoteCommand, rewriteLocalCommandsInText, LIFECYCLE_COMMAND, COMMAND_PLACEHOLDER }: any = commandsModule;
 
-const ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MISSING_ITEM_MESSAGE = /task item requires active task id, item id, and valid --status/;
 const MISSING_DECISION_MESSAGE = /decision set requires active task id, decision id, and valid --status/;
 
-test("normalizeEntryId turns any agent-written id into the canonical shape and leaves a canonical id alone", () => {
-  for (const id of ["T1", "s2-item-ids", "a.b_c-9", "9"]) assert.equal(normalizeEntryId(id), id, id);
-  const cases: Array<[string, string]> = [
-    ["1: setup db", "1-setup-db"],
-    ["Task 1 / API", "Task-1-API"],
-    ["  spaced  ", "spaced-"],
-    ["-leading", "leading"],
-    ["#1", "1"],
-    ["x; touch /tmp/pwned", "x-touch-tmp-pwned"],
-    ["$(id)", "id-"],
-    ["`id`", "id-"],
-    ["thiết kế", "thi-t-k-"],
-    ["a\nb", "a-b"],
-  ];
-  for (const [raw, expected] of cases) {
-    assert.equal(normalizeEntryId(raw), expected, JSON.stringify(raw));
-    assert.match(normalizeEntryId(raw), ID_SHAPE, JSON.stringify(raw));
-  }
-  assert.equal(normalizeEntryId("x".repeat(300)).length, 128);
-  for (const unusable of ["", "!!!", " ", "---", undefined, null, 7]) assert.equal(normalizeEntryId(unusable), "", String(unusable));
-});
-
-test("setItem stores the normalized id, and the same raw id later addresses the same item", () => {
+test("setItem keeps the id an agent wrote, in any script, and never merges two different ids", () => {
   const state = emptyState();
   const task = created(state, "t1");
-  setItem(task, "1: setup db", { status: "todo", label: "Set up the database" }, AT);
-  assert.deepEqual(task.tasks.map((item: any) => item.id), ["1-setup-db"]);
-  assert.equal(task.tasks[0]?.label, "Set up the database");
+  const ids = ["T1", "1: setup db", "Sửa", "Sữa", "Cấu hình", "Cầu hình", "数据库", "a b", "a/b", "Đặt", "x; rm -rf /"];
+  for (const id of ids) setItem(task, id, { status: "todo" }, AT);
+  assert.deepEqual(task.tasks.map((item: any) => item.id), ids, "every id is its own item, unchanged");
+  assert.deepEqual(task.tasks.map((item: any) => item.label), ids, "the default label is the id as written");
 
-  setItem(task, "1: setup db", { status: "done" }, LATER);
-  setItem(task, "1-setup-db", { status: "done" }, LATER);
-  assert.equal(task.tasks.length, 1, "raw and normalized ids are one item");
-  assert.equal(task.tasks[0]?.status, "done");
+  setItem(task, "Sữa", { status: "done", label: "Milk" }, LATER);
+  assert.deepEqual(task.tasks.filter((item: any) => item.status === "done").map((item: any) => [item.id, item.label]), [["Sữa", "Milk"]]);
+  assert.equal(task.tasks.find((item: any) => item.id === "Sửa")?.status, "todo", "a near-identical id is a different item");
 
-  setItem(task, "2) api", { status: "todo", dependsOn: ["1: setup db"] }, LATER);
-  assert.deepEqual(task.tasks[1], { id: "2-api", label: "2-api", status: "todo", dependsOn: ["1-setup-db"] });
+  setItem(task, "phụ thuộc", { status: "todo", dependsOn: ["1: setup db", "数据库"] }, LATER);
+  assert.deepEqual(task.tasks.at(-1)?.dependsOn, ["1: setup db", "数据库"]);
   validateState(state);
-});
 
-test("setItem keeps addressing an id recorded before normalization, and rejects only a missing id", () => {
-  const state = emptyState();
-  const task = created(state, "t1");
-  task.tasks.push({ id: "legacy id", label: "Legacy", status: "todo" } as any);
-  setItem(task, "legacy id", { status: "in_progress" }, LATER);
-  assert.deepEqual(task.tasks.map((item: any) => [item.id, item.status]), [["legacy id", "in_progress"]]);
-  assert.equal(resolveEntryId(task.tasks, "legacy id"), "legacy id");
-  assert.equal(resolveEntryId(task.tasks, "other id"), "other-id");
-
-  assert.throws(() => setItem(task, "!!!", { status: "todo" }, LATER), MISSING_ITEM_MESSAGE);
   assert.throws(() => setItem(task, "", { status: "todo" }, LATER), MISSING_ITEM_MESSAGE);
   assert.throws(() => setItem(task, "ok", { status: "finished" }, LATER), MISSING_ITEM_MESSAGE);
   assert.throws(() => setItem(task, "T2", { status: "todo", dependsOn: ["T9"] }, LATER), /Unknown execution dependency: t1\/T2\/T9/);
 });
 
-test("setDecision normalizes its id the same way", () => {
+test("setDecision keeps the id an agent wrote", () => {
   const state = emptyState();
   const task = created(state, "t1");
-  setDecision(task, "D 1: storage?", { status: "unresolved", label: "Storage" }, AT);
-  setDecision(task, "D 1: storage?", { status: "approved", resolution: "sqlite" }, LATER);
-  assert.deepEqual(task.decisions, [{ id: "D-1-storage-", label: "Storage", status: "approved", resolution: "sqlite" }]);
-  assert.throws(() => setDecision(task, "???", { status: "approved" }, LATER), MISSING_DECISION_MESSAGE);
+  setDecision(task, "Quyết định 1: lưu trữ?", { status: "unresolved" }, AT);
+  setDecision(task, "決定", { status: "unresolved", label: "Storage" }, AT);
+  setDecision(task, "Quyết định 1: lưu trữ?", { status: "approved", resolution: "sqlite" }, LATER);
+  assert.deepEqual(task.decisions, [
+    { id: "Quyết định 1: lưu trữ?", label: "Quyết định 1: lưu trữ?", status: "approved", resolution: "sqlite" },
+    { id: "決定", label: "Storage", status: "unresolved", resolution: undefined },
+  ]);
+  assert.throws(() => setDecision(task, "", { status: "approved" }, LATER), MISSING_DECISION_MESSAGE);
   validateState(state);
 });
 
-test("validateState rejects non-string fields that later code calls string methods on", () => {
+test("validateState rejects a non-string where later code calls string methods, and accepts what it always accepted", () => {
   const broken = (mutate: (task: any) => void): WorkflowState => {
     const state = emptyState();
     mutate(created(state, "t1"));
@@ -419,7 +386,11 @@ test("validateState rejects non-string fields that later code calls string metho
   assert.throws(() => validateState(broken((task) => { task.artifacts = []; })), /Invalid artifact path for t1/);
   assert.throws(() => validateState(broken((task) => { task.tasks.push({ id: 7, label: "x", status: "todo" }); })), /Invalid execution tasks: t1/);
   assert.throws(() => validateState(broken((task) => { task.decisions.push({ id: "D1", label: 7, status: "approved" }); })), /Invalid decisions: t1/);
+  // Still valid, as before these checks existed:
   validateState(broken((task) => { delete task.branch; task.artifacts = {}; }));
+  validateState(broken((task) => { task.artifacts = null; }));
+  validateState(broken((task) => { task.tasks.push({ id: "T1", label: " ", status: "todo" }); task.decisions.push({ id: "D1", label: " ", status: "approved" }); }));
+  validateState(broken((task) => { task.title = " "; }));
 });
 
 // --- Follow-up commands are safe to run in a shell ---------------------------------------------------------------
@@ -436,12 +407,22 @@ test("formatCommand leaves ordinary values unquoted and quotes anything a shell 
   assert.match(contextCommand("x; touch pwned"), / --item 'x; touch pwned' /);
   assert.match(contextCommand("$(touch pwned)"), / --item '\$\(touch pwned\)' /);
   assert.match(contextCommand("it's"), / --item 'it'\\''s' /);
+  assert.match(contextCommand("Sửa lỗi"), / --item 'Sửa lỗi' /, "a non-ASCII id with a space is one quoted word");
   assert.match(contextCommand(COMMAND_PLACEHOLDER.REASON), / --item '<reason>' /, "an item id is data, never a placeholder");
 
   const approve = formatCommand(commandDescriptor(LIFECYCLE_COMMAND.GATE_APPROVE, "t1", { gate: "G1_review", source: COMMAND_PLACEHOLDER.USER_APPROVAL_SOURCE }));
   assert.equal(approve, "node .agents/aidlc/scripts/state.mjs gate approve t1 --gate G1_review --source <explicit-user-approval>", "placeholders stay as written");
   const remote = formatRemoteCommand(commandDescriptor(LIFECYCLE_COMMAND.PHASE_CONTEXT, "t1", { phase: "build", itemId: "a b" }), { root: SHELL_ROOT });
   assert.match(remote, / --item 'a b'$/);
+});
+
+test("formatCommand keeps the double-quoted path form it always had, except where double quotes are not enough", () => {
+  const spaced = "/home/me/my project";
+  assert.equal(contextCommand("T1", spaced), `node "${spaced}/.agents/aidlc/scripts/context.mjs" t1 --phase build --item T1 --root "${spaced}"`);
+  const quoted = '/home/me/it"s';
+  assert.equal(contextCommand("T1", quoted), `node ${JSON.stringify(`${quoted}/.agents/aidlc/scripts/context.mjs`)} t1 --phase build --item T1 --root ${JSON.stringify(quoted)}`);
+  const backslashed = "/srv/back\\slash";
+  assert.match(contextCommand("T1", backslashed), / --root "\/srv\/back\\\\slash"$/, "a backslash stays inside double quotes, as on Windows paths");
 
   const hostileRoot = "/tmp/pro$(touch pwned)ject";
   assert.equal(
@@ -451,18 +432,30 @@ test("formatCommand leaves ordinary values unquoted and quotes anything a shell 
   );
 });
 
+test("rewriteLocalCommandsInText turns every local command form into its fleet form", () => {
+  const fleet = (root: string): string => rewriteLocalCommandsInText(contextCommand("T1", root));
+  assert.equal(fleet(SHELL_ROOT), `node "${SHELL_ROOT}/.agents/aidlc/scripts/remote-state.mjs" phase context t1 --phase build --item T1`);
+  assert.equal(fleet("/home/me/my project"), `node "/home/me/my project/.agents/aidlc/scripts/remote-state.mjs" phase context t1 --phase build --item T1`);
+  const dollar = "/tmp/pro$j ect";
+  assert.equal(fleet(dollar), `node '${dollar}/.agents/aidlc/scripts/remote-state.mjs' phase context t1 --phase build --item T1`);
+  assert.equal(rewriteLocalCommandsInText(relativeContextCommand("T1")), "node .agents/aidlc/scripts/remote-state.mjs phase context t1 --phase build --item T1");
+});
+
 test("a hostile item id or project root never executes when the follow-up command is run by a shell", { skip: process.platform === "win32" }, () => {
   const sandbox = mkdtempSync(join(tmpdir(), "aidlc-shell-word-"));
   try {
     const marker = join(sandbox, "pwned");
-    const hostileIds = [`x; touch ${marker}`, `$(touch ${marker})`, `\`touch ${marker}\``, `a' ; touch ${marker} ; '`, `x\ntouch ${marker}`, `x && touch ${marker}`, `x | touch ${marker}`];
-    for (const itemId of hostileIds) {
+    const hostileIds = [`x; touch ${marker}`, `$(touch ${marker})`, `\`touch ${marker}\``, `a' ; touch ${marker} ; '`, `x\ntouch ${marker}`, `x && touch ${marker}`, `x | touch ${marker}`, "Sửa lỗi"];
+    const roots = [join(sandbox, "pro$(touch pwned)`touch pwned`ject"), join(sandbox, 'pro"ject \\ with spaces')];
+    for (const root of roots) for (const itemId of hostileIds) {
       // Run the exact command string through a shell with `node` replaced by a function that prints its arguments.
-      const command = contextCommand(itemId, join(sandbox, "pro$(touch pwned)`touch pwned`ject"));
+      const command = contextCommand(itemId, root);
       const output = execFileSync("sh", ["-c", `node() { for word in "$@"; do printf '%s\\0' "$word"; done; }; ${command}`], { cwd: sandbox, encoding: "utf8" });
       const words = output.split("\0").slice(0, -1);
       assert.equal(words.length, 8, `eight words for ${JSON.stringify(itemId)}`);
+      assert.equal(words[0], `${root}/.agents/aidlc/scripts/context.mjs`, "the script path arrives unchanged");
       assert.equal(words[5], itemId, "the item id arrives as one unchanged argument");
+      assert.equal(words[7], root, "the root arrives unchanged");
       assert.equal(existsSync(marker), false, `nothing ran for ${JSON.stringify(itemId)}`);
       assert.equal(existsSync(join(sandbox, "pwned")), false);
     }

@@ -2,7 +2,9 @@
  * Responsibility: the cross-process state lock (guarded lock file with stale-owner takeover).
  */
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync
+} from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { assertNoSymlinkPath } from "../fs-safe.mjs";
@@ -15,6 +17,24 @@ const MOVED_ASIDE_INFIX = ".stale.";
 const RANDOM_SUFFIX_RADIX = 36;
 const RANDOM_SUFFIX_FROM = 2;
 const NO_LOCK_HOST = undefined;
+/** Kernel boot id and this process's pid namespace: together with the hostname they say whether a recorded pid can be checked here. */
+const BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id";
+const PID_NAMESPACE_LINK = "/proc/self/ns/pid";
+const SCOPE_SEPARATOR = "|";
+
+/**
+ * Where a pid recorded by this process is meaningful: hostname, boot id and pid namespace. Two processes that share a
+ * hostname do not always share pids (a WSL distribution and Windows on one checkout, a host-network container and its
+ * host), so the hostname alone must not decide that a recorded pid is dead. `undefined` where the platform exposes no
+ * such identity; a lock then expires by age only, as it always did.
+ */
+export const pidScope = () => {
+  try {
+    return [hostname(), readFileSync(BOOT_ID_PATH, "utf8").trim(), readlinkSync(PID_NAMESPACE_LINK)].join(SCOPE_SEPARATOR);
+  } catch {
+    return undefined; /* intentional: no pid-namespace identity on this platform */
+  }
+};
 
 const sleep = (milliseconds) => {
   if (milliseconds > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
@@ -28,6 +48,7 @@ const lockRecord = (path) => {
       && value.pid > 0
       && Number.isFinite(value.createdAt)
       && (value.host === NO_LOCK_HOST || typeof value.host === "string")
+      && (value.scope === undefined || typeof value.scope === "string")
       ? value
       : undefined;
   } catch {
@@ -124,10 +145,14 @@ const removeOwnedLock = (path, token) => {
   if (lockRecord(path)?.token === token) unlinkSync(path);
 };
 
-/** Stale when the holder pid is dead and either it ran on this host (checkable now) or the age limit passed (other host or older format). */
+/**
+ * Stale when the holder pid is dead and either it was recorded in this pid scope (so "dead" is certain now) or the age
+ * limit passed (another machine or namespace, or a record without a scope).
+ */
 const lockExpired = (record, now, staleMs) => {
   if (!record || processAlive(record.pid)) return false;
-  return record.host === hostname() || now - record.createdAt >= staleMs;
+  const scope = pidScope();
+  return (scope !== undefined && record.scope === scope) || now - record.createdAt >= staleMs;
 };
 
 /** Build the release function of an acquired lock: it only removes the lock when this owner still holds it. */
@@ -163,7 +188,7 @@ export const acquireStateLock = (root, options = {}) => {
     const now = Date.now();
     const existing = lockRecord(guardPath);
     if (lockExpired(existing, now, staleMs)) takeOverStaleLock(guardPath, existing);
-    return tryCreateLock(guardPath, { token: guardToken, pid: process.pid, createdAt: now, host: hostname() }) ? guardToken : undefined;
+    return tryCreateLock(guardPath, { token: guardToken, pid: process.pid, createdAt: now, host: hostname(), scope: pidScope() }) ? guardToken : undefined;
   };
   while (Date.now() <= deadline) {
     const guardToken = acquireGuard();
@@ -175,7 +200,7 @@ export const acquireStateLock = (root, options = {}) => {
       const now = Date.now();
       const existing = lockRecord(lockPath);
       if (lockExpired(existing, now, staleMs)) takeOverStaleLock(lockPath, existing);
-      if (tryCreateLock(lockPath, { token, pid: process.pid, createdAt: now, host: hostname() })) return releaseLock(lockPath, token);
+      if (tryCreateLock(lockPath, { token, pid: process.pid, createdAt: now, host: hostname(), scope: pidScope() })) return releaseLock(lockPath, token);
     } finally {
       removeOwnedLock(guardPath, guardToken);
     }

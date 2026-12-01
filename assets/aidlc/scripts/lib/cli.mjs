@@ -6,6 +6,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { EXIT_CODE } from "./constants/index.mjs";
+import { LifecycleError } from "./core/errors.mjs";
 
 const OPTION_PREFIX = "--";
 /** Option every lifecycle script accepts to select the project. */
@@ -173,8 +174,8 @@ const defaultExitCodes = (format) => ({
   unexpected: format === FAIL_FORMAT.JSON_OBJECT ? EXIT_CODE.UNEXPECTED : EXIT_CODE.ERROR,
 });
 
-/** `{ code }` for an error that carries a stable string code (a `LifecycleError`), otherwise nothing: the field is additive. */
-const errorCode = (error) => typeof error?.code === "string" && error instanceof Error && error.name === "Error" ? { code: error.code } : {};
+/** `{ code }` for a `LifecycleError`, otherwise nothing: errors from Node itself (`ENOENT`, sqlite) keep the shape they always had. */
+const errorCode = (error) => error instanceof LifecycleError ? { code: error.code } : {};
 
 /**
  * Report a failure on stderr in the chosen format and set `process.exitCode`.

@@ -180,35 +180,12 @@ export const setTaskStatus = (state, id, input, recordedAt = new Date().toISOStr
   return task;
 };
 
-const ENTRY_ID_DISALLOWED_RUN = /[^A-Za-z0-9._-]+/g;
-const ENTRY_ID_LEADING_NON_ALPHANUMERIC = /^[^A-Za-z0-9]+/;
-const ENTRY_ID_SEPARATOR = "-";
-const ENTRY_ID_MAX_LENGTH = 128;
-
-/**
- * Normalize an item or decision id supplied by an agent into the canonical id shape instead of rejecting it:
- * every run of characters outside `[A-Za-z0-9._-]` becomes one `-`, leading non-alphanumerics are dropped and the
- * result is cut at 128 characters (`1: setup db` becomes `1-setup-db`). A canonical id is returned unchanged;
- * a value with nothing usable gives an empty string, which callers reject as a missing id.
- */
-export const normalizeEntryId = (value) => typeof value === "string"
-  ? value.replace(ENTRY_ID_DISALLOWED_RUN, ENTRY_ID_SEPARATOR).replace(ENTRY_ID_LEADING_NON_ALPHANUMERIC, "").slice(0, ENTRY_ID_MAX_LENGTH)
-  : "";
-
-/**
- * The id under which `value` is stored in `entries`: the exact id when an entry already has it (records written before
- * normalization keep working), otherwise the normalized id.
- */
-export const resolveEntryId = (entries, value) => entries.some((entry) => entry.id === value) ? value : normalizeEntryId(value);
-
 /** Create or update an execution item. input: status, label, dependsOn[], ownedPaths[], requires[] (worker tags;
- * undefined leaves an existing field unchanged, an empty list clears it). The item id and every dependency are
- * normalized (see `normalizeEntryId`), so an id is never rejected for its characters. */
-export const setItem = (task, rawItemId, input, recordedAt = new Date().toISOString()) => {
-  const { status, label, ownedPaths, requires } = input;
-  const itemId = task && rawItemId ? resolveEntryId(task.tasks, rawItemId) : rawItemId;
+ * undefined leaves an existing field unchanged, an empty list clears it). The id is stored exactly as given, in any
+ * script: commands that carry it are made shell-safe when they are formatted (see `commands.mjs`), not by changing it. */
+export const setItem = (task, itemId, input, recordedAt = new Date().toISOString()) => {
+  const { status, label, dependsOn, ownedPaths, requires } = input;
   if (!task || !itemId || !ITEM_STATUSES.includes(status)) throw new Error("task item requires active task id, item id, and valid --status");
-  const dependsOn = input.dependsOn?.map((dependency) => resolveEntryId(task.tasks, dependency) || dependency);
   const item = task.tasks.find((entry) => entry.id === itemId);
   if (item) {
     item.status = status;
@@ -241,11 +218,9 @@ export const completeItem = (task, itemId, input, recordedAt = new Date().toISOS
   return { task, alreadyDone: false };
 };
 
-/** Create or update a decision. input: status, label, resolution (undefined leaves an existing field unchanged).
- * The decision id is normalized like an item id (see `normalizeEntryId`). */
-export const setDecision = (task, rawDecisionId, input, recordedAt = new Date().toISOString()) => {
+/** Create or update a decision. input: status, label, resolution (undefined leaves an existing field unchanged). */
+export const setDecision = (task, decisionId, input, recordedAt = new Date().toISOString()) => {
   const { status, label, resolution } = input;
-  const decisionId = task && rawDecisionId ? resolveEntryId(task.decisions, rawDecisionId) : rawDecisionId;
   if (!task || !decisionId || !DECISION_STATUSES.includes(status)) throw new Error("decision set requires active task id, decision id, and valid --status");
   const current = task.decisions.find((entry) => entry.id === decisionId);
   if (current) {

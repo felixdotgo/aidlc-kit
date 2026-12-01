@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 // @ts-ignore untyped mjs module
-import { acquireStateLock, takeOverStaleLock } from "../../assets/aidlc/scripts/lib/core/lock.mjs";
+import { acquireStateLock, pidScope, takeOverStaleLock } from "../../assets/aidlc/scripts/lib/core/lock.mjs";
 
 const LOCK_REL = ".agents/data/state/.aidlc-state.lock";
 const DEAD_PID_SPAWN_CODE = "process.exit(0)";
@@ -38,15 +38,31 @@ const writeLock = (path: string, record: Record<string, unknown>): void => {
   writeFileSync(path, `${JSON.stringify(record)}\n`);
 };
 
-test("a lock held by a dead pid on this host is taken over immediately", async () => {
+/** Immediate takeover needs a pid-namespace identity, which only some platforms expose. */
+const NO_PID_SCOPE = pidScope() === undefined;
+
+test("a lock held by a dead pid in this pid scope is taken over immediately", { skip: NO_PID_SCOPE }, async () => {
   await withRoot(async (root, lockPath) => {
-    writeLock(lockPath, { token: "old", pid: await deadPid(), createdAt: Date.now(), host: hostname() });
+    writeLock(lockPath, { token: "old", pid: await deadPid(), createdAt: Date.now(), host: hostname(), scope: pidScope() });
     const started = Date.now();
     const release = acquireStateLock(root);
     assert.ok(Date.now() - started < FAST_TAKEOVER_LIMIT_MS);
     assert.notEqual(JSON.parse(readFileSync(lockPath, "utf8")).token, "old");
     release();
     assert.equal(existsSync(lockPath), false);
+  });
+});
+
+test("the same hostname alone does not prove a pid is dead: another pid namespace keeps the age rule", async () => {
+  await withRoot(async (root, lockPath) => {
+    // A WSL distribution and Windows, or a host-network container and its host, share a hostname but not pids.
+    for (const scope of [undefined, `${pidScope() ?? "scope"}-other-namespace`]) {
+      writeLock(lockPath, { token: "neighbour", pid: await deadPid(), createdAt: Date.now(), host: hostname(), ...(scope ? { scope } : {}) });
+      assert.throws(() => acquireStateLock(root, { timeoutMs: SHORT_TIMEOUT_MS }), /Timed out waiting for AI-DLC state lock after 300ms/);
+      assert.equal(JSON.parse(readFileSync(lockPath, "utf8")).token, "neighbour", "a possibly live lock is left alone");
+    }
+    writeLock(lockPath, { token: "neighbour", pid: await deadPid(), createdAt: Date.now() - OLD_AGE_MS, host: hostname() });
+    acquireStateLock(root, { timeoutMs: SHORT_TIMEOUT_MS })();
   });
 });
 
@@ -109,7 +125,7 @@ test("takeover of a lock that was already replaced restores the fresh lock and l
 
 test("processes racing for one stale lock never overlap in the critical section", async () => {
   await withRoot(async (root, lockPath) => {
-    writeLock(lockPath, { token: "old", pid: await deadPid(), createdAt: Date.now(), host: hostname() });
+    writeLock(lockPath, { token: "old", pid: await deadPid(), createdAt: Date.now() - OLD_AGE_MS, host: hostname(), scope: pidScope() });
     const marker = join(root, "marker");
     const script = `
       import { existsSync, writeFileSync, unlinkSync } from "node:fs";

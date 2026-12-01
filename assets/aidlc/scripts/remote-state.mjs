@@ -2,7 +2,7 @@
 // Fleet lead lifecycle entry point. It never reads or writes local lifecycle JSON.
 import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { createRemoteReviewerClient, createRemoteStateClient, featureConfig, remoteConfig, reviewerConfig } from "./lib/remote-state-client.mjs";
 import { compileContext } from "./lib/context-runtime.mjs";
@@ -11,7 +11,6 @@ import { explainFleetConflict } from "./lib/loop-holder.mjs";
 import { assertFeaturePrerequisites, checkGate, closeTask, createTask, handoffTask, ownEntry, recordLesson, recordNoLessons, recordTaskCommit, reopenTask, rewriteLocalCommandsInText, splitCsv, transitionTask, upsertFeatureMember } from "./lib/store.mjs";
 import { createLifecycleStore } from "./lib/lifecycle-store.mjs";
 import { remoteAction } from "./lib/lifecycle-store-remote.mjs";
-import { assertNoSymlinkPath } from "./lib/fs-safe.mjs";
 import { FEATURE_SCHEMA_VERSION } from "./lib/feature-store.mjs";
 import { sharedHandlers } from "./lib/state-commands.mjs";
 import { headCommit } from "./lib/repo-head.mjs";
@@ -24,7 +23,6 @@ const MAX_UTF8_BYTES_PER_CHAR = 4;
 const MAX_REVIEW_BYTES = MAX_REVIEW_CHARS * MAX_UTF8_BYTES_PER_CHAR;
 const CHARS_PER_TOKEN = 4;
 const DEFAULT_GIT_REMOTE = "origin";
-const PARENT_SEGMENT = "..";
 const MISSING_FILE_CODE = "ENOENT";
 const REVIEW_TEXT_MESSAGE = `Review text must contain 1–${MAX_REVIEW_CHARS} characters`;
 const FLEET_PHASE_WARNING = "Fleet lifecycle authority: use remote-state.mjs for task, evidence, decision, lesson, and gate commands. "
@@ -60,22 +58,20 @@ const unwrap = ({ value, error }) => {
   return value;
 };
 
-/** Read a `--review-file`: it must be a regular, symlink-free file below the project root, small enough, and is checked before reading. */
-const readReviewFile = async (root, reviewFile) => {
-  const path = resolve(reviewFile);
-  const inside = relative(resolve(root), path);
-  const refused = () => new Error(`--review-file must be a regular file inside the project: ${reviewFile}`);
-  if (!inside || isAbsolute(inside) || inside.split(/[\\/]/)[0] === PARENT_SEGMENT) throw refused();
-  assertNoSymlinkPath(root, inside, { message: refused().message });
+/**
+ * Read a `--review-file`. It may live anywhere the lead can read (no instruction tells a lead where to write it, so a
+ * temporary directory is as valid as the project), but it must be a regular file and is size-checked before reading.
+ */
+const readReviewFile = async (reviewFile) => {
   let info;
   try {
-    info = await stat(path);
+    info = await stat(reviewFile);
   } catch (error) {
     if (error?.code !== MISSING_FILE_CODE) throw error;
   }
-  if (info && !info.isFile()) throw refused();
+  if (info && !info.isFile()) throw new Error(`--review-file must be a regular file: ${reviewFile}`);
   if (info && info.size > MAX_REVIEW_BYTES) throw new Error(REVIEW_TEXT_MESSAGE);
-  return readFile(path, "utf8");
+  return readFile(reviewFile, "utf8");
 };
 const REVIEWER_ACTIONS = Object.freeze([CLI_ACTION.INBOX, CLI_ACTION.APPROVE]);
 const FEATURE_ACTIONS = Object.freeze([CLI_ACTION.CREATE, CLI_ACTION.SHOW, CLI_ACTION.READY, CLI_ACTION.LINK]);
@@ -141,7 +137,7 @@ export const runRemoteState = async (argv, client, root, git = {}) => {
     const gate = required(option("--gate"), "--gate");
     if (!gateNames.has(gate) || previous.gate !== gate || previous.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error("Task is not waiting at the requested gate");
     const reviewFile = required(option("--review-file"), "--review-file");
-    const reviewText = await readReviewFile(root, reviewFile);
+    const reviewText = await readReviewFile(reviewFile);
     if (!reviewText.trim() || reviewText.length > MAX_REVIEW_CHARS) throw new Error(REVIEW_TEXT_MESSAGE);
     const readRemoteRef = git.readRemoteRef ?? readIntegrationCommit;
     const integrationCommit = gate === GATE.G2_CODEREVIEW

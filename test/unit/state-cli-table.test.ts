@@ -47,8 +47,7 @@ test("the global option list is the union of the command schemas and equals the 
     commands: Record<string, { schema: { valueOptions?: string[]; booleanOptions?: string[] } }>;
   };
   const names = commandOptionNames();
-  // `--format` arrived with `gate present`; everything else is exactly the old list.
-  assert.deepEqual([...names.valueOptions].sort(), [...HAND_WRITTEN_VALUE_OPTIONS, "--format"].sort());
+  assert.deepEqual([...names.valueOptions].sort(), [...HAND_WRITTEN_VALUE_OPTIONS].sort(), "no option was added or removed, so every parse error reads as before");
   assert.deepEqual([...names.booleanOptions].sort(), [...HAND_WRITTEN_BOOLEAN_OPTIONS].sort());
   const extended = commandOptionNames({ ...commands, "x y": { schema: { valueOptions: ["--brand-new"], booleanOptions: ["--flag-new"] } } });
   assert.ok(extended.valueOptions.includes("--brand-new") && extended.booleanOptions.includes("--flag-new"), "declaring an option in a schema is enough");
@@ -64,7 +63,8 @@ test("gate present checks, sets the wait and prints exactly what gate-view print
     assert.equal(viewed.status, 0, viewed.stderr);
     assert.equal(presented.stdout, viewed.stdout);
     assert.equal(cli("state.mjs", ["gate", "present", TASK_ID]).stdout, viewed.stdout, "presenting again is idempotent");
-    assert.equal(cli("state.mjs", ["gate", "present", TASK_ID, "--format", "json"]).stdout, cli("gate-view.mjs", [TASK_ID, "--format", "json"]).stdout);
+    assert.equal(presented.stderr, "", "no warning when the artifact refresh worked");
+    assert.equal(errorOf(cli("state.mjs", ["task", "show", TASK_ID, "--format", "json"])).message, "Unknown option: --format", "an option of another script is still unknown here");
   });
 });
 
@@ -83,6 +83,9 @@ test("gate present fails like task status when the gate is not ready, with a cod
 
     const unknown = cli("state.mjs", ["gate", "present", "missing"]);
     assert.deepEqual(errorOf(unknown), { message: "Unknown active task: missing", code: "UNKNOWN_TASK" });
+    // An error raised by Node itself carries its own `code` (here ENOENT); it must not leak into the output.
+    const nodeError = cli("context.mjs", [TASK_ID, "--phase", "clarify"]);
+    assert.equal(nodeError.status === 0 || errorOf(nodeError).code === undefined, true);
   });
 });
 

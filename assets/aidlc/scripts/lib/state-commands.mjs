@@ -50,7 +50,6 @@ import {
   EVIDENCE_KIND,
   EVIDENCE_RESULT,
   OUTPUT_FORMAT,
-  OUTPUT_FORMATS,
   PHASE,
   TASK_COMMIT_FIELD,
   TASK_STATUS,
@@ -454,14 +453,12 @@ const approveGateCommand = ({ root, state, parsed, id, persist, emit }) => {
 /**
  * `gate present <task-id>`: everything a lead does to present a human gate, in one command and under one lock —
  * check the gate, set the validated wait, refresh the review artifact, and print the gate view to relay verbatim
- * (the same text `gate-view.mjs` prints). It replaces no existing command: `gate-check.mjs`, `task status` and
+ * (the same Markdown `gate-view.mjs` prints by default; other formats stay with `gate-view.mjs --format`). It replaces no existing command: `gate-check.mjs`, `task status` and
  * `gate-view.mjs` keep working unchanged. A gate that is not ready fails with the same message `task status` gives.
  */
-const presentGateCommand = ({ root, state, parsed, id, now, persist }) => {
+const presentGateCommand = ({ root, state, store, id, now, persist }) => {
   const task = ownEntry(state.tasks, id);
   if (!task) throw new LifecycleError(LIFECYCLE_ERROR_CODE.UNKNOWN_TASK, `Unknown active task: ${id}`);
-  const format = option(parsed, "--format") ?? OUTPUT_FORMAT.MARKDOWN;
-  if (!OUTPUT_FORMATS.includes(format)) throw new Error("--format must be markdown, plain, or json");
   if (task.status !== TASK_STATUS.BLOCKED_ON_USER) {
     try {
       setTaskStatus(state, id, { status: TASK_STATUS.BLOCKED_ON_USER, root }, now());
@@ -470,7 +467,9 @@ const presentGateCommand = ({ root, state, parsed, id, now, persist }) => {
     }
   }
   persist([task]);
-  console.log(formatGateView(task, checkGate(root, state, id, task.gate), format).trimEnd());
+  // A failed artifact refresh must not pass unnoticed; stdout stays the gate view alone, so warnings go to stderr.
+  if (store.warnings.length) console.error(JSON.stringify({ warnings: store.warnings }));
+  console.log(formatGateView(task, checkGate(root, state, id, task.gate), OUTPUT_FORMAT.MARKDOWN).trimEnd());
 };
 
 /** Action name of `gate present`; it is deliberately absent from `USAGE`, whose text agents already rely on. */
@@ -655,7 +654,7 @@ export const commands = {
     run: approveGateCommand
   },
   [commandKey(CLI_GROUP.GATE, GATE_PRESENT_ACTION)]: {
-    schema: { minPositionals: 3, valueOptions: ["--format"] },
+    schema: { minPositionals: 3 },
     lock: true,
     run: presentGateCommand
   }

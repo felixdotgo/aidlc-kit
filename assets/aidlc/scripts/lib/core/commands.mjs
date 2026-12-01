@@ -87,8 +87,11 @@ export const commandDescriptor = (op, taskId, args = {}) => ({ op, taskId, args 
 
 /** A value made only of these characters is one shell word as written and needs no quoting. */
 const SHELL_SAFE_VALUE = /^[A-Za-z0-9._/:=@,+-]+$/;
-/** Characters a shell still interprets inside double quotes. */
-const DOUBLE_QUOTE_UNSAFE = /[$`"\\!]/;
+/**
+ * Characters a POSIX shell still interprets inside double quotes once `JSON.stringify` has escaped `"` and `\`.
+ * A backslash is deliberately absent: a Windows path keeps the double-quoted form it always had.
+ */
+const DOUBLE_QUOTE_UNSAFE = /[$`!]/;
 const SINGLE_QUOTE = "'";
 /** A single quote inside a single-quoted shell word: close the quote, add an escaped quote, reopen. */
 const ESCAPED_SINGLE_QUOTE = `'\\''`;
@@ -148,12 +151,13 @@ export const formatRemoteCommand = (descriptor, { root } = {}) => {
 
 const escapeForRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** A script path as `formatCommand` writes it: double-quoted, single-quoted (see `shellPath`), or bare. */
 const localScriptPattern = (scriptName) => new RegExp(
-  `node (?:"([^"]*\\/)${escapeForRegExp(scriptName)}"|([^\\s"]*\\/)${escapeForRegExp(scriptName)})`,
+  `node (?:"([^"]*\\/)${escapeForRegExp(scriptName)}"|'((?:[^']|'\\\\'')*\\/)${escapeForRegExp(scriptName)}'|([^\\s"']*\\/)${escapeForRegExp(scriptName)})`,
   "g"
 );
 
-const ROOT_FLAG_PATTERN = / --root (?:"[^"]*"|[^\s]+)/g;
+const ROOT_FLAG_PATTERN = / --root (?:"[^"]*"|'(?:[^']|'\\'')*'|[^\s]+)/g;
 
 /**
  * Text transformation of DOCUMENTATION (markdown phase contracts), not of structured commands: rewrite every mention of
@@ -165,9 +169,11 @@ export const rewriteLocalCommandsInText = (value) => {
   if (typeof value !== "string") return value;
   const rewritten = Object.entries(REMOTE_SCRIPT_MAP).reduce((text, [local, remote]) => text.replace(
     localScriptPattern(local),
-    (_match, quoted, bare) => quoted
-      ? `node "${quoted}${remote.script}"${remote.suffix}`
-      : `node ${bare}${remote.script}${remote.suffix}`
+    (_match, quoted, singleQuotedDirectory, bare) => {
+      if (quoted !== undefined) return `node "${quoted}${remote.script}"${remote.suffix}`;
+      if (singleQuotedDirectory !== undefined) return `node '${singleQuotedDirectory}${remote.script}'${remote.suffix}`;
+      return `node ${bare}${remote.script}${remote.suffix}`;
+    }
   ), value);
   return rewritten.replace(ROOT_FLAG_PATTERN, "");
 };
