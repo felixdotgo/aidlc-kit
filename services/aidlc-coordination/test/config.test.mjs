@@ -128,3 +128,18 @@ test("migration config still validates the database settings and ignores unrelat
   const postgres = loadMigrationConfig({ MCP_STATE_DATABASE: "postgres", MCP_STATE_POSTGRES_URL: "postgres://u:p@h:5432/d", MCP_STATE_PORT: "not-a-port" });
   assert.equal(postgres.postgresUrl, "postgres://u:p@h:5432/d");
 });
+
+test("the PostgreSQL pool settings default to 10 connections and a 30 s statement timeout, and accept explicit values", () => {
+  const defaults = loadConfig({});
+  assert.deepEqual([defaults.postgresPoolMax, defaults.postgresStatementTimeoutMs], [10, 30000]);
+  const set = loadConfig({ MCP_POSTGRES_POOL_MAX: "25", MCP_POSTGRES_STATEMENT_TIMEOUT_MS: "0" });
+  assert.deepEqual([set.postgresPoolMax, set.postgresStatementTimeoutMs], [25, 0]);
+  assert.equal(loadConfig({ MCP_POSTGRES_POOL_MAX: "", MCP_POSTGRES_STATEMENT_TIMEOUT_MS: "" }).postgresPoolMax, 10);
+});
+
+test("the PostgreSQL pool settings are validated strictly", () => {
+  const POOL_MESSAGE = "MCP_POSTGRES_POOL_MAX must be an integer between 1 and 1000";
+  const TIMEOUT_MESSAGE = "MCP_POSTGRES_STATEMENT_TIMEOUT_MS must be an integer between 0 and 3600000";
+  for (const value of ["0", "1001", "-1", "1.5", "ten", " 5", "5ms"]) assert.deepEqual(problemsOf({ MCP_POSTGRES_POOL_MAX: value }), [POOL_MESSAGE], value);
+  for (const value of ["3600001", "-1", "1.5", "30s", "1e3"]) assert.deepEqual(problemsOf({ MCP_POSTGRES_STATEMENT_TIMEOUT_MS: value }), [TIMEOUT_MESSAGE], value);
+});

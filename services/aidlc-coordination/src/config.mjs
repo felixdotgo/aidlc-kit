@@ -27,6 +27,15 @@ const ENV_MAX_WAITS = "MCP_MAX_CONCURRENT_WAITS";
 const MAX_RATE_LIMIT_PER_MINUTE = 1000000;
 const ENV_IDEMPOTENCY_TTL_DAYS = "MCP_IDEMPOTENCY_TTL_DAYS";
 const MAX_CONCURRENT_WAITS = 100000;
+const ENV_POSTGRES_POOL_MAX = "MCP_POSTGRES_POOL_MAX";
+const ENV_POSTGRES_STATEMENT_TIMEOUT_MS = "MCP_POSTGRES_STATEMENT_TIMEOUT_MS";
+/** Default and bounds of the PostgreSQL pool size (connections shared by the three repositories). */
+const DEFAULT_POSTGRES_POOL_MAX = 10;
+const MIN_POSTGRES_POOL_MAX = 1;
+const MAX_POSTGRES_POOL_MAX = 1000;
+/** Default and upper bound of the PostgreSQL statement timeout in milliseconds (0 disables it). */
+const DEFAULT_POSTGRES_STATEMENT_TIMEOUT_MS = 30000;
+const MAX_POSTGRES_STATEMENT_TIMEOUT_MS = 3600000;
 const TOKEN_LIST_START = "[";
 const HOST_LIST_SEPARATOR = ",";
 const HOST_ENTRY_PATTERN = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(:(\d{1,5}))?$/;
@@ -43,13 +52,13 @@ export class ConfigError extends Error {
 }
 
 const optionalText = z.string().optional();
-/** A non-negative integer setting up to `max` (0 turns the limit off). */
-const limitSchema = (name, max) =>
+/** An integer setting from `min` (0 by default; 0 turns a limit off) up to `max`. */
+const limitSchema = (name, max, min = 0) =>
   z
     .string()
-    .regex(DIGITS_PATTERN, `${name} must be an integer between 0 and ${max}`)
+    .regex(DIGITS_PATTERN, `${name} must be an integer between ${min} and ${max}`)
     .transform(Number)
-    .refine((value) => value <= max, `${name} must be an integer between 0 and ${max}`);
+    .refine((value) => value >= min && value <= max, `${name} must be an integer between ${min} and ${max}`);
 const databaseSchema = z.enum(DATABASE_BACKENDS, { error: `${ENV.MCP_STATE_DATABASE} must be one of: ${DATABASE_BACKENDS.join(", ")}` });
 const portSchema = z
   .string()
@@ -77,6 +86,10 @@ const settingsSchema = z.object({
   rateLimitPerMinute: limitSchema(ENV_RATE_LIMIT, MAX_RATE_LIMIT_PER_MINUTE).default(DEFAULT_RATE_LIMIT_PER_MINUTE),
   maxConcurrentWaits: limitSchema(ENV_MAX_WAITS, MAX_CONCURRENT_WAITS).default(DEFAULT_MAX_CONCURRENT_WAITS),
   idempotencyTtlDays: limitSchema(ENV_IDEMPOTENCY_TTL_DAYS, MAX_IDEMPOTENCY_TTL_DAYS).default(DEFAULT_IDEMPOTENCY_TTL_DAYS),
+  postgresPoolMax: limitSchema(ENV_POSTGRES_POOL_MAX, MAX_POSTGRES_POOL_MAX, MIN_POSTGRES_POOL_MAX).default(DEFAULT_POSTGRES_POOL_MAX),
+  postgresStatementTimeoutMs: limitSchema(ENV_POSTGRES_STATEMENT_TIMEOUT_MS, MAX_POSTGRES_STATEMENT_TIMEOUT_MS).default(
+    DEFAULT_POSTGRES_STATEMENT_TIMEOUT_MS,
+  ),
   jiraBaseUrl: optionalText,
   jiraToken: optionalText,
   trelloKey: optionalText,
@@ -106,6 +119,8 @@ const pickSettings = (env) => {
     rateLimitPerMinute: read(ENV_RATE_LIMIT),
     maxConcurrentWaits: read(ENV_MAX_WAITS),
     idempotencyTtlDays: read(ENV_IDEMPOTENCY_TTL_DAYS),
+    postgresPoolMax: read(ENV_POSTGRES_POOL_MAX),
+    postgresStatementTimeoutMs: read(ENV_POSTGRES_STATEMENT_TIMEOUT_MS),
     jiraBaseUrl: read(ENV.JIRA_BASE_URL),
     jiraToken: read(ENV.JIRA_TOKEN),
     trelloKey: read(ENV.TRELLO_KEY),
@@ -293,6 +308,8 @@ export const loadConfig = (env) => {
     rateLimitPerMinute: settings.rateLimitPerMinute,
     maxConcurrentWaits: settings.maxConcurrentWaits,
     idempotencyTtlDays: settings.idempotencyTtlDays,
+    postgresPoolMax: settings.postgresPoolMax,
+    postgresStatementTimeoutMs: settings.postgresStatementTimeoutMs,
     workspaceAllowlist: access.allowlist,
     providers: Object.freeze({
       jiraBaseUrl: settings.jiraBaseUrl,

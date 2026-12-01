@@ -2,8 +2,8 @@
  * PostgreSQL adapter of the coordination board: connection pool and the transaction runner.
  * The transaction scripts are in usecases/, the SQL in postgres-coordination-tx.mjs.
  */
-import pg from "pg";
 import { PING_QUERY } from "./db-helpers.mjs";
+import { closePostgresPool, resolvePostgresPool } from "./postgres-pool.mjs";
 import { CoordinationRepository } from "../usecases/repositories.mjs";
 import { applyPostgresMigrations, postgresPendingVersions } from "./migration-runner.mjs";
 import { createPostgresBoardTx } from "./postgres-coordination-tx.mjs";
@@ -13,9 +13,10 @@ import { createPostgresTransactionRunner } from "./postgres-transaction.mjs";
 export class PostgresCoordinationRepository extends CoordinationRepository {
   constructor(connectionString, options) {
     if (!connectionString) throw new Error("MCP_STATE_POSTGRES_URL is required for PostgreSQL");
-    const pool = new pg.Pool({ connectionString });
+    const { pool, ownsPool } = resolvePostgresPool(connectionString, options);
     super(createPostgresTransactionRunner(pool, createPostgresBoardTx), options);
     this.pool = pool;
+    this.ownsPool = ownsPool;
   }
 
   /** Apply the pending schema migrations; returns the versions applied. */
@@ -34,6 +35,6 @@ export class PostgresCoordinationRepository extends CoordinationRepository {
   }
 
   async close() {
-    await this.pool.end();
+    await closePostgresPool(this);
   }
 }

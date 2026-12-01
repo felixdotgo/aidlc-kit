@@ -11,6 +11,7 @@ import { createApp } from "./server.mjs";
 import { ConfigError, loadConfig } from "./config.mjs";
 import { createShutdownHandler } from "./shutdown.mjs";
 import { createChangeNotifier } from "./change-notifier.mjs";
+import { createSharedPostgresPool } from "./store/backends.mjs";
 
 const SIGNALS = Object.freeze(["SIGINT", "SIGTERM"]);
 const STARTUP_FAILURE_EXIT_CODE = 1;
@@ -44,10 +45,13 @@ const closeAll = async (repositories) => {
 
 const run = async () => {
   const config = loadConfig(process.env);
-  const repository = createRepository(config);
-  const coordination = createCoordinationRepository(config);
-  const fleet = config.fleetEnabled ? createFleetRepository(config) : null;
-  const repositories = [repository, coordination, fleet];
+  // One PostgreSQL pool for the three repositories (null on SQLite); it is closed last, once, after the repositories.
+  const sharedPool = createSharedPostgresPool(config);
+  const shared = { pool: sharedPool?.pool };
+  const repository = createRepository(config, shared);
+  const coordination = createCoordinationRepository(config, shared);
+  const fleet = config.fleetEnabled ? createFleetRepository(config, shared) : null;
+  const repositories = [repository, coordination, fleet, sharedPool];
   try {
     await prepareSchema(config, repository);
   } catch (error) {

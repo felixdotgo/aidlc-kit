@@ -8,6 +8,9 @@ import { applyPostgresSchema, applySqliteSchema, ensureSqliteColumns, postgresRo
 /** Advisory lock key serialising concurrent PostgreSQL migration runs. */
 const MIGRATION_LOCK_KEY = "7261038512";
 
+/** Lifts the pool's statement timeout for the current migration transaction only. */
+const NO_STATEMENT_TIMEOUT_SQL = "SET LOCAL statement_timeout = 0";
+
 const insertSqlite = `INSERT INTO ${SCHEMA_MIGRATIONS_TABLE} (version, name, applied_at) VALUES (?, ?, ?)`;
 const insertPostgres = `INSERT INTO ${SCHEMA_MIGRATIONS_TABLE} (version, name, applied_at) VALUES ($1, $2, $3)`;
 
@@ -65,6 +68,8 @@ export const applyPostgresMigrations = async (pool, migrations = MIGRATIONS) => 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // A migration (an index over a large table, a backfill) may legitimately outlast the statement timeout of the service pool.
+    await client.query(NO_STATEMENT_TIMEOUT_SQL);
     await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [MIGRATION_LOCK_KEY]);
     await client.query(CREATE_SCHEMA_MIGRATIONS_DDL);
     const applied = [];
