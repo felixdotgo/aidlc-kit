@@ -13,6 +13,19 @@ export const OPENCODE_CONTAINER_ERROR = 'OpenCode workers require file-based cre
 
 const LABEL_PATTERN = ID_PATTERN;
 
+/** Path the worker's checkout (snapshot or worktree) is mounted at inside its container. */
+export const WORKER_CONTAINER_WORKSPACE = '/workspace';
+/** Home directory of the non-root worker user inside its container. */
+export const WORKER_CONTAINER_HOME = '/home/worker';
+/** Resource limits and scratch sizes every worker container runs with (the same for local and fleet workers). */
+export const WORKER_RESOURCE_LIMITS = Object.freeze({
+  pidsLimit: '256',
+  memory: '2g',
+  cpus: '2',
+  tmpfsTmp: '/tmp:rw,nosuid,nodev,size=256m',
+  homeTmpfsOptions: 'rw,nosuid,nodev,size=128m'
+});
+
 /** Environment credential keys a containerized worker of `agent` receives.
  * OpenCode authenticates from the environment like codex/claude; its key
  * follows the configured model's provider (opencode-go → OPENCODE_API_KEY); see loop-providers.mjs. */
@@ -47,10 +60,22 @@ export function workerDockerInvocation({ workspace, image, command, args, creden
     if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== uid || (info.mode & 0o077)) throw new Error('Private worker session HOME is required');
     const home = realpathSync(sessionHome);
     if (/[\x00-\x1f,]/.test(home) || home === root || home.startsWith(`${root}${sep}`) || root.startsWith(`${home}${sep}`)) throw new Error('Worker session HOME must be separate from workspace');
-    homeMount = `type=bind,src=${home},dst=/home/worker`;
+    homeMount = `type=bind,src=${home},dst=${WORKER_CONTAINER_HOME}`;
   }
+  const limits = WORKER_RESOURCE_LIMITS;
   const env = { PATH: hostEnv.PATH ?? '/usr/bin:/bin' };
   for (const key of credentialEnv) env[key] = hostEnv[key];
   const providerEnv = providerOf(command).containerEnv().flatMap((entry) => ['--env', entry]);
-  return { command: 'docker', args: ['run', '--rm', '--interactive', ...(containerName ? ['--name', containerName] : []), ...labelArgs, '--read-only', '--user', `${uid}:${gid}`, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '256', '--memory', '2g', '--cpus', '2', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', ...(homeMount ? ['--mount', homeMount] : ['--tmpfs', `/home/worker:rw,nosuid,nodev,size=128m,uid=${uid},gid=${gid}`]), '--env', 'HOME=/home/worker', '--workdir', '/workspace', '--mount', `type=bind,src=${root},dst=/workspace`, ...credentialEnv.flatMap((key) => ['--env', key]), ...providerEnv, '--entrypoint', command, image, ...args], env };
+  const homeArgs = homeMount
+    ? ['--mount', homeMount]
+    : ['--tmpfs', `${WORKER_CONTAINER_HOME}:${limits.homeTmpfsOptions},uid=${uid},gid=${gid}`];
+  const dockerArgs = [
+    'run', '--rm', '--interactive', ...(containerName ? ['--name', containerName] : []), ...labelArgs,
+    '--read-only', '--user', `${uid}:${gid}`, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+    '--pids-limit', limits.pidsLimit, '--memory', limits.memory, '--cpus', limits.cpus, '--tmpfs', limits.tmpfsTmp, ...homeArgs,
+    '--env', `HOME=${WORKER_CONTAINER_HOME}`, '--workdir', WORKER_CONTAINER_WORKSPACE,
+    '--mount', `type=bind,src=${root},dst=${WORKER_CONTAINER_WORKSPACE}`,
+    ...credentialEnv.flatMap((key) => ['--env', key]), ...providerEnv, '--entrypoint', command, image, ...args
+  ];
+  return { command: 'docker', args: dockerArgs, env };
 }
