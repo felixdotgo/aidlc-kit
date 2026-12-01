@@ -265,7 +265,10 @@ export const loadConfig = (env) => {
   const settings = parsed.data;
   const fleetEnabled = settings.fleetEnabled === FLAG_ENABLED;
   const fleet = fleetEnabled ? fleetCredentialsOf(settings) : { credentials: [], problems: [] };
-  const access = fleet.problems.length > 0 ? { allowlist: null, problems: [] } : workspaceAllowlistOf(settings.workspaceAllowlist, fleetEnabled, fleet.credentials);
+  const access =
+    fleet.problems.length > 0
+      ? { allowlist: null, problems: [] }
+      : workspaceAllowlistOf(settings.workspaceAllowlist, fleetEnabled, fleet.credentials);
   const hosts = allowedHostsOf(settings.allowedHosts);
   const problems = [...crossChecks(settings, fleetEnabled), ...fleet.problems, ...access.problems, ...hosts.problems];
   const tokens = settings.token === undefined ? [] : tokenListOfText(settings.token);

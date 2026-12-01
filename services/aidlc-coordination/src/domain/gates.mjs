@@ -61,7 +61,9 @@ export const approveSnapshot = (current, snapshot, taskId, source, integrationCo
 };
 /** Record reviewer feedback against an unchanged snapshot and return the task to active; the timestamp is injectable. */
 export const rejectSnapshot = (current, snapshot, taskId, feedback, snapshotId, recordedAt = new Date().toISOString()) => {
-  if (typeof feedback !== "string" || !feedback.trim() || feedback.length > GATE_FEEDBACK_MAX_CHARS) throw new ValidationError("bounded feedback text is required");
+  if (typeof feedback !== "string" || !feedback.trim() || feedback.length > GATE_FEEDBACK_MAX_CHARS) {
+    throw new ValidationError("bounded feedback text is required");
+  }
   if (!snapshot || snapshot.task_id !== taskId || !current.state.tasks?.[taskId] || snapshot.task_digest !== taskDigest(current.state.tasks[taskId]))
     throw new ValidationError("stale gate snapshot");
   const task = current.state.tasks?.[taskId];

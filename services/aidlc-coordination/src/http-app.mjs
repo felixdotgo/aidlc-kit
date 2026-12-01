@@ -204,7 +204,8 @@ const mcpErrorHandler = (log) => (error, req, res, next) => {
   req.requestId ??= requestIdOf(req) ?? randomUUID();
   const known = preToolFailure(error);
   const status = known?.status ?? HTTP_STATUS.INTERNAL;
-  const entry = { ts: new Date().toISOString(), level: LOG_LEVEL_ERROR, event: LOG_EVENT_REQUEST_FAILED, method: req.method, path: `${req.baseUrl}${req.path}`, status };
+  const path = `${req.baseUrl}${req.path}`;
+  const entry = { ts: new Date().toISOString(), level: LOG_LEVEL_ERROR, event: LOG_EVENT_REQUEST_FAILED, method: req.method, path, status };
   if (req.principalId) entry.principal = req.principalId;
   entry.requestId = req.requestId;
   if (!known) {

@@ -110,13 +110,17 @@ const assertWaitingTaskIntegrity = (taskId, previous, current, appended) => {
   }
   // Mirrors the local CLI recovery for an invalid wait at the gateless wrap phase; it flips only the status and is not a human approval.
   if (isGatelessWrapRecovery(previous, current)) {
-    if (!same(withoutVolatile(current), withoutVolatile(previous))) throw new ValidationError(`Task ${taskId} gateless wrap recovery may only return the wait to active`);
+    if (!same(withoutVolatile(current), withoutVolatile(previous))) {
+      throw new ValidationError(`Task ${taskId} gateless wrap recovery may only return the wait to active`);
+    }
     return;
   }
   const approved = appended.some((item) => isSourcedApproval(item, previous.gate));
   const cancelled = appended.some((item) => isAuditedCancellation(item, previous.gate));
   if (!approved && !cancelled && !isSourcedClosure(current) && !isSourcedHandoff(current)) {
-    throw new ValidationError(`Task ${taskId} cannot leave ${previous.gate} without a same-gate approval, audited cancellation, or sourced closure/handoff record`);
+    throw new ValidationError(
+      `Task ${taskId} cannot leave ${previous.gate} without a same-gate approval, audited cancellation, or sourced closure/handoff record`,
+    );
   }
 };
 
@@ -184,7 +188,9 @@ export const assertLeadTransitions = (before, after) => {
   for (const [taskId, task] of Object.entries(after.tasks ?? {})) {
     const previous = before.tasks?.[taskId];
     // Only tasks this write creates or changes are checked, so a stale non-standard task cannot block writes to others.
-    if ((!previous || !same(task, previous)) && task.track !== undefined && task.track !== TASK_TRACK.STANDARD) throw new ValidationError(SMALL_TRACK_REFUSED_MESSAGE);
+    if ((!previous || !same(task, previous)) && task.track !== undefined && task.track !== TASK_TRACK.STANDARD) {
+      throw new ValidationError(SMALL_TRACK_REFUSED_MESSAGE);
+    }
     if (!previous) {
       if (
         task.phase !== PHASE.CLARIFY ||

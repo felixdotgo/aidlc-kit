@@ -221,7 +221,9 @@ const applyRunClaim = (state, c, { actor, role, time }) => {
   const supervisor = state.supervisors?.[c.taskId];
   if (supervisor) {
     requireSupervisor(state, c.taskId, actor, c.supervisorEpoch, time, c.supervisorOwnerToken);
-    if (typeof c.ownerToken !== "string" || c.ownerToken.length < OWNER_TOKEN_LENGTH.MIN) throw new ValidationError("supervised run requires a secret owner token");
+    if (typeof c.ownerToken !== "string" || c.ownerToken.length < OWNER_TOKEN_LENGTH.MIN) {
+      throw new ValidationError("supervised run requires a secret owner token");
+    }
   }
   const old = state.leads[c.taskId];
   if (old && Date.parse(old.expiresAt) > time) throw new FleetConflict("lead claim is held");
