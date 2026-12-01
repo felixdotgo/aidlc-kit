@@ -5,11 +5,17 @@ import { nextAction, ownEntry } from "./store.mjs";
 import { listFeaturesFromDb, loadFeatureFromDb, openStateDb, saveFeatureToDb } from "./store-sqlite.mjs";
 import { ID_PATTERN, NEXT_ACTION, TASK_STATUS } from "./constants/index.mjs";
 
+/** Version written into every feature manifest. */
+export const FEATURE_SCHEMA_VERSION = 1;
+/** Project-relative directory of the feature manifest projections. */
+const FEATURES_DIR_REL = ".agents/data/features";
+const MANIFEST_EXTENSION = ".json";
+
 const checkedId = (id) => { if (!ID_PATTERN.test(id ?? "")) throw new Error(`Invalid feature/task id: ${id}`); return id; };
-const directory = (root) => join(root, ".agents/data/features");
-const pathOf = (root, id) => join(directory(root), `${checkedId(id)}.json`);
+const directory = (root) => join(root, FEATURES_DIR_REL);
+const pathOf = (root, id) => join(directory(root), `${checkedId(id)}${MANIFEST_EXTENSION}`);
 const safePath = (root, id) => {
-  assertNoSymlinkPath(root, `.agents/data/features/${checkedId(id)}.json`, { message: `Feature path crosses symlink: ${id}` });
+  assertNoSymlinkPath(root, `${FEATURES_DIR_REL}/${checkedId(id)}${MANIFEST_EXTENSION}`, { message: `Feature path crosses symlink: ${id}` });
   return pathOf(root, id);
 };
 
@@ -17,7 +23,7 @@ const safePath = (root, id) => {
 const taskOf = (state, id) => ownEntry(state.tasks, id) ?? ownEntry(state.archive, id);
 
 export const validateFeature = (feature, state) => {
-  if (!feature || feature.schemaVersion !== 1 || !ID_PATTERN.test(feature.id ?? "") || typeof feature.integrationBranch !== "string" || !feature.integrationBranch.trim() || !Array.isArray(feature.tasks)) throw new Error("Invalid feature manifest");
+  if (!feature || feature.schemaVersion !== FEATURE_SCHEMA_VERSION || !ID_PATTERN.test(feature.id ?? "") || typeof feature.integrationBranch !== "string" || !feature.integrationBranch.trim() || !Array.isArray(feature.tasks)) throw new Error("Invalid feature manifest");
   const byId = new Map();
   for (const item of feature.tasks) {
     if (!ID_PATTERN.test(item?.id ?? "") || !Array.isArray(item.dependsOn) || new Set(item.dependsOn).size !== item.dependsOn.length || byId.has(item.id)) throw new Error(`Invalid feature task: ${item?.id}`);
@@ -51,8 +57,8 @@ export const loadFeature = (root, id, state) => {
 };
 export const listFeatures = (root, state) => {
   const db = openStateDb(root);
-  if (existsSync(directory(root))) for (const name of readdirSync(directory(root)).filter((entry) => entry.endsWith(".json"))) {
-    const id = name.slice(0, -5);
+  if (existsSync(directory(root))) for (const name of readdirSync(directory(root)).filter((entry) => entry.endsWith(MANIFEST_EXTENSION))) {
+    const id = name.slice(0, -MANIFEST_EXTENSION.length);
     if (!loadFeatureFromDb(db, id)) {
       const feature = validateFeature(JSON.parse(readFileSync(join(directory(root), name), "utf8")), state);
       saveFeatureToDb(db, id, feature);

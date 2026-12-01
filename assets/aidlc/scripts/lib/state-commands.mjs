@@ -22,7 +22,7 @@ import {
 } from "./runtime.mjs";
 import { ownEntry } from "./store.mjs";
 import { readLiveLease } from "./loop-lease.mjs";
-import { listFeatures, loadFeature, readyFeatureTasks, saveFeature } from "./feature-store.mjs";
+import { FEATURE_SCHEMA_VERSION, listFeatures, loadFeature, readyFeatureTasks, saveFeature, validateFeature } from "./feature-store.mjs";
 import {
   addEvidence,
   assertFeaturePrerequisites,
@@ -34,7 +34,8 @@ import {
   setItem,
   setTaskStatus,
   setTaskTrackStandard,
-  splitCsv
+  splitCsv,
+  validateState
 } from "./store.mjs";
 import { headCommit } from "./repo-head.mjs";
 import { createLifecycleStore } from "./lifecycle-store.mjs";
@@ -54,7 +55,6 @@ export const USAGE =
   "Usage: state.mjs state migrate | task create|show|list|find|next|ready|status|item|transition|archive|handoff|close|supersede|reopen|track | " +
   "feature create|show|ready|link | decision set | evidence add | lesson record|none|search|rebuild | memory list|promote|retire | gate approve";
 
-const FEATURE_SCHEMA_VERSION = 1;
 const DEFAULT_LIST_LIMIT = 20;
 const DEFAULT_SEARCH_LIMIT = 5;
 const DEFAULT_CURSOR = 0;
@@ -154,6 +154,20 @@ const findTasks = ({ state, parsed, emit, summaryOptions }) => {
   emit(listTaskSummaries(state, summaryOptions(query)));
 };
 
+/**
+ * Persist changed tasks together with the feature manifest that names them. Both are validated before anything is
+ * written, so invalid input (an unknown task type, a dependency cycle) leaves no trace. The state is saved first:
+ * if the manifest write then fails, the task exists and `feature link` can add it again, whereas a manifest naming a
+ * task that was never saved would make every later read of that feature fail.
+ */
+const persistWithFeature = ({ root, state, feature, persist, tasks }) => {
+  // The manifest is checked first, as before: its error for an invalid task id is the one agents already see.
+  if (feature) validateFeature(feature, state);
+  validateState(structuredClone(state));
+  persist(tasks);
+  if (feature) saveFeature(root, feature, state);
+};
+
 const createFeature = ({ root, state, parsed, id, emit }) => {
   if (loadFeature(root, id, state)) throw new Error(`Feature already exists: ${id}`);
   emit(saveFeature(root, { schemaVersion: FEATURE_SCHEMA_VERSION, id, integrationBranch: option(parsed, "--branch"), tasks: [] }, state));
@@ -165,8 +179,7 @@ const linkFeature = ({ root, state, parsed, args, id, now, persist, respond }) =
   const task = ownEntry(state.tasks, taskId);
   const link = { featureId: id, taskId, dependsOn: splitCsv(option(parsed, "--depends-on")) ?? [] };
   linkFeatureTask(feature, task, () => listFeatures(root, state), link, now());
-  saveFeature(root, feature, state);
-  persist([task]);
+  persistWithFeature({ root, state, feature, persist, tasks: [task] });
   respond(task, { feature });
 };
 
@@ -192,11 +205,8 @@ const createTaskCommand = ({ root, state, parsed, id, now, persist, respond }) =
     small: parsed.flags.has(SMALL_FLAG),
     root
   }, now());
-  if (feature) {
-    feature.tasks.push({ id, dependsOn: splitCsv(option(parsed, "--depends-on")) ?? [] });
-    saveFeature(root, feature, state);
-  }
-  persist([task, ...acknowledged]);
+  if (feature) feature.tasks.push({ id, dependsOn: splitCsv(option(parsed, "--depends-on")) ?? [] });
+  persistWithFeature({ root, state, feature, persist, tasks: [task, ...acknowledged] });
   respond(task);
 };
 
