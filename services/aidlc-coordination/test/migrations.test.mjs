@@ -11,7 +11,7 @@ import { MIGRATIONS } from "../src/store/migrations.mjs";
 import { payloadDigest } from "../src/domain/fleet-commands.mjs";
 import { PostgresCoordinationRepository, SqliteCoordinationRepository } from "../src/coordination.mjs";
 import { PostgresFleetRepository } from "../src/fleet.mjs";
-import { applyPostgresMigrations, applySqliteMigrations, pendingMigrations } from "../src/store/migration-runner.mjs";
+import { MIGRATION_LOCK_TIMEOUT_MS, applyPostgresMigrations, applySqliteMigrations, pendingMigrations } from "../src/store/migration-runner.mjs";
 import {
   COORDINATION_POSTGRES_DDL,
   COORDINATION_SQLITE_DDL,
@@ -492,6 +492,32 @@ test("postgres: migration 4 upgrades a schema 3 database, keeps its events and c
       assert.equal((await board.eventsSince("old", 0)).length, SEEDED_EVENTS);
     } finally {
       await Promise.all([state.close(), board.close()]);
+    }
+  });
+});
+
+test("postgres: a migration that cannot get its locks fails fast with a clear message, changes nothing and succeeds once the lock is gone", { skip: !POSTGRES_URL }, async () => {
+  await withPostgresDatabase(async (url) => {
+    const pool = new pg.Pool({ connectionString: url });
+    const blocker = new pg.Client({ connectionString: url });
+    try {
+      assert.equal(MIGRATION_LOCK_TIMEOUT_MS, 10000);
+      assert.deepEqual(await applyPostgresMigrations(pool, [MIGRATIONS[0]]), [1]);
+      await blocker.connect();
+      await blocker.query("BEGIN");
+      await blocker.query("LOCK TABLE state_idempotency IN ACCESS SHARE MODE");
+      const started = Date.now();
+      await assert.rejects(
+        () => applyPostgresMigrations(pool, MIGRATIONS, { lockTimeoutMs: 300 }),
+        (error) => /could not take its database locks within 0\.3 s .* nothing was changed/.test(error.message) && error.cause.code === "55P03",
+      );
+      assert.ok(Date.now() - started < 5000, "failed fast instead of queueing");
+      assert.deepEqual((await pool.query("SELECT version::int AS version FROM schema_migrations ORDER BY version")).rows.map((row) => row.version), [1], "rolled back");
+      await blocker.query("ROLLBACK");
+      assert.deepEqual(await applyPostgresMigrations(pool, MIGRATIONS, { lockTimeoutMs: 300 }), ALL_VERSIONS.slice(1));
+    } finally {
+      await blocker.end();
+      await pool.end();
     }
   });
 });
