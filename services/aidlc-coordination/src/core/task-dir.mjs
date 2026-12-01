@@ -34,6 +34,15 @@ const stampedDirNames = (root, names, taskId) => names
  */
 const dirNameAmong = (root, names, taskId) => stampedDirNames(root, names, taskId).at(-1) ?? taskId;
 
+/**
+ * Stamped directories of `taskId` other than its recorded one and not recorded by any task (`recordedNames`): an agent or a
+ * copy made them. Lookups by id would prefer the newest of them over the recorded folder, so the gate reports each.
+ */
+export const strayTaskDirs = (root, taskId, recordedDir, recordedNames = []) => {
+  const known = new Set(recordedNames);
+  return stampedDirNames(root, taskDirNames(root), taskId).filter((name) => name !== recordedDir && !known.has(name));
+};
+
 /** Directory name of `taskId`: the newest `<stamp>-<id>` one, else the one named exactly like the id, else the id (nothing exists yet). */
 export const resolveTaskDirName = (root, taskId) => dirNameAmong(root, taskDirNames(root), taskId);
 /** Absolute task directory of `taskId`. */

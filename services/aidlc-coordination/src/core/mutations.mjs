@@ -87,7 +87,8 @@ export const ambiguousTaskId = (state, id, root) => {
   if (!root) return undefined;
   for (const name of taskDirNames(root)) {
     const stem = taskIdOfDirName(name);
-    if (stem !== id && stem !== stripped) continue;
+    // Only a folder that lookups could take for the other task's: named like `id`, a stamped folder of `id`, or `id`'s plain name.
+    if (name !== id && stem !== id && name !== stripped) continue;
     const owner = existing.find((task) => task.id !== id && recordedDirNamesOf(task).includes(name));
     if (owner) return describe(owner, name);
   }

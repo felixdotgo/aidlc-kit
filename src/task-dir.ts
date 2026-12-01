@@ -9,7 +9,7 @@ import * as taskDirModule from "../assets/aidlc/scripts/lib/core/task-dir.mjs";
 const paths: any = pathsModule;
 const taskDir: any = taskDirModule;
 
-/** Directory name of a task under `.agents/data/tasks`: the one named like the id, else `<stamp>-<id>`, else the id. */
+/** Directory name of a task under `.agents/data/tasks`: the newest `<stamp>-<id>` one, else the one named like the id, else the id. */
 export const resolveTaskDirName = (root: string, taskId: string): string => taskDir.resolveTaskDirName(root, taskId);
 /** Absolute directory of a task. */
 export const taskDirPath = (root: string, taskId: string): string => taskDir.taskDirPath(root, taskId);
