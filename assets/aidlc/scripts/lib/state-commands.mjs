@@ -42,6 +42,8 @@ import {
 import { ROOT_OPTION } from "./cli.mjs";
 import { LIFECYCLE_ERROR_CODE, LifecycleError } from "./core/errors.mjs";
 import { headCommit } from "./repo-head.mjs";
+import { recordedTaskDirNames, taskDirStamp } from "./core/paths.mjs";
+import { newTaskDirName } from "./core/task-dir.mjs";
 import { createLifecycleStore } from "./lifecycle-store.mjs";
 import {
   CLI_ACTION,
@@ -193,6 +195,9 @@ const createTaskCommand = ({ root, state, parsed, id, now, persist, respond }) =
   const featureId = option(parsed, "--feature");
   let feature;
   loadTask(root, id, state); // an unreadable archived record is reported before the duplicate-id check, as before
+  const createdAt = now();
+  // The local task directory carries the creation time (`<YYYYMMDD-HHmm>-<id>`, local time); fleet tasks never get a name here.
+  const dirName = newTaskDirName(root, id, taskDirStamp(createdAt), recordedTaskDirNames(state));
   const { task, acknowledged } = createTask(state, {
     id,
     title: option(parsed, "--title"),
@@ -209,8 +214,9 @@ const createTaskCommand = ({ root, state, parsed, id, now, persist, respond }) =
     baseCommit: option(parsed, "--base-commit") ?? headCommit(root),
     switchFrom: splitCsv(option(parsed, "--switch-from")),
     small: parsed.flags.has(SMALL_FLAG),
+    dirName,
     root
-  }, now());
+  }, createdAt);
   if (feature) feature.tasks.push({ id, dependsOn: splitCsv(option(parsed, "--depends-on")) ?? [] });
   persistWithFeature({ root, state, feature, persist, tasks: [task, ...acknowledged] });
   respond(task);

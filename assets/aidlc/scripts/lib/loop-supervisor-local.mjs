@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { acquireTaskLease, assertLoopPath } from "./loop-lease.mjs";
 import { validateRoot } from "./loop-runtime.mjs";
 import { acquireStateLock, loadTask, nextAction } from "./store.mjs";
+import { taskDirPath } from "./task-runtime.mjs";
 import { recoverLeadArtifact } from "./loop-lead-artifacts.mjs";
 import { HOLDER_ACTIVITY, LOOP_MODE } from "./constants/index.mjs";
 
@@ -57,7 +58,7 @@ export function createLocalSupervisorAdapter({ root: rootInput, taskId, onWarnin
           await recoverLeadArtifact({ root, taskId, task, assertOwned });
           await assertOwned();
         } else {
-          const journal = join(root, ".agents", "data", "tasks", taskId, ".lead-artifact-journal.json");
+          const journal = join(taskDirPath(root, taskId), ".lead-artifact-journal.json");
           try { lstatSync(journal); throw new Error("Pending lead artifact journal requires supervised recovery"); }
           catch (error) { if (error?.code !== "ENOENT") throw error; }
         }

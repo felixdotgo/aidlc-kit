@@ -4,14 +4,13 @@
  * because the worktrees root may be shared with other projects), and stopped worker containers of this project. Conservative: when in doubt
  * it keeps the item and says why; it never deletes outside the worktrees root or branches outside `aidlc/local/*`.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { BRANCH_PREFIX, realPathInside, removeJobArtifacts, SNAPSHOT_SUFFIX, WORKER_BRANCH_SUFFIX_PATTERN } from "./loop-local-disposal.mjs";
 import { CONTAINER_PREFIX, PROJECT_LABEL_KEY, projectLabelValue } from "./loop-local-docker.mjs";
-import { taskRuntimePath } from "./task-runtime.mjs";
+import { listTaskDirs, taskRuntimePath } from "./task-runtime.mjs";
 import { CLAIM_STATUS, ID_PATTERN, LOOP_EVENT } from "./constants/index.mjs";
 
-const TASKS_DIRECTORY = ".agents/data/tasks";
 const ASSIGNMENTS_FILE = "assignments.json";
 const WORKTREE_PREFIX = "worktree ";
 const BRANCH_REF_PREFIX = "branch refs/heads/";
@@ -27,10 +26,8 @@ export const claimIsLive = (assignment) => !FINISHED_CLAIMS.has(assignment.state
  * because an incomplete inventory must not be used to decide that something is unneeded.
  */
 export function readAllAssignments(root) {
-  const tasksDirectory = join(root, TASKS_DIRECTORY);
-  if (!existsSync(tasksDirectory)) return [];
   const assignments = [];
-  for (const taskId of readdirSync(tasksDirectory).filter((name) => ID_PATTERN.test(name))) {
+  for (const { ids: [taskId] } of listTaskDirs(root)) {
     let raw;
     try {
       raw = readFileSync(taskRuntimePath(root, taskId, ASSIGNMENTS_FILE), "utf8");

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import type { TaskState } from "../../src/model.js";
+import { taskDirPath } from "../../src/task-dir.js";
 
 const source = (path: string): string => readFileSync(resolve(path), "utf8");
 
@@ -31,8 +32,9 @@ const makeTask = (overrides: Partial<TaskState> = {}): TaskState => {
 };
 
 const writeTaskDir = (root: string, taskId: string): void => {
-  mkdirSync(join(root, ".agents", "data", "tasks", taskId), { recursive: true });
-  writeFileSync(join(root, ".agents", "data", "tasks", taskId, "intent.md"), INTENT_CONTENT);
+  const taskDir = taskDirPath(root, taskId);
+  mkdirSync(taskDir, { recursive: true });
+  writeFileSync(join(taskDir, "intent.md"), INTENT_CONTENT);
 };
 
 /** Headers a browser on the dashboard's own origin sends with every POST: the request-shape

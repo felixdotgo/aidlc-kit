@@ -11,7 +11,8 @@ import {
   DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, ENV, FLEET_ENABLED_FLAG, GATE, GIT_PATHSPEC_EXCLUDE, SMALL_CHANGE_FORBIDDEN_PREFIXES, SMALL_CHANGE_IGNORED_PREFIXES,
   SMALL_CHANGE_MAX_FILES, SMALL_CHANGE_MIGRATION_SEGMENTS, SMALL_CHANGE_LOCAL_PATHS, SMALL_TRACK_RISK_LEVELS, TASK_TRACK
 } from "../constants/index.mjs";
-import { projectConfigPath, taskRuntimeFilePath } from "./paths.mjs";
+import { projectConfigPath } from "./paths.mjs";
+import { taskRuntimeFilePath } from "./task-dir.mjs";
 import { COMMIT_PATTERN } from "./shared.mjs";
 
 /** Keys `config.smallChange` accepts. */

@@ -82,7 +82,8 @@ const DATA_DIR = [".agents", "data"];
  * symlinks, so a refused path with nothing behind it does not count) and the runtime copy readers use is not. */
 function strandedLegacyFile(root, entry) {
   const legacy = join(root, ...DATA_DIR, ...TASK_RUNTIME_FILES[entry.name](entry.taskId));
-  const current = join(root, ...DATA_DIR, "tasks", entry.taskId, "runtime", entry.name);
+  let current;
+  try { current = taskRuntimePath(root, entry.taskId, entry.name); } catch { return false; }
   return exists(legacy) && !exists(current);
 }
 

@@ -6,6 +6,7 @@ import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
 import { applyPlan, planInit } from "../../src/installer.js";
 import type { InitOptions } from "../../src/model.js";
+import { taskDirPath } from "../../src/task-dir.js";
 
 const loadRuntime = async (): Promise<{ runLoop: (options: Record<string, unknown>) => Promise<any> }> => import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-runtime.mjs"));
 const runState = (root: string, ...args: string[]): any => JSON.parse(execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/state.mjs"), ...args], { cwd: root, encoding: "utf8" }));
@@ -33,7 +34,7 @@ test("supervised task stops at all three human gates and resumes through complet
   await fixture("gates", async (root) => {
     const id = "loop-gates";
     runState(root, "task", "create", id, "--title", "Loop gates");
-    const taskDir = join(root, ".agents/data/tasks", id);
+    const taskDir = taskDirPath(root, id);
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "intent.md"), intent);
     const { runLoop } = await loadRuntime();
@@ -84,7 +85,7 @@ test("two no-progress turns pause without inventing completion and resume from c
   await fixture("stall", async (root) => {
     const id = "loop-stall";
     runState(root, "task", "create", id, "--title", "Loop stall");
-    const taskDir = join(root, ".agents/data/tasks", id);
+    const taskDir = taskDirPath(root, id);
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "intent.md"), intent);
     const { runLoop } = await loadRuntime();
@@ -93,7 +94,7 @@ test("two no-progress turns pause without inventing completion and resume from c
     assert.equal(stopped.status, "paused");
     assert.match(stopped.stopReason, /without observable progress/);
     assert.equal(runState(root, "task", "show", id).result.status, "paused");
-    const record = JSON.parse(readFileSync(join(root, ".agents/data/tasks", id, "runtime", "run.json"), "utf8"));
+    const record = JSON.parse(readFileSync(join(taskDirPath(root, id), "runtime", "run.json"), "utf8"));
     assert.equal(record.iteration, 2);
     const progress = async ({ onSessionId }: { onSessionId: (id: string) => void }) => {
       onSessionId("stall-session");
@@ -114,7 +115,7 @@ test("context failures before the driver pause safely and permit resume after re
     await fixture(`context-${name}`, async (root) => {
       const id = `loop-context-${name}`;
       runState(root, "task", "create", id, "--title", "Context recovery");
-      const taskDir = join(root, ".agents/data/tasks", id);
+      const taskDir = taskDirPath(root, id);
       mkdirSync(taskDir, { recursive: true });
       writeFileSync(join(taskDir, "intent.md"), intent);
       const contextPath = join(root, ".agents/aidlc/scripts/context.mjs");
@@ -132,7 +133,7 @@ test("context failures before the driver pause safely and permit resume after re
       assert.equal(stopped.status, "paused");
       assert.match(stopped.stopReason, /context packet generation or validation failed/);
       assert.equal(calls, 0);
-      const recordPath = join(root, ".agents/data/tasks", id, "runtime", "run.json");
+      const recordPath = join(taskDirPath(root, id), "runtime", "run.json");
       const pausedRecord = JSON.parse(readFileSync(recordPath, "utf8"));
       assert.equal(pausedRecord.sessionId, null);
       assert.equal(pausedRecord.pausedByLoop, true);
@@ -157,7 +158,7 @@ test("maxTurns bounds each supervised run, not the task lifetime", { skip: proce
   await fixture("turns", async (root) => {
     const id = "loop-turns";
     runState(root, "task", "create", id, "--title", "Loop turns");
-    const taskDir = join(root, ".agents/data/tasks", id);
+    const taskDir = taskDirPath(root, id);
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "intent.md"), intent);
     const { runLoop } = await loadRuntime();
@@ -178,7 +179,7 @@ test("maxTurns bounds each supervised run, not the task lifetime", { skip: proce
     assert.equal(second.status, "paused");
     assert.match(second.stopReason, /turn limit reached/);
     assert.equal(calls, 4);
-    const record = JSON.parse(readFileSync(join(root, ".agents/data/tasks", id, "runtime", "run.json"), "utf8"));
+    const record = JSON.parse(readFileSync(join(taskDirPath(root, id), "runtime", "run.json"), "utf8"));
     assert.equal(record.iteration, 4);
   });
 });
@@ -187,7 +188,7 @@ test("a daemon stop ends the run as stopped without pausing the task, and the ru
   await fixture("stop", async (root) => {
     const id = "loop-stop";
     runState(root, "task", "create", id, "--title", "Loop stop");
-    const taskDir = join(root, ".agents/data/tasks", id);
+    const taskDir = taskDirPath(root, id);
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "intent.md"), intent);
     const { runLoop } = await loadRuntime();

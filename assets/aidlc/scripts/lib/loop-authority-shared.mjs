@@ -30,12 +30,13 @@
  * @property {(taskId: string) => Promise<object | null>} readTask
  * @property {(taskId: string) => Promise<object>} activate Move the task back to active.
  */
-import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { explainFleetConflict } from "./loop-holder.mjs";
 import { prepareLoopIntake } from "./loop-intake.mjs";
 import { normalizeTitle } from "./store.mjs";
-import { resolveTaskRuntimeRead, taskRuntimeDir } from "./task-runtime.mjs";
+import { resolveTaskRuntimeRead, taskDirNames, taskDirPath, taskRuntimeDir } from "./task-runtime.mjs";
+import { taskIdOfDirName } from "./core/paths.mjs";
 import { ID_PATTERN, REQUIREMENT_MAX_BYTES, TASK_STATUS } from "./constants/index.mjs";
 
 const INTAKE_FILES = ["intake.json", "requirement.md"];
@@ -75,7 +76,7 @@ export const stateError = (error) => {
 
 /** Pick a unique, case-insensitive task id for an intake that did not name one. */
 const uniqueTaskId = (root, slug, takenIds) => {
-  const dirs = existsSync(tasksDir(root)) ? readdirSync(tasksDir(root)) : [];
+  const dirs = taskDirNames(root).flatMap((name) => [name, taskIdOfDirName(name)]);
   const existing = new Set([...takenIds, ...dirs].map((id) => id.toLowerCase()));
   const base = slug.slice(0, TASK_ID_SLUG_MAX).replace(/-+$/, "") || FALLBACK_TASK_ID;
   let taskId = slug;
@@ -114,7 +115,7 @@ const guardedIntake = async (root, taskId, readTask, body) => {
         if (!preexisting[index]) unlinkIfPresent(path);
       });
       if (!runtimeExisted) rmdirQuietly(taskRuntimeDir(root, taskId));
-      rmdirQuietly(join(tasksDir(root), taskId));
+      rmdirQuietly(taskDirPath(root, taskId));
     }
     throw error;
   }

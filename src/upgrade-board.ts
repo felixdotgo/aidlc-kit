@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { EVIDENCE_KIND, EVIDENCE_RESULT, FILE_OWNER, GATE, GATES, LANGUAGE, OWNERSHIP_CLASS, PHASE, PHASES, RISK_LEVEL, TASK_STATUS, TASK_TYPE, TASK_TYPES } from "./model.js";
 import type { FileSpec, TaskState, WorkflowState } from "./model.js";
 import { resolveProjectPath } from "./project-path.js";
+import { resolveTaskDirName } from "./task-dir.js";
 import { emptyState, renderWorkplan, validateState } from "./state.js";
 
 /** Task statuses a legacy BOARD row may carry (legacy input vocabulary). */
@@ -40,7 +41,7 @@ const taskFromLegacyRow = (root: string, files: FileSpec[], row: string[], recor
   const oldDoc = safePath(root, doc ?? "");
   const source = existsSync(oldDoc) ? readFileSync(oldDoc, "utf8") : "";
   const frontmatter = parseFrontmatter(source);
-  const stableDir = `.agents/data/tasks/${id}`;
+  const stableDir = `.agents/data/tasks/${resolveTaskDirName(root, id ?? "")}`;
   const prosePath = `${stableDir}/intent-design.md`;
   const workplanPath = `${stableDir}/workplan.md`;
   if (source) files.push({ path: prosePath, owner: FILE_OWNER.STATE, ownershipClass: OWNERSHIP_CLASS.STATE, content: source });

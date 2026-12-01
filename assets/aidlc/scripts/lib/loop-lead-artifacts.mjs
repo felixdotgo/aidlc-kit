@@ -1,6 +1,8 @@
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACTS } from "./constants/index.mjs";
+import { TASK_DATA_REL, taskArtifactRel } from "./core/paths.mjs";
+import { resolveTaskDirName } from "./core/task-dir.mjs";
 import { sha256 } from "./util.mjs";
 
 const digest = (path) => {
@@ -14,12 +16,12 @@ const hexOrNull = (x) => x === null || (typeof x === "string" && /^[a-f0-9]{64}$
 const safeFile = (path) => { const stat = lstatSync(path); if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Unsafe lead artifact journal"); };
 function directory(root, id) {
   let cursor = root;
-  for (const part of [".agents", "data", "tasks", id]) { cursor = join(cursor, part); const stat = lstatSync(cursor); if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe lead artifact directory"); }
+  for (const part of [...TASK_DATA_REL.split("/"), resolveTaskDirName(root, id)]) { cursor = join(cursor, part); const stat = lstatSync(cursor); if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe lead artifact directory"); }
   return cursor;
 }
 /** Read the expected digest for a phase packet while holding the same lock. */
 export function leadArtifactDigest({ root, taskId, task, name }) {
-  if (!ARTIFACTS.includes(name) || task.artifacts?.[name] !== `.agents/data/tasks/${taskId}/${name}.md`) throw new Error("Invalid canonical artifact path");
+  if (!ARTIFACTS.includes(name) || task.artifacts?.[name] !== taskArtifactRel(resolveTaskDirName(root, taskId), name)) throw new Error("Invalid canonical artifact path");
   return digest(join(directory(root, taskId), `${name}.md`));
 }
 /** Must be called while holding the canonical state lock and supervisor fence. */

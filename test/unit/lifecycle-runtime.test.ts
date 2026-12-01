@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { applyPlan, planInit, readManifest } from "../../src/installer.js";
 import type { InitOptions } from "../../src/model.js";
+import { taskDirPath } from "../../src/task-dir.js";
 
 const options = (root: string): InitOptions => ({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false });
 const run = (root: string, script: string, args: string[], cwd = root): string => execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts", script), ...args], { cwd, encoding: "utf8" });
@@ -48,7 +49,7 @@ test("installed lifecycle CLI parses strictly and resolves one canonical project
     assert.match(incompletePromotion.stderr, /--source-task/);
     const id = "2026-strict-argv";
     run(root, "state.mjs", ["--title=Strict argv", "--area=root", "task", "create", id]);
-    const taskDir = join(root, ".agents/data/tasks", id);
+    const taskDir = taskDirPath(root, id);
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "intent.md"), "# Intent\n\n## 📋 Problem\nx\n## 🗺️ Affected areas\nx\n## 💭 Assumptions\nx\n## ❓ Open questions\nnone\n## 🎯 Scope\nx\n");
 
@@ -118,7 +119,7 @@ test("installed local scripts drive the lifecycle without an aidlc executable or
     applyPlan(root, planInit(options(root)));
     const id = "2026-0001-runtime";
     run(root, "state.mjs", ["task", "create", id, "--title", "Runtime smoke", "--type", "bug", "--language", "en", "--area", "root"]);
-    const taskDir = join(root, ".agents/data/tasks", id);
+    const taskDir = taskDirPath(root, id);
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "intent.md"), "# Intent\n\n## 📋 Problem\nx\n## 🗺️ Affected areas\nx\n## 💭 Assumptions\nx\n## ❓ Open questions\nnone\n## 🎯 Scope\nx\n");
     writeFileSync(join(taskDir, "design.md"), "# Design\n\n## 🧩 Solution per affected area\nx\n## 📌 Spec traceability\nx\n## 🔗 Cross-service contracts\nnone\n## ⚠️ Risks / edge cases\nnone\n");
@@ -230,7 +231,7 @@ test("installed runtime supports audited handoff, reopen, close, and atomic supe
     applyPlan(root, planInit(options(root)));
     const predecessor = "2026-0002-predecessor"; const successor = "2026-0003-successor";
     run(root, "state.mjs", ["task", "create", predecessor, "--title", "Blocked release", "--type", "bug", "--language", "en", "--area", "root"]);
-    const taskDir = join(root, ".agents/data/tasks", predecessor); mkdirSync(taskDir, { recursive: true });
+    const taskDir = taskDirPath(root, predecessor); mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "intent.md"), "# Intent\n\n## 📋 Problem\nx\n## 🗺️ Affected areas\nx\n## 💭 Assumptions\nx\n## ❓ Open questions\nnone\n## 🎯 Scope\nx\n");
     writeFileSync(join(taskDir, "design.md"), "# Design\n\n## 🧩 Solution per affected area\nx\n## 📌 Spec traceability\nx\n## 🔗 Cross-service contracts\nnone\n## ⚠️ Risks / edge cases\nnone\n");
     run(root, "state.mjs", ["task", "status", predecessor, "--status", "blocked_on_user"]);
@@ -269,7 +270,7 @@ test("persisted mutations degrade derived-step failures to warnings instead of f
     applyPlan(root, planInit(options(root)));
     const first = "2026-0005-first";
     run(root, "state.mjs", ["task", "create", first, "--title", "First archived", "--type", "bug", "--language", "en", "--area", "root"]);
-    const taskDir = join(root, ".agents/data/tasks", first); mkdirSync(taskDir, { recursive: true });
+    const taskDir = taskDirPath(root, first); mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "intent.md"), "# Intent\n\n## 📋 Problem\nx\n## 🗺️ Affected areas\nx\n## 💭 Assumptions\nx\n## ❓ Open questions\nnone\n## 🎯 Scope\nx\n");
     writeFileSync(join(taskDir, "design.md"), "# Design\n\n## 🧩 Solution per affected area\nx\n## 📌 Spec traceability\nx\n## 🔗 Cross-service contracts\nnone\n## ⚠️ Risks / edge cases\nnone\n");
     run(root, "state.mjs", ["task", "status", first, "--status", "blocked_on_user"]);
@@ -302,7 +303,7 @@ test("persisted mutations degrade derived-step failures to warnings instead of f
 
     const third = "2026-0007-third";
     run(root, "state.mjs", ["task", "create", third, "--title", "Third", "--area", "root"]);
-    const workplan = join(root, ".agents/data/tasks", third, "workplan.md");
+    const workplan = join(taskDirPath(root, third), "workplan.md");
     writeFileSync(join(root, "outside.md"), "outside\n");
     rmSync(workplan); symlinkSync(join(root, "outside.md"), workplan);
     const item = JSON.parse(run(root, "state.mjs", ["task", "item", third, "T1", "--status", "todo", "--label", "After symlink"]));

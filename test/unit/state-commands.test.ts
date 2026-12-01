@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import test from "node:test";
+import { taskDirPath } from "../../src/task-dir.js";
 
 const scriptPath = resolve("dist/assets/.agents/aidlc/scripts/state.mjs");
 const load = () => import(resolve("dist/assets/.agents/aidlc/scripts/lib/state-commands.mjs"));
@@ -146,7 +147,7 @@ test("the combined small-track confirmation runs through the built state CLI", (
   const id = "2026-0005-combined";
   try {
     ok(root, ["task", "create", id, "--title", "Combined task", "--small"]);
-    const artifacts = join(root, ".agents/data/tasks", id);
+    const artifacts = taskDirPath(root, id);
     mkdirSync(artifacts, { recursive: true });
     writeFileSync(join(artifacts, "intent.md"), INTENT_TEXT);
     writeFileSync(join(artifacts, "design.md"), DESIGN_TEXT);

@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { ensureTaskRuntimeDir, resolveTaskRuntimeRead } from "./task-runtime.mjs";
+import { ensureTaskRuntimeDir, resolveTaskRuntimeRead, taskDirPath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
 import { normalizeTitle } from "./store.mjs";
 import { sha256 as digest } from "./util.mjs";
@@ -33,7 +33,7 @@ export async function prepareLoopIntake({ root, taskId, requirement, authority, 
     const stat = lstatSync(path);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe intake directory");
   }
-  const directory = join(base, taskId);
+  const directory = taskDirPath(project, taskId);
   if (!existsSync(directory)) mkdirSync(directory, { mode: 0o700 });
   const stat = lstatSync(directory);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe task directory");

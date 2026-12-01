@@ -10,6 +10,7 @@ import {
 import { checkGate } from "./gates.mjs";
 import { readyTaskItems } from "./items.mjs";
 import { nextAction } from "./next-action.mjs";
+import { recordedTaskDirNames, taskArtifactRel, TASK_DIR_STAMP_PATTERN, taskIdOfDirName } from "./paths.mjs";
 import { COMMIT_PATTERN, ownEntry, setOwnEntry, terminal, text } from "./shared.mjs";
 import { isSmallTrack, smallTrackCreationBlockers, smallTrackIneligibility } from "./small-change.mjs";
 
@@ -60,7 +61,12 @@ const DEFAULT_TASK_AREA = "root";
 const DEFAULT_TASK_BRANCH = "—";
 const SETTABLE_TASK_STATUSES = Object.freeze([TASK_STATUS.ACTIVE, TASK_STATUS.BLOCKED_ON_USER, TASK_STATUS.PAUSED]);
 const ADDABLE_EVIDENCE_KINDS = Object.freeze(EVIDENCE_KINDS.filter((kind) => kind !== EVIDENCE_KIND.APPROVAL));
-const taskArtifactPath = (id, name) => `.agents/data/tasks/${id}/${name}.md`;
+/** The requested directory name when it is `<stamp>-<id>` and no other task has it as an id or directory; otherwise the plain id. */
+const chosenTaskDirName = (state, id, dirName) => {
+  if (typeof dirName !== "string" || dirName === id || !TASK_DIR_STAMP_PATTERN.test(dirName) || taskIdOfDirName(dirName) !== id) return id;
+  const taken = new Set([...Object.keys(state.tasks), ...Object.keys(state.archive ?? {}), ...recordedTaskDirNames(state)].map((name) => name.toLowerCase()));
+  return taken.has(dirName.toLowerCase()) ? id : dirName;
+};
 const auditedInput = (input) => input.mode === TRANSITION_MODE.AUDITED && text(input.reason?.trim()) && text(input.source?.trim());
 const diagnosticEvidence = (source, detail, recordedAt) => ({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, detail, recordedAt });
 
@@ -82,6 +88,7 @@ export const acknowledgeSwitch = (state, tokens = []) => {
 
 /** Create a task in `state`: normalises the title, rejects duplicate and case-colliding ids, validates the switch acknowledgement.
  * input: id, title, type, language, risk, areas[], featureId, featureExists (false rejects; may be a function, called only after the id and switch checks),
+ * dirName (optional `<stamp>-<id>` task directory name; dropped for the plain id when another task already uses that name),
  * baseCommit, switchFrom[], small (true requests the small track; `root` is the project root its eligibility is read from).
  * Returns { task, acknowledged } where `acknowledged` are the prior tasks that received the resume diagnostic. */
 export const createTask = (state, input, recordedAt = new Date().toISOString()) => {
@@ -94,6 +101,7 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
   const acknowledgedIds = acknowledgeSwitch(state, input.switchFrom);
   const featureExists = typeof input.featureExists === "function" ? input.featureExists() : input.featureExists;
   if (featureId && featureExists === false) throw new Error(`Unknown feature: ${featureId}`);
+  const dirName = chosenTaskDirName(state, id, input.dirName);
   const risk = input.risk ?? RISK_LEVEL.NORMAL;
   if (input.small === true) assertSmallTrackAllowed(input.root, risk, input.baseCommit);
   const task = {
@@ -109,7 +117,7 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
     ...(input.small === true ? { track: TASK_TRACK.SMALL } : {}),
     areas: input.areas ?? [DEFAULT_TASK_AREA],
     branch: DEFAULT_TASK_BRANCH,
-    artifacts: Object.fromEntries(ARTIFACTS.map((name) => [name, taskArtifactPath(id, name)])),
+    artifacts: Object.fromEntries(ARTIFACTS.map((name) => [name, taskArtifactRel(dirName, name)])),
     decisions: [],
     tasks: [],
     evidence: [],

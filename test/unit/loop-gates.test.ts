@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { applyPlan, planInit } from "../../src/installer.js";
 import type { InitOptions } from "../../src/model.js";
+import { taskDirPath } from "../../src/task-dir.js";
 
 test("a live loop lease rejects local gate approval until the runner releases it", () => {
   const root = mkdtempSync(join(tmpdir(), "aidlc-loop-gate-"));
@@ -16,7 +17,7 @@ test("a live loop lease rejects local gate approval until the runner releases it
     applyPlan(root, planInit(options));
     const id = "loop-gate-fixture";
     assert.equal(run("task", "create", id, "--title", "Loop gate fixture").status, 0);
-    const taskDir = join(root, ".agents/data/tasks", id);
+    const taskDir = taskDirPath(root, id);
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "intent.md"), "# Intent\n\n## 📋 Problem\nx\n## 🗺️ Affected areas\nx\n## 💭 Assumptions\nx\n## ❓ Open questions\nnone\n## 🎯 Scope\nx\n");
     assert.equal(run("task", "status", id, "--status", "blocked_on_user").status, 0);

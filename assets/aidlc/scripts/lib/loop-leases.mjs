@@ -8,16 +8,16 @@ import { join, resolve } from "node:path";
 import { ASSIGNMENT_STATE_LABELS, assignmentReadPath, assignmentRemedy, showLocalAssignments } from "./assignment-store.mjs";
 import { CLAIM_SOURCE, formatLeaseDuration, toClaim } from "./claims.mjs";
 import { WORKER_INDEX_LOCK_FILE, workerLogDirectory } from "./loop-worker-log.mjs";
-import { isRegularFile, legacyTaskRuntimePath, taskRuntimePath } from "./task-runtime.mjs";
+import { isRegularFile, legacyTaskRuntimePath, listTaskDirs, taskRuntimePath } from "./task-runtime.mjs";
 import { CLEAR_STALE_COMMAND, clearStaleHolder, explainHolder, formatAge, GUARD_STALE_MS, LEASE_TTL_MS, LOCK_TTL_MS, pidAlive, readGuard, readHolder } from "./loop-holder.mjs";
 import { CLAIM_EFFECTIVE_STATE, CLAIM_STATUS, HOLDER_ACTIVITY, ID_PATTERN, LEASE_ENTRY_CATEGORY, LEASE_ENTRY_KIND, LEASE_STATE, REMOTE_LEASE_MS } from "./constants/index.mjs";
 
 export const LEASES_SCHEMA_VERSION = 1;
 const STATE_LOCK_STALE_MS = 30000;
 
+const tasksDir = (root) => join(root, ".agents", "data", "tasks");
 const loopDir = (root) => join(root, ".agents", "data", "loop");
 const assignmentsDir = (root) => join(loopDir(root), "assignments");
-const tasksDir = (root) => join(root, ".agents", "data", "tasks");
 const isDirectory = (path) => { try { const stat = lstatSync(path); return stat.isDirectory() && !stat.isSymbolicLink(); } catch { return false; } };
 const listDir = (dir) => { try { return readdirSync(dir).sort(); } catch (error) { if (error?.code === "ENOENT") return []; throw error; } };
 const isFile = (path) => { try { const stat = lstatSync(path); return stat.isFile() && !stat.isSymbolicLink(); } catch { return false; } };
@@ -169,8 +169,9 @@ export function collectLocalLeases(rootInput, { taskId } = {}) {
     entries.push(holderEntry({ category: LEASE_ENTRY_CATEGORY.ASSIGNMENT_LOCK, kind: LEASE_ENTRY_KIND.LOCK, scope: `workers:${id}`, entry, blocks: `worker container index updates for ${id} (they wait up to 5s)`, liveRemedy: "Short-lived; wait for the worker log update to finish", ttlMs: LOCK_TTL_MS }));
   };
   // Current layout: .agents/data/tasks/<id>/runtime/{assignments.json,assignments.lock}.
-  for (const id of listDir(tasksDir(root))) {
-    if (!ID_PATTERN.test(id) || !wanted(id) || !isDirectory(join(tasksDir(root), id))) continue;
+  for (const { name, ids } of listTaskDirs(root)) {
+    const id = ids.find((candidate) => wanted(candidate));
+    if (id === undefined || !isDirectory(join(tasksDir(root), name))) continue;
     let lock, guard, record;
     try { lock = taskRuntimePath(root, id, "assignments.lock"); guard = `${lock}.guard`; record = taskRuntimePath(root, id, "assignments.json"); } catch { continue; }
     if (isFile(lock)) assignmentLock(lock, id);

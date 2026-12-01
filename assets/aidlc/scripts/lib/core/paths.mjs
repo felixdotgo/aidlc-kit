@@ -24,10 +24,37 @@ export const TASK_DATA_REL = ".agents/data/tasks";
 /** Name of a task's operational runtime directory inside its task directory. */
 export const TASK_RUNTIME_DIR = "runtime";
 
+/** A task directory may start with this local-time stamp (`YYYYMMDD-HHmm-`); a task id never has to. */
+export const TASK_DIR_STAMP_PATTERN = /^\d{8}-\d{4}-/;
+const PAD_WIDTH = 2;
+const YEAR_PAD_WIDTH = 4;
+const padded = (value, width = PAD_WIDTH) => String(value).padStart(width, "0");
+
+/** `YYYYMMDD-HHmm` of an ISO timestamp in the machine's local time zone; `undefined` when the timestamp is not a date. */
+export const taskDirStamp = (isoTimestamp) => {
+  const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return undefined;
+  const day = `${padded(date.getFullYear(), YEAR_PAD_WIDTH)}${padded(date.getMonth() + 1)}${padded(date.getDate())}`;
+  return `${day}-${padded(date.getHours())}${padded(date.getMinutes())}`;
+};
+/** Name of a task directory: `<stamp>-<id>`, or just the id (the older form) when there is no stamp. */
+export const taskDirName = (id, stamp) => (stamp ? `${stamp}-${id}` : id);
+/** The task id a directory name stands for: one leading stamp removed. Callers also check the unstripped name (an older id may start with a stamp shape). */
+export const taskIdOfDirName = (name) => name.replace(TASK_DIR_STAMP_PATTERN, "");
+/** True when `dirName` is a directory name task `id` may have: the id itself or `<stamp>-<id>`. */
+export const isTaskDirOf = (dirName, id) => dirName === id || (TASK_DIR_STAMP_PATTERN.test(dirName) && taskIdOfDirName(dirName) === id);
+/** Position of the task directory in a project-relative artifact path (`.agents/data/tasks/<dir>/<file>`). */
+const TASK_DIR_SEGMENT = 3;
+/** Task directory names recorded by the artifact paths of the tasks in `state`, active and archived. */
+export const recordedTaskDirNames = (state) => [...Object.values(state.tasks), ...Object.values(state.archive ?? {})]
+  .flatMap((existing) => Object.values(existing.artifacts ?? {}))
+  .map((path) => (typeof path === "string" ? path.split("/")[TASK_DIR_SEGMENT] : undefined))
+  .filter(Boolean);
+/** Project-relative path of one artifact of the task directory `dirName`. */
+export const taskArtifactRel = (dirName, artifact) => `${TASK_DATA_REL}/${dirName}/${artifact}.md`;
+
 /** Absolute path of the project config. */
 export const projectConfigPath = (root) => join(resolve(root), PROJECT_CONFIG_REL);
-/** Absolute path of one file in a task's runtime directory (`.agents/data/tasks/<id>/runtime/<name>`). */
-export const taskRuntimeFilePath = (root, taskId, name) => join(resolve(root), TASK_DATA_REL, taskId, TASK_RUNTIME_DIR, name);
 /** Absolute path of the state catalog. */
 export const statePath = (root) => join(resolve(root), STATE_FILE_REL);
 /** Absolute path of the lesson index. */

@@ -6,6 +6,7 @@ import { join, resolve, sep } from "node:path";
 import { DEFAULT_HOST, DEFAULT_UI_PORT, ENV, ID_PATTERN, LOOP_MODE, UI_CREDENTIAL_LENGTH } from "../model.js";
 import { errorFields, LOG_LEVEL, logEventLimited } from "./log.js";
 import type { UiAuthority, UiAuthorityMode } from "./authority.js";
+import { taskDirPath } from "../task-dir.js";
 
 export type { UiAuthorityMode } from "./authority.js";
 
@@ -86,7 +87,7 @@ export const TASK_ID_PATTERN = ID_PATTERN;
 /** `.agents/data/tasks`: one directory per task (review artifacts at its root, operational data under `runtime/`). */
 export const tasksDataDir = (root: string): string => join(root, ".agents", "data", "tasks");
 /** `.agents/data/tasks/<taskId>/runtime`: the task's operational files (validate with TASK_ID_PATTERN first). */
-export const taskRuntimeDir = (root: string, taskId: string): string => join(tasksDataDir(root), taskId, "runtime");
+export const taskRuntimeDir = (root: string, taskId: string): string => join(taskDirPath(root, taskId), "runtime");
 /** Per-task event log (`runtime/events.jsonl`, rotated to `events.jsonl.1`) of a canonical task id (validate with TASK_ID_PATTERN first). */
 export const taskEventsLogPath = (root: string, taskId: string): string => join(taskRuntimeDir(root, taskId), "events.jsonl");
 export const daemonLockPath = (root: string): string => join(loopDataDir(root), "daemon.lock");

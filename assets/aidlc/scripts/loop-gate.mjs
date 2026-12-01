@@ -10,6 +10,7 @@ import { acquireStateLock, approveAndAdvance, checkGate, loadState, saveState } 
 import { formatGateView } from "./lib/runtime.mjs";
 import { FAIL_FORMAT, fail } from "./lib/cli.mjs";
 import { requireLocalAuthority } from "./lib/authority.mjs";
+import { taskDirPath } from "./lib/task-runtime.mjs";
 import { leadArtifactDigest } from "./lib/loop-lead-artifacts.mjs";
 import { readLocalGateCheckpoint } from "./lib/loop-local-gate-receipt.mjs";
 import { ARTIFACTS, COMMAND_TIMEOUT_MS, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, ID_PATTERN, OUTPUT_FORMAT, TASK_STATUS } from "./lib/constants/index.mjs";
@@ -23,7 +24,7 @@ const digest = (value) => createHash("sha256").update(JSON.stringify(value)).dig
 function snapshot(root, taskId, state) {
   const task = state.tasks[taskId];
   if (!task || task.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error("Task is not waiting at a human gate");
-  const pending = join(root, ".agents", "data", "tasks", taskId, ".lead-artifact-journal.json");
+  const pending = join(taskDirPath(root, taskId), ".lead-artifact-journal.json");
   try { lstatSync(pending); throw new Error("Pending artifact journal requires supervised recovery before review"); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
   const checks = checkGate(root, state, taskId, task.gate);

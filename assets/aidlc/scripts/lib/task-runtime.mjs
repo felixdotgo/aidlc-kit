@@ -1,7 +1,7 @@
 /**
  * Per-task operational data lives under the task's own directory:
  *
- *   .agents/data/tasks/<taskId>/runtime/
+ *   .agents/data/tasks/<taskId>/runtime/   (the directory may be named <YYYYMMDD-HHmm>-<taskId>; see resolveTaskDir)
  *     assignments.json      local worker claims (`assignment-store.mjs`)
  *     assignments.lock      short mutex around one assignments read-modify-write
  *     events.jsonl (+ .1)   the task's event history (`loop-stream.mjs`)
@@ -27,6 +27,10 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { assertNoSymlinkPath } from "./fs-safe.mjs";
 import { ID_PATTERN } from "./constants/index.mjs";
+import { TASK_DATA_REL } from "./core/paths.mjs";
+import { resolveTaskDirName, taskDirPath } from "./core/task-dir.mjs";
+
+export { listTaskDirs, newTaskDirName, resolveTaskDirName, taskDirNames, taskDirPath } from "./core/task-dir.mjs";
 
 /** Runtime file names and where an older aidlc-kit kept each one (relative to `.agents/data`). */
 export const TASK_RUNTIME_FILES = Object.freeze({
@@ -58,14 +62,24 @@ const safeJoin = (root, parts) => {
   return join(resolve(root), relative);
 };
 
-/** `.agents/data/tasks/<taskId>/runtime`, every component checked for symlinks. */
+/** Project-relative task directory parts of `taskId`: `<id>` or `<stamp>-<id>`, whichever exists (see `resolveTaskDirName`). */
+const taskDirParts = (root, taskId) => [...TASK_DATA_REL.split("/"), resolveTaskDirName(root, safeTaskId(taskId))];
+
+/** Absolute directory of one task (`.agents/data/tasks/<id>` or `.../<stamp>-<id>`), every component checked for symlinks. */
+export function resolveTaskDir(root, taskId) {
+  const parts = taskDirParts(root, taskId);
+  assertNoSymlinkPath(root, join(...parts), { message: symlinkMessage });
+  return taskDirPath(root, taskId);
+}
+
+/** `<task directory>/runtime`, every component checked for symlinks. */
 export function taskRuntimeDir(root, taskId) {
-  return safeJoin(root, [".agents", "data", "tasks", safeTaskId(taskId), "runtime"]);
+  return safeJoin(root, [...taskDirParts(root, taskId), "runtime"]);
 }
 
 /** The current location of one runtime file (`name` from TASK_RUNTIME_FILES). */
 export function taskRuntimePath(root, taskId, name) {
-  return safeJoin(root, [".agents", "data", "tasks", safeTaskId(taskId), "runtime", safeName(name)]);
+  return safeJoin(root, [...taskDirParts(root, taskId), "runtime", safeName(name)]);
 }
 
 /** Where an older aidlc-kit kept the same runtime file. */

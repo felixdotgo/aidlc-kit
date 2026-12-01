@@ -5,6 +5,7 @@ import { normalizeProjectRelative } from "../project-path.js";
 import { ARTIFACTS, EVIDENCE_KIND, EVIDENCE_RESULT } from "../model.js";
 import type { TaskState, WorkflowState } from "../model.js";
 import { assertTaskArtifactPath, loadTask } from "../state.js";
+import { isTaskDirOf } from "../task-dir.js";
 import type { FleetGate, GatePayload } from "./authority.js";
 import { authorityOf } from "./authority-factory.js";
 import { SAFE_PATH_STATUS, walkNoSymlinks } from "./files.js";
@@ -57,7 +58,7 @@ const readTaskArtifact = (root: string, id: string, artifactPath: string): strin
     assertTaskArtifactPath(id, artifactPath);
     parts = normalizeProjectRelative(artifactPath, `Invalid artifact path for ${id}: ${artifactPath}`).split(sep);
   } catch { return undefined; }
-  if (parts[ARTIFACT_TASK_SEGMENT] !== id) return undefined;
+  if (!isTaskDirOf(parts[ARTIFACT_TASK_SEGMENT] ?? "", id)) return undefined;
   const target = walkNoSymlinks(root, parts);
   if (target.status !== SAFE_PATH_STATUS.OK) return undefined;
   let descriptor: number | undefined;
