@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -105,6 +105,10 @@ test("local worker batch labels its container and records the container index an
   const name = run!.match(/--name (aidlc-worker-[0-9a-f-]+)/)![1]!;
   assert.ok(run!.includes(`--name ${name} --label aidlc.task=task --label aidlc.item=one --label aidlc.worker=worker --label aidlc.assignment=assignment --label aidlc.project=${projectLabelValue(root)} --read-only`), run);
   assert.ok(!docker.lines().some((line) => line.includes("--version") && line.includes("--label")), "preflight carries no labels");
+  // The turn runs on the immutable image ID the preflight resolved, with the shared flags in the shared order.
+  assert.ok(run!.startsWith("run --rm --interactive --name aidlc-worker-"), run);
+  assert.match(run!, / --read-only --user \d+:\d+ --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 2g --cpus 2 --tmpfs \/tmp:rw,nosuid,nodev,size=256m /);
+  assert.match(run!, / --entrypoint codex sha256:0{64} exec /);
   const workers = join(root, ".agents/data/tasks/task/runtime/workers");
   const index = JSON.parse(readFileSync(join(workers, "index.json"), "utf8"));
   assert.equal(index.length, 1);
@@ -119,6 +123,31 @@ test("local worker batch labels its container and records the container index an
   assert.ok(!events.some((event) => event.type === "diagnostic"), JSON.stringify(events.filter((event) => event.type === "diagnostic")));
   for (const event of events.filter((candidate) => candidate.type === "agent_text")) assert.ok(!/\n/.test(event.text) && !event.text.includes("AI-DLC-ITEM-COMPLETE"));
   assert.ok(events.some((event) => event.type === "job_integrated" && event.actor === "worker"));
+});
+
+test("local worker batch runs through an injected WorkerSandbox: preflight once per provider, labelled turn, certain disposal", { skip: process.platform !== "linux" || !process.getuid?.() }, async (t) => {
+  const { root, worktreesRoot } = fixture(t), { runLocalWorkerBatch } = await load(), { projectLabelValue } = await loadDocker();
+  const preflights: any[] = [], spawned: any[] = [], disposed: string[] = [];
+  const script = `const fs = require("fs"); process.stdin.resume(); fs.writeFileSync(process.argv[1] + "/a.txt", "sandboxed\\n");
+    console.log(JSON.stringify({ type: "thread.started", thread_id: "thread-1" }));
+    console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Done.\\nAI-DLC-COMMIT: feat(a): sandbox a.txt\\nAI-DLC-ITEM-COMPLETE" } }));
+    console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } })); setTimeout(() => process.exit(0), 50);`;
+  const sandbox = {
+    preflight: (request: any) => { preflights.push(request); return `sha256:${"c".repeat(64)}`; },
+    spawnTurn: (request: any) => { spawned.push(request); return spawn(process.execPath, ["-e", script, request.workspace], { stdio: ["pipe", "pipe", "pipe"] }); },
+    dispose: (name: string) => { disposed.push(name); },
+  };
+  const prior = process.env.OPENAI_API_KEY; process.env.OPENAI_API_KEY = "test-only";
+  t.after(() => { if (prior === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = prior; });
+  const recordIntegration = async () => {};
+  const result = await runLocalWorkerBatch({ root, worktreesRoot, taskId: "task", jobs, ...hooks, recordIntegration, sandbox, docker: { image: "worker:test", credentials: { codex: ["OPENAI_API_KEY"] } } });
+  assert.equal(result.length, 1);
+  assert.deepEqual(preflights, [{ agent: "codex", image: "worker:test", credentialEnv: ["OPENAI_API_KEY"] }]);
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].image, `sha256:${"c".repeat(64)}`);
+  assert.deepEqual(spawned[0].labels, { "aidlc.task": "task", "aidlc.item": "one", "aidlc.worker": "worker", "aidlc.assignment": "assignment", "aidlc.project": projectLabelValue(root) });
+  assert.match(spawned[0].containerName, /^aidlc-worker-[0-9a-f-]{36}$/);
+  assert.deepEqual(disposed, [spawned[0].containerName]);
 });
 
 test("local worker prompt carries the instruction footer exactly once and lists the owned paths", { skip: process.platform !== "linux" || !process.getuid?.() }, async (t) => {

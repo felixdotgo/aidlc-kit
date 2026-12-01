@@ -3,14 +3,12 @@
  * Three stages pass explicit data: prepareBatch (validate, claim, worktrees), executeJobs (container turns, verify,
  * commit, report), integrateResults (cherry-pick, held/blocked classification).
  */
-import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { createWorkerSnapshot, inspectWorkerSnapshot } from "./loop-worker-snapshot.mjs";
 import { workerDockerInvocation } from "./loop-worker-docker.mjs";
-import { addUsage, emptyTurnsUsage, runAgentTurn, summarize } from "./loop-drivers.mjs";
+import { addUsage, emptyTurnsUsage, summarize } from "./loop-drivers.mjs";
 import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { applySnapshotChanges, commitWorkerPaths, hasCompletionMarker, snapshotFingerprint, startHeartbeat, workerInstructionFooter } from "./loop-shared.mjs";
 import { claimLocalAssignment, heartbeatLocalAssignment, recordLocalIntegration, reportLocalAssignment, releaseLocalAssignment } from "./assignment-store.mjs";
@@ -19,7 +17,7 @@ import { providerOf } from "./loop-providers.mjs";
 import { secretValues } from "./loop-redact.mjs";
 import { assertCleanCheckout, commitPaths, git, nulSeparated, statusPaths } from "./loop-local-git.mjs";
 import { jobModelEnv, scoped, validateBatchParameters, validateJobs, resolveWorkerDocker, worktreesInsideCheckout } from "./loop-local-batch.mjs";
-import { CONTAINER_PREFIX, createDockerCli, preflightDocker, PROJECT_LABEL_KEY, projectLabelValue, removeWorkerContainer } from "./loop-local-docker.mjs";
+import { createDockerRunner, createDockerSandbox, runContainerTurn, workerContainerLabels } from "./loop-container.mjs";
 import { BRANCH_PREFIX, createWorkerBranchSuffix, jobDisposition, removeJobArtifacts, SNAPSHOT_SUFFIX } from "./loop-local-disposal.mjs";
 import {
   batchCauses,
@@ -31,13 +29,12 @@ import {
   releaseFailureHold,
   turnLimitFailure,
 } from "./loop-local-outcome.mjs";
-import { CLAIM_LEASE_MS, LOOP_EVENT, LOOP_LIMIT_DEFAULTS, LOOP_MODE, PHASE } from "./constants/index.mjs";
+import { CLAIM_LEASE_MS, ENV, LOOP_EVENT, LOOP_LIMIT_DEFAULTS, LOOP_MODE, PHASE } from "./constants/index.mjs";
 
 const HEARTBEAT_MIN_INTERVAL_MS = 500;
 const HEARTBEAT_LEASE_DIVISOR = 3;
 const SESSION_HOME_MODE = 0o700;
 const SESSION_HOME_PREFIX = "aidlc-local-home-";
-const CONTAINER_WORKSPACE = "/workspace";
 const WORKFLOW_DATA_DIR = ".agents/data";
 const INTEGRATOR_IDENTITY = Object.freeze(["-c", "user.name=AI-DLC integrator", "-c", "user.email=aidlc-integrator@localhost"]);
 const CANCEL_MESSAGE = "Worker batch cancelled by daemon shutdown";
@@ -127,7 +124,7 @@ async function claimJobs(stage, jobs) {
 
 /**
  * Stage 1: validate the batch, check Docker, claim the jobs, and create their worktrees and snapshots.
- * Returns `{ root, base, initialBranch, jobs, prepared, worker, dockerCli, worktreesRoot }`; on failure it releases what it created.
+ * Returns `{ root, base, initialBranch, jobs, prepared, worker, sandbox, worktreesRoot }`; on failure it releases what it created.
  */
 export async function prepareBatch({
   root: inputRoot,
@@ -135,6 +132,7 @@ export async function prepareBatch({
   jobs,
   worktreesRoot: inputWorktreesRoot,
   docker,
+  sandbox,
   timeoutMs,
   leaseMs,
   maxTurns,
@@ -159,8 +157,15 @@ export async function prepareBatch({
       gid: worker.gid,
     });
   }
-  const dockerCli = createDockerCli();
-  preflightDocker({ docker: dockerCli, images: worker.images, jobs, credentialsFor: worker.credentialsFor, uid: worker.uid, gid: worker.gid });
+  const workerSandbox = sandbox ?? createDockerSandbox({
+    docker: createDockerRunner({ hostPath: process.env[ENV.PATH] }), hostEnv: process.env, uid: worker.uid, gid: worker.gid,
+  });
+  // The preflight resolves each provider's image to its immutable ID; the turns run on that ID, not on the tag.
+  const imageIds = {};
+  for (const [agent, agentImage] of Object.entries(worker.images)) {
+    const representative = jobs.find((job) => job.agent === agent);
+    imageIds[agent] = workerSandbox.preflight({ agent, image: agentImage, credentialEnv: worker.credentialsFor(representative) });
+  }
   assertCleanCheckout(root);
   const base = git(root, "rev-parse", "HEAD").trim();
   const initialBranch = git(root, "symbolic-ref", "--short", "HEAD").trim();
@@ -169,7 +174,7 @@ export async function prepareBatch({
     throw new Error("Worker worktree root must be outside the integration checkout");
   }
   const prepared = await claimJobs({ root, taskId, worktreesRoot, base, leaseMs, claim, release }, jobs);
-  return { root, base, initialBranch, jobs, prepared, worker, dockerCli, worktreesRoot };
+  return { root, base, initialBranch, jobs, prepared, worker: { ...worker, images: imageIds }, sandbox: workerSandbox, worktreesRoot };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -237,39 +242,24 @@ function openJobLog({ root, taskId, assignment, job, onEvent, forwardedKeys }) {
   }
 }
 
-/** Run one container turn of a worker and remove its container for certain afterwards. */
+/** Run one container turn of a worker through the shared container-turn routine (its container is removed for certain afterwards). */
 async function runWorkerTurn({ entry, run, guard, workerEvent, workerLog, home, sessionId, turn }) {
   const { job, assignment, snapshot } = entry;
   const { root, taskId, leaseMs, worker } = run;
-  const labels = {
-    "aidlc.task": taskId,
-    "aidlc.item": job.itemId,
-    "aidlc.worker": job.workerId,
-    "aidlc.assignment": assignment.id,
-    [PROJECT_LABEL_KEY]: projectLabelValue(root),
-  };
-  const containerName = `${CONTAINER_PREFIX}${randomUUID()}`;
-  const spawnProcess = (command, args, options) => {
-    const invocation = workerDockerInvocation({
-      workspace: snapshot, image: worker.images[job.agent], command, args, credentialEnv: worker.credentialsFor(job), hostEnv: process.env,
-      uid: worker.uid, gid: worker.gid, containerName, sessionHome: home, labels,
-    });
-    const child = spawn(invocation.command, invocation.args, { ...options, cwd: snapshot, env: invocation.env, shell: false });
-    if (workerLog) {
-      workerLog.tee(child);
-      child.once("close", (code) => workerLog.turnEnd(code));
-    }
-    return child;
-  };
-  workerLog?.turnStart(containerName, turn + 1);
   const turnSummary = summarize(`turn ${turn + 1} on ${job.ownedPaths.join(", ")}`);
-  await workerEvent({ type: LOOP_EVENT.WORKER_TURN_START, iteration: turn, agent: job.agent, summary: turnSummary });
-  try {
-    return await runAgentTurn({
+  return runContainerTurn({
+    sandbox: run.sandbox,
+    workspace: snapshot,
+    image: worker.images[job.agent],
+    credentialEnv: worker.credentialsFor(job),
+    sessionHome: home,
+    labels: workerContainerLabels({ root, taskId, itemId: job.itemId, workerId: job.workerId, assignmentId: assignment.id }),
+    workerLog,
+    turnNumber: turn + 1,
+    beforeTurn: () => workerEvent({ type: LOOP_EVENT.WORKER_TURN_START, iteration: turn, agent: job.agent, summary: turnSummary }),
+    turn: {
       agent: job.agent,
-      root: CONTAINER_WORKSPACE,
       sessionId,
-      spawnProcess,
       onEvent: workerEvent,
       env: jobModelEnv(job, process.env),
       prompt: `${job.prompt}\n\n${workerFooter(job.ownedPaths)}`,
@@ -278,10 +268,8 @@ async function runWorkerTurn({ entry, run, guard, workerEvent, workerLog, home, 
       onSessionId: async (id) => {
         await run.heartbeat(root, taskId, assignment.id, leaseMs, id);
       },
-    });
-  } finally {
-    removeWorkerContainer(run.dockerCli, containerName);
-  }
+    },
+  });
 }
 
 /** Hand one worker turn's usage to the batch's `onUsage` sink; accounting must never fail the job. */
@@ -569,6 +557,7 @@ export async function runLocalWorkerBatch({
   jobs,
   worktreesRoot,
   docker,
+  sandbox,
   timeoutMs = LOOP_LIMIT_DEFAULTS.turnTimeoutMs,
   leaseMs = CLAIM_LEASE_MS.DEFAULT,
   maxTurns = LOOP_LIMIT_DEFAULTS.maxTurns,
@@ -582,7 +571,7 @@ export async function runLocalWorkerBatch({
   onUsage = () => {},
   signal,
 } = {}) {
-  const batch = await prepareBatch({ root, taskId, jobs, worktreesRoot, docker, timeoutMs, leaseMs, maxTurns, maxStallTurns, claim, release });
+  const batch = await prepareBatch({ root, taskId, jobs, worktreesRoot, docker, sandbox, timeoutMs, leaseMs, maxTurns, maxStallTurns, claim, release });
   const run = {
     root: batch.root,
     taskId,
@@ -597,7 +586,7 @@ export async function runLocalWorkerBatch({
     onUsage,
     signal,
     worker: batch.worker,
-    dockerCli: batch.dockerCli,
+    sandbox: batch.sandbox,
   };
   const results = await executeJobs(batch.prepared, run);
   try {

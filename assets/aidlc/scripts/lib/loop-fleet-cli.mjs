@@ -4,24 +4,21 @@
  */
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { runAgentTurn } from "./loop-drivers.mjs";
 import { runFleetCoordinator, runFleetWorker } from "./loop-fleet.mjs";
 import { runFleetSupervisor } from "./loop-fleet-supervisor.mjs";
 import { createFleetRemoteRepository, waitForChangeOrSleep } from "./loop-fleet-remote.mjs";
 import { fleetConfigFromEnv, requireConfigValue } from "./loop-fleet-config.mjs";
-import {
-  assertDockerImageReady, createDockerRunner, nameContainerArgs, removeContainer, resolveImmutableImageId
-} from "./loop-container.mjs";
+import { createDockerRunner, createDockerSandbox, resolveImmutableImageId, runContainerTurn, workerContainerLabels } from "./loop-container.mjs";
 import { createLeadGitHandoff, createIsolatedWorkerGitHandoff } from "./loop-git.mjs";
-import { workerDockerInvocation, workerCredentialKeys } from "./loop-worker-docker.mjs";
+import { workerCredentialKeys } from "./loop-worker-docker.mjs";
 import { openWorkerLog } from "./loop-worker-log.mjs";
 import { secretValues } from "./loop-redact.mjs";
 import { sleep } from "./util.mjs";
 import { pendingFeedback } from "./loop-shared.mjs";
-import { defaultWorkerImageTag, ensureWorkerImage, validWorkerImageTag } from "./loop-worker-image.mjs";
+import { defaultWorkerImageTag, ensureWorkerImageAsync, validWorkerImageTag } from "./loop-worker-image.mjs";
 import {
   COMMAND_TIMEOUT_MS, ENV, FLEET_PROCESS_ROLE, LOOP_EVENT, LOOP_MODE, LOOP_RESULT_STATUS, LOOP_RUN_STATE, WAIT_SCOPE
 } from "./constants/index.mjs";
@@ -43,7 +40,7 @@ const FEATURE_BLOCKING_STATUSES = Object.freeze([
 /** Worker image tag: explicit AIDLC_WORKER_DOCKER_IMAGE (`requested`), else the project's
  * `.agents/config.json` `loop.workerImage[provider]`, else the default tag
  * (built from the shipped Dockerfile when missing). */
-function workerImageTag({ requested, env, root, agent, onEvent }) {
+async function workerImageTag({ requested, env, root, agent, onEvent }) {
   if (typeof requested === "string" && requested.trim()) return requested;
   if (!agent) throw new Error("AIDLC_WORKER_DOCKER_IMAGE is required when the worker provider is unknown; set AIDLC_FLEET_WORKER_AGENT (or this worker's AIDLC_FLEET_WORKER_PROVIDERS entry) to use the default worker image, or build one with `aidlc-kit loop worker-image --provider <provider>` and set the env var");
   const configPath = join(root, ".agents", "config.json");
@@ -55,7 +52,7 @@ function workerImageTag({ requested, env, root, agent, onEvent }) {
     if (configured !== undefined && !validWorkerImageTag(configured)) throw new Error(`Invalid loop.workerImage.${agent} in ${configPath}`);
   }
   const image = configured ?? defaultWorkerImageTag(agent);
-  return ensureWorkerImage({ root, provider: agent, image, env, onEvent });
+  return ensureWorkerImageAsync({ root, provider: agent, image, env, onEvent });
 }
 
 // ---------------------------------------------------------------------------
@@ -190,8 +187,8 @@ async function runSupervisorRole(config, deps) {
 // ---------------------------------------------------------------------------
 
 /** Resolves the worker image to an immutable ID and the non-root host uid/gid the container runs as. */
-function resolveWorkerContainer(config, deps, docker) {
-  const requestedImage = workerImageTag({ requested: config.requestedImage, env: deps.env, root: config.root, agent: config.workerAgent, onEvent: deps.emit });
+async function resolveWorkerContainer(config, deps, docker) {
+  const requestedImage = await workerImageTag({ requested: config.requestedImage, env: deps.env, root: config.root, agent: config.workerAgent, onEvent: deps.emit });
   if (!WORKER_IMAGE_REFERENCE.test(requestedImage)) throw new Error("Invalid Docker worker image");
   const image = resolveImmutableImageId(docker, requestedImage);
   const uid = process.getuid?.();
@@ -200,28 +197,10 @@ function resolveWorkerContainer(config, deps, docker) {
   return { image, uid, gid };
 }
 
-/** Builds the preflight that proves Docker, the image and the provider CLI work before a job is claimed. */
-function createWorkerPreflight({ env, docker, image, uid, gid }) {
+/** Builds the preflight that proves Docker, the image and the provider CLI work before a job is claimed (cached per image ID by the sandbox). */
+function createWorkerPreflight({ env, sandbox, image }) {
   return async (agent) => {
-    const empty = mkdtempSync(join(tmpdir(), "aidlc-worker-preflight-"));
-    try {
-      const invocation = workerDockerInvocation({
-        workspace: empty, image, command: agent, args: ["--version"], credentialEnv: workerCredentialKeys(agent, env), hostEnv: env, uid, gid
-      });
-      assertDockerImageReady(docker, image);
-      const name = `aidlc-worker-preflight-${randomUUID()}`;
-      const args = nameContainerArgs(invocation.args, name);
-      let failure;
-      try {
-        execFileSync(invocation.command, args, { env: invocation.env, stdio: "ignore", timeout: COMMAND_TIMEOUT_MS });
-      } catch (error) {
-        failure = error;
-      }
-      if (!removeContainer(docker, name)) throw new Error("Could not confirm Docker preflight container removal");
-      if (failure) throw failure;
-    } finally {
-      rmSync(empty, { recursive: true, force: true });
-    }
+    sandbox.preflight({ agent, image, credentialEnv: workerCredentialKeys(agent, env) });
   };
 }
 
@@ -280,7 +259,7 @@ function createWorkerHandoff({ config, deps, image, sessions }) {
       const workspace = await baseHandoff.prepare(job);
       const home = mkdtempSync(join(tmpdir(), "aidlc-worker-home-"));
       chmodSync(home, 0o700);
-      const labels = { "aidlc.task": job.taskId, "aidlc.item": job.itemId, "aidlc.worker": workerId, "aidlc.assignment": job.assignmentId };
+      const labels = workerContainerLabels({ root, taskId: job.taskId, itemId: job.itemId, workerId, assignmentId: job.assignmentId });
       sessions.set(workspace.root, {
         home,
         agent: job.agent,
@@ -307,39 +286,25 @@ function createWorkerHandoff({ config, deps, image, sessions }) {
 }
 
 /** Builds the agent driver that runs each provider turn inside a named Docker container and removes it afterwards. */
-function createIsolatedDriver({ env, docker, image, uid, gid, sessions }) {
+export function createIsolatedDriver({ env, sandbox, image, sessions }) {
   return async (turn) => {
     const session = sessions.get(turn.root);
     const recoverable = session && session.agent === turn.agent && !(turn.sessionId && turn.sessionId !== session.sessionId);
     if (!recoverable) throw new Error("Docker worker session is not recoverable; reconcile this assignment");
-    const credentialEnv = workerCredentialKeys(turn.agent, env);
-    const name = `aidlc-worker-${randomUUID()}`;
-    let started = false;
     session.turns += 1;
-    session.log?.turnStart(name, session.turns);
-    try {
-      const result = await runAgentTurn({
-        ...turn,
-        root: "/workspace",
-        env,
-        spawnProcess: (command, args, options) => {
-          const invocation = workerDockerInvocation({
-            workspace: turn.root, image, command, args, credentialEnv, hostEnv: env, uid, gid, sessionHome: session.home, labels: session.labels
-          });
-          started = true;
-          const child = spawn(invocation.command, nameContainerArgs(invocation.args, name), { ...options, cwd: turn.root, env: invocation.env });
-          if (session.log) {
-            session.log.tee(child);
-            child.once("close", (code) => session.log.turnEnd(code));
-          }
-          return child;
-        }
-      });
-      session.sessionId = result.sessionId;
-      return result;
-    } finally {
-      if (started && !removeContainer(docker, name)) throw new Error("Could not confirm isolated Docker worker removal; reconcile before continuing");
-    }
+    const result = await runContainerTurn({
+      sandbox,
+      workspace: turn.root,
+      image,
+      credentialEnv: workerCredentialKeys(turn.agent, env),
+      sessionHome: session.home,
+      labels: session.labels,
+      workerLog: session.log,
+      turnNumber: session.turns,
+      turn: { ...turn, env }
+    });
+    session.sessionId = result.sessionId;
+    return result;
   };
 }
 
@@ -359,12 +324,13 @@ export function workerPacket(config, { job, snapshot }) {
 async function runWorkerRole(config, deps) {
   const { workerId, workerAgent } = config;
   const docker = createDockerRunner({ hostPath: config.hostPath });
-  const { image, uid, gid } = resolveWorkerContainer(config, deps, docker);
-  const preflight = createWorkerPreflight({ env: deps.env, docker, image, uid, gid });
+  const { image, uid, gid } = await resolveWorkerContainer(config, deps, docker);
+  const sandbox = createDockerSandbox({ docker, hostEnv: deps.env, uid, gid });
+  const preflight = createWorkerPreflight({ env: deps.env, sandbox, image });
   if (workerAgent) await preflight(workerAgent);
   const sessions = new Map();
   const { handoff, dropSession } = createWorkerHandoff({ config, deps, image, sessions });
-  const driver = createIsolatedDriver({ env: deps.env, docker, image, uid, gid, sessions });
+  const driver = createIsolatedDriver({ env: deps.env, sandbox, image, sessions });
   for (;;) {
     if (deps.stopRequested()) return { status: LOOP_RUN_STATE.STOPPED };
     let result;

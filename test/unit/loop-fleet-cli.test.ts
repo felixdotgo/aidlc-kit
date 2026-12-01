@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,7 +57,7 @@ printf '%s\\n' "$*" >> '${log}'
 case "$1 $2" in
   "image inspect")
     for last; do :; done
-    case "$last" in sha256:*) exit 0 ;; esac
+    case "$last" in sha256:*) [ "$3" = "--format" ] && printf '%s\\n' "$last"; exit 0 ;; esac
     tag=$(printf '%s' "$last" | tr '/:' '__')
     [ -f '${present}'/"$tag" ] || exit 1
     [ "$3" = "--format" ] && printf 'sha256:%064d\\n' 0
@@ -90,6 +91,8 @@ test("OpenCode fleet worker uses the configured worker image and its model's cre
     assert.ok(!lines.some((line) => line.startsWith("build")));
     const run = lines.find((line) => line.startsWith("run "));
     assert.ok(run, "preflight container did not run");
+    assert.match(run!, /^run --rm --interactive --name aidlc-worker-preflight-[0-9a-f-]{36} --read-only /);
+    assert.ok(lines.some((line) => /^rm -f aidlc-worker-preflight-[0-9a-f-]{36}$/.test(line)), "the preflight container is removed");
     assert.match(run!, /--env ANTHROPIC_API_KEY /);
     assert.match(run!, /--entrypoint opencode sha256:0{64} --version$/);
     assert.ok(!lines.join("\n").includes("anthropic-secret"));
@@ -344,4 +347,40 @@ test("AIDLC_FLEET_REVISION_RETRIES reaches the repository that runFleetCli build
     assert.equal(result.status, "complete");
     assert.equal(heartbeats, 2, "one retry after the first attempt, not the default two");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// The fleet driver runs every provider turn through the WorkerSandbox port: a fake sandbox stands in for Docker.
+test("fleet driver runs a turn through the sandbox with the session's labels and removes the container", async () => {
+  const { createIsolatedDriver } = await load();
+  const { projectLabelValue, workerContainerLabels } = await import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-container.mjs")) as any;
+  const workspace = mkdtempSync(join(tmpdir(), "aidlc-fleet-driver-"));
+  try {
+    const labels = workerContainerLabels({ root: workspace, taskId: "task", itemId: "item", workerId: "worker-a", assignmentId: "assignment" });
+    assert.equal(labels["aidlc.project"], projectLabelValue(workspace));
+    const session = { agent: "codex", home: "/session-home", labels, sessionId: null, turns: 0, log: null };
+    const sessions = new Map([[workspace, session]]);
+    const spawned: any[] = [], disposed: string[] = [];
+    const script = `process.stdin.resume(); console.log(JSON.stringify({ type: "thread.started", thread_id: "thread-9" }));
+      console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } })); setTimeout(() => process.exit(0), 50);`;
+    const sandbox = {
+      preflight: () => "unused",
+      spawnTurn: (request: any) => { spawned.push(request); return spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "pipe"] }); },
+      dispose: (name: string) => { disposed.push(name); },
+    };
+    const image = `sha256:${"d".repeat(64)}`;
+    const driver = createIsolatedDriver({ env: { PATH: process.env.PATH, OPENAI_API_KEY: "secret" }, sandbox, image, sessions });
+    const result = await driver({ agent: "codex", root: workspace, prompt: "go", timeoutMs: 20000 });
+    assert.equal(result.sessionId, "thread-9");
+    assert.equal(session.sessionId, "thread-9");
+    assert.equal(session.turns, 1);
+    assert.equal(spawned.length, 1);
+    const { containerName, ...request } = spawned[0];
+    assert.deepEqual({ workspace: request.workspace, image: request.image, command: request.command, credentialEnv: request.credentialEnv, sessionHome: request.sessionHome, labels: request.labels },
+      { workspace, image, command: "codex", credentialEnv: ["OPENAI_API_KEY"], sessionHome: "/session-home", labels });
+    assert.match(containerName, /^aidlc-worker-[0-9a-f-]{36}$/);
+    assert.deepEqual(disposed, [containerName]);
+    await assert.rejects(() => driver({ agent: "codex", root: workspace, prompt: "go", timeoutMs: 20000, sessionId: "another" }), /not recoverable/);
+    await assert.rejects(() => driver({ agent: "codex", root: "/elsewhere", prompt: "go", timeoutMs: 20000 }), /not recoverable/);
+    assert.equal(spawned.length, 1);
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
