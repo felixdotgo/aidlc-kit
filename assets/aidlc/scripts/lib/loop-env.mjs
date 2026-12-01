@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isLoopProvider } from "./loop-drivers.mjs";
+import { isLoopProvider, LOOP_PROVIDERS } from "./loop-drivers.mjs";
 import { defaultWorkerImageTag } from "./loop-worker-image.mjs";
 import { envWithModel, providerOf, requiresModel } from "./loop-providers.mjs";
 import { workerCredentialKeys } from "./loop-worker-docker.mjs";
@@ -118,8 +118,9 @@ const readJson = (path, context, { jsonc = false } = {}) => {
   }
 };
 
-const ENTRY_SHAPE = '{ "provider": "<codex|claude|opencode>", "model"?: "<model>" }';
-const WORKER_ENTRY_SHAPE = '{ "provider": "<codex|claude|opencode>", "model"?: "<model>", "tags"?: ["<tag>", …] }';
+const PROVIDER_CHOICE = `<${LOOP_PROVIDERS.join("|")}>`;
+const ENTRY_SHAPE = `{ "provider": "${PROVIDER_CHOICE}", "model"?: "<model>" }`;
+const WORKER_ENTRY_SHAPE = `{ "provider": "${PROVIDER_CHOICE}", "model"?: "<model>", "tags"?: ["<tag>", …] }`;
 /** Keys of a lead entry; a worker entry also accepts WORKER_TAGS_KEY. */
 const PROVIDER_ENTRY_KEYS = Object.freeze(["provider", "model"]);
 const WORKER_TAGS_KEY = "tags";
@@ -250,8 +251,8 @@ export function loadLoopEnv({ root, config, env = process.env, home = homedir(),
     problems.push({ level: PROBLEM_LEVEL.ERROR, key: ENV.AIDLC_ENV_FILE, message: error instanceof Error ? error.message : String(error) });
   }
 
-  if (mode !== LOOP_MODE.LOCAL && mode !== LOOP_MODE.FLEET) problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: 'loop.mode is off: set "loop": { "mode": "local", "lead": { "provider": "<codex|claude|opencode>" }, "workers": { "worker-a": { "provider": "<provider>" } } } in .agents/config.json, or run: aidlc-kit init --loop-mode local' });
-  else if (!roster.problems.length && (!providers.lead || !providers.workers.length)) problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: 'loop needs a lead and at least one worker, each { "provider": "<codex|claude|opencode>" }, in .agents/config.json' });
+  if (mode !== LOOP_MODE.LOCAL && mode !== LOOP_MODE.FLEET) problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: `loop.mode is off: set "loop": { "mode": "local", "lead": { "provider": "${PROVIDER_CHOICE}" }, "workers": { "worker-a": { "provider": "<provider>" } } } in .agents/config.json, or run: aidlc-kit init --loop-mode local` });
+  else if (!roster.problems.length && (!providers.lead || !providers.workers.length)) problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message: `loop needs a lead and at least one worker, each { "provider": "${PROVIDER_CHOICE}" }, in .agents/config.json` });
   for (const message of roster.problems) problems.push({ level: PROBLEM_LEVEL.ERROR, key: "", message });
 
   set(ENV.AIDLC_LOOP_EVENT_LOG, join(root, ".agents", "data", "loop", "ui-events.jsonl"), ENV_SOURCE.DERIVED);

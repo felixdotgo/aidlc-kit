@@ -5,21 +5,24 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
-import { MODEL_NAME_PATTERN, providerOf } from "./loop-providers.mjs";
+import { MODEL_NAME_PATTERN, providerNames, providerOf } from "./loop-providers.mjs";
 import { redact, redactSecretText, secretValues } from "./loop-redact.mjs";
-import { COMMAND_STATUS, DRIVER_EVENT, DRIVER_TOOL, ENV, LOOP_EVENT, OPENCODE_MODEL_PATTERN, PROVIDER, PROVIDERS, STEP_FINISH_REASON } from "./constants/index.mjs";
+import { COMMAND_STATUS, DRIVER_EVENT, DRIVER_TOOL, ENV, LOOP_EVENT, OPENCODE_MODEL_PATTERN, OPENCODE_PROMPT_MAX_BYTES, PROVIDER, SIGKILL_GRACE_MS, STEP_FINISH_REASON } from "./constants/index.mjs";
 
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_STDERR_BYTES = 4096;
 const MAX_RESULT_CHARS = 8192;
 const MAX_STREAM_CHARS = 4096;
 const MAX_DIAGNOSTICS = 16;
+const WINDOWS_PLATFORM = "win32";
+/** On Windows `detached` opens a console window, so the agent only gets its own process group elsewhere. */
+const OWN_PROCESS_GROUP = process.platform !== WINDOWS_PLATFORM;
 /** Upper bound for the human-readable `summary` carried by live-log events. */
 export const MAX_SUMMARY_CHARS = 240;
 
 /** One runtime enumeration for every loop provider. Host gates import this
  * list; container paths reject providers that need file-based credentials. */
-export const LOOP_PROVIDERS = PROVIDERS;
+export const LOOP_PROVIDERS = Object.freeze(providerNames());
 export const LOOP_PROVIDER_LIST = `${LOOP_PROVIDERS.slice(0, -1).join(", ")}, or ${LOOP_PROVIDERS[LOOP_PROVIDERS.length - 1]}`;
 export const isLoopProvider = (value) => typeof value === "string" && LOOP_PROVIDERS.includes(value);
 export const OPENCODE_MODEL = OPENCODE_MODEL_PATTERN;
@@ -125,7 +128,7 @@ export async function preflightAgentAdapter(name, { env = process.env, root } = 
   if (adapter.preflight) await adapter.preflight({ env, root });
 }
 registerAgentAdapter(PROVIDER.CODEX, {
-  command: "codex",
+  command: providerOf(PROVIDER.CODEX).command,
   arguments: ({ root, sessionId, env }) => {
     const model = (env ?? process.env)[providerOf(PROVIDER.CODEX).modelEnv];
     if (model !== undefined && (typeof model !== "string" || !MODEL_NAME_PATTERN.test(model))) throw new Error("codex model must be a non-empty model name (at most 128 characters, no spaces)");
@@ -154,7 +157,7 @@ registerAgentAdapter(PROVIDER.CODEX, {
   }
 });
 registerAgentAdapter(PROVIDER.CLAUDE, {
-  command: "claude",
+  command: providerOf(PROVIDER.CLAUDE).command,
   requiresResult: true,
   arguments: ({ sessionId, env }) => {
     const model = (env ?? process.env)[providerOf(PROVIDER.CLAUDE).modelEnv];
@@ -188,12 +191,15 @@ registerAgentAdapter(PROVIDER.CLAUDE, {
 });
 
 registerAgentAdapter(PROVIDER.OPENCODE, {
-  command: "opencode",
+  command: providerOf(PROVIDER.OPENCODE).command,
   completesOnExit: true,
   arguments: ({ sessionId, prompt, env }) => {
     const model = (env ?? process.env)[providerOf(PROVIDER.OPENCODE).modelEnv];
     if (typeof model !== "string" || !OPENCODE_MODEL_PATTERN.test(model)) throw new Error("opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or \"model\" on loop.lead / loop.workers.<id> in .agents/config.json)");
-    return ["run", "--format", "json", "--standalone", "--auto", ...(sessionId ? ["--session", sessionId] : []), "--model", model, prompt];
+    const promptBytes = Buffer.byteLength(prompt);
+    if (promptBytes > OPENCODE_PROMPT_MAX_BYTES) throw new Error(`prompt is too long for the opencode command line: ${promptBytes} bytes, at most ${OPENCODE_PROMPT_MAX_BYTES} bytes`);
+    // "--" ends option parsing so a prompt that starts with "-" is not read as a flag.
+    return ["run", "--format", "json", "--standalone", "--auto", ...(sessionId ? ["--session", sessionId] : []), "--model", model, "--", prompt];
   },
   parse: async (event, context) => {
     if (event.sessionID !== undefined) await context.captureId(event.sessionID);
@@ -261,7 +267,7 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
   if (typeof spawnProcess !== "function") throw new Error("spawnProcess must be a function");
   const input = adapter.input?.(prompt);
   if (input !== undefined && typeof input !== "string") throw new Error("agent adapter input must be a string");
-  const child = spawnProcess(adapter.command, args, { cwd: root, shell: false, env: { ...leadEnv(env ?? process.env), PWD: root }, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+  const child = spawnProcess(adapter.command, args, { cwd: root, shell: false, env: { ...leadEnv(env ?? process.env), PWD: root }, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], detached: OWN_PROCESS_GROUP });
   if (input !== undefined) {
     if (!child.stdin) throw new Error("agent transport lacks stdin");
     child.stdin.on("error", () => {});
@@ -285,12 +291,23 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
   const addDiagnostic = (value) => {
     if (diagnostics.length < MAX_DIAGNOSTICS) diagnostics.push(diagnostic(value));
   };
+  // Signal the agent's whole process group so shell tools it started die with it; fall back to the child
+  // itself when it has no pid (fake transports), the group is already gone, or the platform has no groups.
+  const signalChild = (name) => {
+    if (OWN_PROCESS_GROUP && Number.isInteger(child.pid)) {
+      try { process.kill(-child.pid, name); return; } catch { /* group already gone or not signalable: fall back to the child */ }
+    }
+    child.kill(name);
+  };
+  const stopChild = () => {
+    signalChild("SIGTERM");
+    killTimer ??= setTimeout(() => signalChild("SIGKILL"), SIGKILL_GRACE_MS);
+  };
   const fail = (message) => {
     if (!failed) failed = diagnostic(message);
-    child.kill("SIGTERM");
-    killTimer ??= setTimeout(() => child.kill("SIGKILL"), 1000);
+    stopChild();
   };
-  const abort = () => { aborted = true; child.kill("SIGTERM"); killTimer ??= setTimeout(() => child.kill("SIGKILL"), 1000); };
+  const abort = () => { aborted = true; stopChild(); };
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
   const captureId = async (value) => {
@@ -346,7 +363,7 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
     const remaining = MAX_STDERR_BYTES - stderrBytes;
     if (remaining > 0) { stderrText += chunk.subarray(0, remaining).toString("utf8"); stderrBytes += Math.min(chunk.length, remaining); }
   });
-  const timer = setTimeout(() => { timedOut = true; child.kill("SIGTERM"); killTimer ??= setTimeout(() => child.kill("SIGKILL"), 1000); }, timeoutMs);
+  const timer = setTimeout(() => { timedOut = true; stopChild(); }, timeoutMs);
   timer.unref();
   const exit = await new Promise((resolve) => {
     child.once("error", (error) => resolve({ error }));

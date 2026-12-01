@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
@@ -431,4 +433,139 @@ test("addUsage sums tallies, keeps a null cost until one is reported, and ignore
   assert.equal(totalTokens({ inputTokens: 7, cachedInputTokens: 100, outputTokens: 5 }), 112, "the budget counts cached input too");
   assert.equal(totalTokens({ inputTokens: 7, outputTokens: 5 }), 12, "a tally without cachedInputTokens reads it as zero");
   assert.equal(totalTokens(undefined), 0);
+});
+
+/** A fake child process the driver can run against; `stdout`/`stderr` are emitters, there is no pid. */
+const fakeChild = () => {
+  const child: any = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdin = { on: () => {}, end: () => {} };
+  child.kills = [] as string[];
+  child.kill = (signal: string) => { child.kills.push(signal); setImmediate(() => child.emit("close", null, signal)); return true; };
+  return child;
+};
+
+test("OpenCode puts -- right before the prompt so a prompt starting with - is not parsed as a flag", async () => {
+  const { runAgentTurn } = await load();
+  const seen: string[][] = [];
+  const spawnProcess = (_command: string, args: string[]) => {
+    seen.push(args);
+    const child = fakeChild();
+    setImmediate(() => {
+      child.stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "text", sessionID: "s1", part: { text: "ok" } })}\n`));
+      child.emit("close", 0, null);
+    });
+    return child;
+  };
+  const env = { ...process.env, AIDLC_OPENCODE_MODEL: "opencode-go/gpt-6-luna" };
+  await runAgentTurn({ agent: "opencode", root: "/", prompt: "-x text", timeoutMs: 2000, env, spawnProcess });
+  assert.deepEqual(seen[0], ["run", "--format", "json", "--standalone", "--auto", "--model", "opencode-go/gpt-6-luna", "--", "-x text"]);
+  await runAgentTurn({ agent: "opencode", root: "/", sessionId: "s1", prompt: "p", timeoutMs: 2000, env, spawnProcess });
+  assert.deepEqual(seen[1]!.slice(-4), ["--model", "opencode-go/gpt-6-luna", "--", "p"]);
+  assert.equal(seen[1]![seen[1]!.indexOf("--session") + 1], "s1");
+});
+
+test("OpenCode refuses a prompt larger than one argv element before spawning, measuring bytes", async () => {
+  const { runAgentTurn } = await load();
+  let spawned = 0;
+  const spawnProcess = () => { spawned += 1; return fakeChild(); };
+  const env = { ...process.env, AIDLC_OPENCODE_MODEL: "opencode-go/gpt-6-luna" };
+  // Two-byte characters: 70000 characters are 140000 bytes, over the limit although under it in characters.
+  const prompt = "é".repeat(70000);
+  await assert.rejects(
+    runAgentTurn({ agent: "opencode", root: "/", prompt, timeoutMs: 2000, env, spawnProcess }),
+    /prompt is too long for the opencode command line: 140000 bytes, at most \d+ bytes/
+  );
+  assert.equal(spawned, 0);
+});
+
+test("a timeout or abort kills the whole process group, and a pid-less fake child falls back to child.kill", async () => {
+  const { runAgentTurn } = await load();
+  const child = fakeChild();
+  await assert.rejects(runAgentTurn({ agent: "codex", root: "/", prompt: "x", timeoutMs: 20, spawnProcess: () => child }), /timed out/);
+  assert.deepEqual(child.kills, ["SIGTERM"]);
+});
+
+test("aborting a turn kills grandchildren the agent started", { skip: process.platform === "win32" }, async () => {
+  const { runAgentTurn } = await load();
+  const controller = new AbortController();
+  let grandchild = 0;
+  // The shell prints a thread.started event whose id is the pid of a background sleep, then waits on it.
+  const spawnProcess = (_command: string, _args: string[], options: Record<string, unknown>) => spawn("sh", ["-c", "sleep 60 & echo \"{\\\"type\\\":\\\"thread.started\\\",\\\"thread_id\\\":\\\"$!\\\"}\"; wait"], options);
+  await assert.rejects(runAgentTurn({
+    agent: "codex", root: tmpdir(), prompt: "x", timeoutMs: 20000, signal: controller.signal, spawnProcess,
+    onSessionId: (id: string) => { grandchild = Number(id); controller.abort(); }
+  }), /turn aborted/);
+  assert.ok(grandchild > 1);
+  const alive = () => { try { process.kill(grandchild, 0); return true; } catch { return false; } };
+  const deadline = Date.now() + 3000;
+  while (alive() && Date.now() < deadline) await new Promise((done) => setTimeout(done, 50));
+  if (alive()) process.kill(grandchild, "SIGKILL");
+  assert.equal(alive(), false, "the grandchild must be gone after the abort");
+});
+
+test("the provider enumeration is derived from the registry and every provider has a complete descriptor", async () => {
+  const { LOOP_PROVIDERS, LOOP_PROVIDER_LIST, isLoopProvider }: any = await import(modulePath);
+  const providers: any = await import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-providers.mjs"));
+  assert.deepEqual([...LOOP_PROVIDERS], providers.providerNames());
+  assert.equal(LOOP_PROVIDER_LIST, "codex, claude, or opencode");
+  for (const name of LOOP_PROVIDERS) {
+    const descriptor = providers.providerOf(name);
+    assert.equal(descriptor.name, name);
+    assert.equal(isLoopProvider(name), true);
+    assert.equal(providers.hasProvider(name), true);
+    for (const field of ["command", "cliVersionArg", "dockerfile", "modelEnv"]) assert.equal(typeof descriptor[field], "string", `${name}.${field}`);
+    assert.ok(descriptor.command && descriptor.cliVersionArg && descriptor.dockerfile);
+    assert.ok(Array.isArray(descriptor.credentialAllowlist) && descriptor.credentialAllowlist.length > 0, `${name} credentials`);
+  }
+  assert.equal(providers.providerOf("codex").dockerfile, "Dockerfile.codex");
+  assert.equal(providers.providerOf("opencode").cliVersionArg, "OPENCODE_CLI_VERSION");
+  assert.equal(isLoopProvider("constructor"), false);
+});
+
+const imageModulePath = resolve("dist/assets/.agents/aidlc/scripts/lib/loop-worker-image.mjs");
+const imageProject = () => {
+  const root = mkdtempSync(join(tmpdir(), "aidlc-wimg-async-"));
+  mkdirSync(join(root, ".agents", "aidlc", "docker"), { recursive: true });
+  writeFileSync(join(root, ".agents", "aidlc", "docker", "Dockerfile.codex"), "FROM scratch\n");
+  return root;
+};
+
+test("buildWorkerImageAsync keeps the synchronous result, checks, event, and arguments, and does not block", async () => {
+  const { buildWorkerImage, buildWorkerImageAsync }: any = await import(imageModulePath);
+  const root = imageProject();
+  try {
+    const events: Array<{ type: string }> = [];
+    const calls: Array<{ args: string[]; timeoutMs: number }> = [];
+    const run = async (args: string[], options: { timeoutMs: number }) => { calls.push({ args, timeoutMs: options.timeoutMs }); };
+    const env = { PATH: "/usr/bin", AIDLC_WORKER_CLI_VERSION: "1.2.3" };
+    assert.equal(await buildWorkerImageAsync({ root, provider: "codex", image: "img:1", env, onEvent: (event: { type: string }) => events.push(event), run }), "img:1");
+    const syncCalls: string[][] = [];
+    buildWorkerImage({ root, provider: "codex", image: "img:1", env, exec: (_command: string, args: string[], options: { timeout: number }) => { syncCalls.push(args); assert.ok(options.timeout >= 600000); } });
+    assert.deepEqual(calls[0]!.args, syncCalls[0]);
+    assert.ok(calls[0]!.timeoutMs >= 600000, "image builds download packages: the default timeout is generous");
+    assert.equal(events.length, 1);
+    await assert.rejects(buildWorkerImageAsync({ root, provider: "bad", image: "img:1", run }), /provider must be codex, claude, or opencode/);
+    await assert.rejects(buildWorkerImageAsync({ root, provider: "codex", image: "bad tag!", run }), /Explicit Docker image is required/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildWorkerImageAsync times out a hung docker build and reports a failed one", { skip: process.platform === "win32" }, async () => {
+  const { buildWorkerImageAsync }: any = await import(imageModulePath);
+  const root = imageProject();
+  const oldPath = process.env.PATH;
+  try {
+    executable(root, "docker", "setInterval(()=>{},1000);");
+    const env = { PATH: `${root}${delimiter}${oldPath ?? ""}` };
+    await assert.rejects(buildWorkerImageAsync({ root, provider: "codex", image: "img:1", env, timeoutMs: 100 }), /docker build timed out after 100 ms/);
+    executable(root, "docker", "process.exit(3);");
+    await assert.rejects(buildWorkerImageAsync({ root, provider: "codex", image: "img:1", env }), (error: any) => /Command failed: docker build/.test(error.message) && error.status === 3);
+    executable(root, "docker", "process.exit(0);");
+    assert.equal(await buildWorkerImageAsync({ root, provider: "codex", image: "img:1", env }), "img:1");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

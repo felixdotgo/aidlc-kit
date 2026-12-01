@@ -109,6 +109,9 @@ test("a fourth registered provider works in every generic code path without touc
   const { agentModel } = await envModule();
   assert.equal(hasProvider("fake"), false);
   registerProvider("fake", {
+    command: "fake",
+    cliVersionArg: "FAKE_CLI_VERSION",
+    dockerfile: "Dockerfile.fake",
     modelEnv: "FAKE_MODEL",
     modelPattern: /^fake-\d+$/,
     modelRule: "must look like fake-N",

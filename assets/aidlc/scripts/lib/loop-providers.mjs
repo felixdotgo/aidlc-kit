@@ -26,6 +26,9 @@ const OPENCODE_EMPTY_MODEL_MESSAGE = "AIDLC_OPENCODE_MODEL is exported empty in 
  *
  * @typedef {object} ProviderDescriptor
  * @property {string} name Provider name (set by registerProvider).
+ * @property {string} command Executable name of the agent CLI (also its agent adapter command).
+ * @property {string} cliVersionArg Dockerfile `ARG` that pins the agent CLI version in the worker image.
+ * @property {string} dockerfile File name of the shipped worker Dockerfile.
  * @property {string} modelEnv Environment variable that carries the model override handed to the agent CLI.
  * @property {RegExp} modelPattern Valid model names.
  * @property {string} modelRule Human text for an invalid model ("<label>.model <modelRule>").
@@ -124,6 +127,9 @@ const opencodeDefaultModel = (env) => {
 
 const BUILTIN_DESCRIPTORS = {
   [PROVIDER.CODEX]: {
+    command: "codex",
+    cliVersionArg: "CODEX_CLI_VERSION",
+    dockerfile: "Dockerfile.codex",
     modelEnv: ENV.AIDLC_CODEX_MODEL,
     modelPattern: MODEL_NAME_PATTERN,
     modelRule: MODEL_NAME_RULE,
@@ -135,6 +141,9 @@ const BUILTIN_DESCRIPTORS = {
     containerEnv: () => []
   },
   [PROVIDER.CLAUDE]: {
+    command: "claude",
+    cliVersionArg: "CLAUDE_CLI_VERSION",
+    dockerfile: "Dockerfile.claude",
     modelEnv: ENV.ANTHROPIC_MODEL,
     modelPattern: MODEL_NAME_PATTERN,
     modelRule: MODEL_NAME_RULE,
@@ -146,6 +155,9 @@ const BUILTIN_DESCRIPTORS = {
     containerEnv: () => []
   },
   [PROVIDER.OPENCODE]: {
+    command: "opencode",
+    cliVersionArg: "OPENCODE_CLI_VERSION",
+    dockerfile: "Dockerfile.opencode",
     modelEnv: ENV.AIDLC_OPENCODE_MODEL,
     modelPattern: OPENCODE_MODEL_PATTERN,
     modelRule: OPENCODE_MODEL_RULE,
@@ -167,6 +179,9 @@ const BUILTIN_DESCRIPTORS = {
 };
 
 const FIELD_TYPES = Object.freeze({
+  command: "string",
+  cliVersionArg: "string",
+  dockerfile: "string",
   modelEnv: "string",
   modelPattern: "regexp",
   modelRule: "string",
@@ -197,6 +212,9 @@ export function registerProvider(name, descriptor) {
 }
 
 for (const [name, descriptor] of Object.entries(BUILTIN_DESCRIPTORS)) registerProvider(name, descriptor);
+
+/** Names of the registered providers, in registration order (the built-ins first: codex, claude, opencode). */
+export const providerNames = () => [...providers.keys()];
 
 /** True when a descriptor is registered for `name`. */
 export const hasProvider = (name) => providers.has(name);

@@ -1,11 +1,12 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeAtomic } from "./fs-safe.mjs";
-import { isLoopProvider } from "./loop-drivers.mjs";
-import { COMMAND_TIMEOUT_MS, ENV, LOOP_EVENT, PROVIDER } from "./constants/index.mjs";
+import { isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
+import { hasProvider, providerOf } from "./loop-providers.mjs";
+import { COMMAND_TIMEOUT_MS, ENV, LOOP_EVENT, WORKER_IMAGE_BUILD_TIMEOUT_MS } from "./constants/index.mjs";
 
 /** Image tag must satisfy the same shape the Docker worker invocation accepts. */
 const IMAGE_TAG = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$/;
@@ -15,12 +16,8 @@ const CLI_VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
 /** Hex characters of the Dockerfile + build-args digest that make up the default tag. */
 const TAG_DIGEST_LENGTH = 12;
 const NODE_IMAGE_ARG = "NODE_IMAGE";
-/** The Dockerfile `ARG` that pins each provider's agent CLI version. */
-const CLI_VERSION_ARG = Object.freeze({
-  [PROVIDER.CLAUDE]: "CLAUDE_CLI_VERSION",
-  [PROVIDER.CODEX]: "CODEX_CLI_VERSION",
-  [PROVIDER.OPENCODE]: "OPENCODE_CLI_VERSION",
-});
+const DOCKER_COMMAND = "docker";
+const SIGKILL_BUILD = "SIGKILL";
 /** The Dockerfiles shipped next to the scripts: `<install>/aidlc/docker` (also `assets/aidlc/docker` in the source tree). */
 const SHIPPED_DOCKER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "docker");
 
@@ -41,8 +38,7 @@ export function workerBuildArgs(provider, env = process.env) {
   const cliVersion = pinValue(env, ENV.AIDLC_WORKER_CLI_VERSION);
   if (cliVersion) {
     if (!CLI_VERSION.test(cliVersion)) throw new Error(`${ENV.AIDLC_WORKER_CLI_VERSION} must be a version or dist-tag (letters, digits, . _ + -)`);
-    const name = CLI_VERSION_ARG[provider];
-    if (name) args.push([name, cliVersion]);
+    if (hasProvider(provider)) args.push([providerOf(provider).cliVersionArg, cliVersion]);
   }
   return args;
 }
@@ -53,7 +49,7 @@ export function workerBuildArgs(provider, env = process.env) {
  * `root` selects the project's installed Dockerfile; without it the Dockerfile shipped beside these scripts is used.
  */
 export function defaultWorkerImageTag(provider, { root, env = process.env } = {}) {
-  const dockerfile = root ? workerDockerfilePath(root, provider) : join(SHIPPED_DOCKER_DIR, `Dockerfile.${provider}`);
+  const dockerfile = root ? workerDockerfilePath(root, provider) : join(SHIPPED_DOCKER_DIR, providerOf(provider).dockerfile);
   const hash = createHash("sha256");
   if (existsSync(dockerfile)) hash.update(readFileSync(dockerfile));
   for (const [name, value] of workerBuildArgs(provider, env)) hash.update(`\0${name}=${value}`);
@@ -64,7 +60,7 @@ export function defaultWorkerImageTag(provider, { root, env = process.env } = {}
 export const validWorkerImageTag = (tag) => typeof tag === "string" && IMAGE_TAG.test(tag);
 
 /** Resolve the shipped Dockerfile for a provider inside an installed project. */
-export const workerDockerfilePath = (root, provider) => join(root, ".agents", "aidlc", "docker", `Dockerfile.${provider}`);
+export const workerDockerfilePath = (root, provider) => join(root, ".agents", "aidlc", "docker", providerOf(provider).dockerfile);
 
 const dockerEnv = (env = process.env) => ({ PATH: env[ENV.PATH] ?? "/usr/bin:/bin" });
 
@@ -79,16 +75,46 @@ export function dockerImageExists(image, env = process.env, exec = execFileSync)
   }
 }
 
-/** Build a worker image from the shipped Dockerfile. Streams progress to the
- * terminal (stdio inherit) and returns the built tag. Never accepts a shell. */
-export function buildWorkerImage({ root, provider, image, env = process.env, onEvent = () => {}, exec = execFileSync }) {
-  if (!isLoopProvider(provider)) throw new Error(`provider must be codex, claude, or opencode`);
+/** Validate a build request and return the `docker build` arguments; emits the build event. */
+function prepareBuild({ root, provider, image, env, onEvent }) {
+  if (!isLoopProvider(provider)) throw new Error(`provider must be ${LOOP_PROVIDER_LIST}`);
   if (!validWorkerImageTag(image)) throw new Error("Explicit Docker image is required");
   const dockerfile = workerDockerfilePath(root, provider);
   if (!existsSync(dockerfile)) throw new Error(`Worker Dockerfile is missing: ${dockerfile}`);
   onEvent({ type: LOOP_EVENT.WORKER_IMAGE_BUILD, provider, image });
   const buildArgs = workerBuildArgs(provider, env).flatMap(([name, value]) => ["--build-arg", `${name}=${value}`]);
-  exec("docker", ["build", "-f", dockerfile, "-t", image, ...buildArgs, join(root, ".agents", "aidlc", "docker")], { env: dockerEnv(env), stdio: "inherit" });
+  return ["build", "-f", dockerfile, "-t", image, ...buildArgs, join(root, ".agents", "aidlc", "docker")];
+}
+
+/** Build a worker image from the shipped Dockerfile. Streams progress to the
+ * terminal (stdio inherit) and returns the built tag. Never accepts a shell.
+ * Synchronous for callers that cannot await; prefer `buildWorkerImageAsync`. */
+export function buildWorkerImage({ root, provider, image, env = process.env, onEvent = () => {}, exec = execFileSync }) {
+  const args = prepareBuild({ root, provider, image, env, onEvent });
+  exec(DOCKER_COMMAND, args, { env: dockerEnv(env), stdio: "inherit", timeout: WORKER_IMAGE_BUILD_TIMEOUT_MS });
+  return image;
+}
+
+/** Run `docker <args>` with inherited stdio, rejecting on a failed start, a non-zero exit, or `timeoutMs`. */
+function runDockerAsync(args, { env, timeoutMs }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(DOCKER_COMMAND, args, { env, stdio: "inherit", shell: false });
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill(SIGKILL_BUILD); }, timeoutMs);
+    child.once("error", (error) => { clearTimeout(timer); reject(error); });
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(Object.assign(new Error(`Command failed: ${DOCKER_COMMAND} ${args[0]} timed out after ${timeoutMs} ms`), { signal }));
+      if (code === 0) return resolve();
+      reject(Object.assign(new Error(`Command failed: ${DOCKER_COMMAND} ${args.join(" ")}`), { status: code, signal }));
+    });
+  });
+}
+
+/** Asynchronous `buildWorkerImage`: same checks, event, arguments, and result, bounded by `timeoutMs`. */
+export async function buildWorkerImageAsync({ root, provider, image, env = process.env, onEvent = () => {}, run = runDockerAsync, timeoutMs = WORKER_IMAGE_BUILD_TIMEOUT_MS }) {
+  const args = prepareBuild({ root, provider, image, env, onEvent });
+  await run(args, { env: dockerEnv(env), timeoutMs });
   return image;
 }
 
@@ -96,6 +122,12 @@ export function buildWorkerImage({ root, provider, image, env = process.env, onE
 export function ensureWorkerImage({ root, provider, image, env = process.env, onEvent = () => {}, exec = execFileSync }) {
   if (dockerImageExists(image, env, exec)) return image;
   return buildWorkerImage({ root, provider, image, env, onEvent, exec });
+}
+
+/** Asynchronous `ensureWorkerImage`. */
+export async function ensureWorkerImageAsync({ root, provider, image, env = process.env, onEvent = () => {}, exec = execFileSync, run, timeoutMs }) {
+  if (dockerImageExists(image, env, exec)) return image;
+  return buildWorkerImageAsync({ root, provider, image, env, onEvent, run, timeoutMs });
 }
 
 /** Persist the built tag into `config.loop.workerImage[provider]` so the local
