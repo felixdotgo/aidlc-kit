@@ -4,6 +4,7 @@ import { waitForChangeOrSleep } from "./loop-fleet-remote.mjs";
 import { explainFleetConflict } from "./loop-holder.mjs";
 import { runFleetCoordinator, validateFleetLimits } from "./loop-fleet.mjs";
 import { startHeartbeat } from "./loop-shared.mjs";
+import { createRemoteTaskRepository } from "./loop-task-repository.mjs";
 import { GATE, GATE_CHECKPOINT_STATUS, ID_PATTERN, LOOP_EVENT, LOOP_POLL_MS, LOOP_RESULT_STATUS, LOOP_RUN_STATE, NEXT_ACTION, PHASE, TASK_STATUS, WAIT_SCOPE } from "./constants/index.mjs";
 
 const targets = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP };
@@ -25,11 +26,12 @@ export async function runFleetSupervisor({ repository, taskId, limits: inputLimi
   if (!repository || typeof taskId !== "string" || !ID_PATTERN.test(taskId) || !Number.isSafeInteger(pollMs) || pollMs < 1 || pollMs > LOOP_POLL_MS.MAX) throw new Error("Invalid fleet supervisor configuration");
   for (const name of ["claimSupervisor", "renewSupervisor", "releaseSupervisor", "readGateCheckpoint", "readTask", "claimLead"]) if (typeof repository[name] !== "function") throw new Error(`Fleet supervisor requires ${name}`);
   await repository.claimSupervisor({ taskId, leaseMs: limits.leaseMs, idempotencyKey: randomUUID() });
+  const tasks = createRemoteTaskRepository(repository);
   const heartbeat = startHeartbeat(() => repository.renewSupervisor({ taskId, leaseMs: limits.leaseMs }), limits.heartbeatMs, { leaseMs: limits.leaseMs });
   const combined = AbortSignal.any([signal, cancelSignal, heartbeat.signal].filter(Boolean));
   try {
     while (!combined.aborted) {
-      const snapshot = await repository.readTask({ taskId });
+      const snapshot = await tasks.readTask({ taskId });
       const checkpoint = await repository.readGateCheckpoint({ taskId });
       if (!snapshot?.task || snapshot.task.id !== taskId || !Number.isSafeInteger(snapshot.revision)) throw new Error("Invalid fleet canonical snapshot");
       const task = snapshot.task;

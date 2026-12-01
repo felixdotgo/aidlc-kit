@@ -8,7 +8,7 @@ import { loadLoopEnv } from "./loop-env.mjs";
 import { readLoopRecord } from "./loop-runtime.mjs";
 import { createIsolatedLocalSupervisor } from "./loop-supervisor-run-local.mjs";
 import { byUpdatedAt, readIntakeRecord, resumeLoopTask, runIntake, stateError } from "./loop-authority-shared.mjs";
-import { loadState, loadTask, nextAction } from "./store.mjs";
+import { createLocalTaskRepository, listCanonicalTasks, listTakenTaskIds } from "./loop-task-repository.mjs";
 import { ID_PATTERN, LOOP_MODE, NEXT_ACTION, PROBLEM_LEVEL, TASK_STATUS } from "./constants/index.mjs";
 
 const STATE_SCRIPT = ".agents/aidlc/scripts/state.mjs";
@@ -75,11 +75,10 @@ export function assembleLocalAuthority({
       return true;
     }
   };
-  const actionableIds = (state, exceptId) => Object.values(state.tasks)
-    .filter((task) => task.id !== exceptId && nextAction(task, root).classification === NEXT_ACTION.RUN_PHASE)
-    .map((task) => task.id)
-    .sort();
-  const readTask = async (id) => loadTask(root, id);
+  const repository = createLocalTaskRepository({ root });
+  const actionableTasks = () => listCanonicalTasks(root).filter(({ nextAction: action }) => action.classification === NEXT_ACTION.RUN_PHASE).map(({ task }) => task);
+  const actionableIds = (exceptId) => actionableTasks().filter((task) => task.id !== exceptId).map((task) => task.id).sort();
+  const readTask = async (id) => (await repository.readTask({ taskId: id }))?.task;
   const strict = () => {
     validate();
     requireLocalAuthority();
@@ -94,25 +93,24 @@ export function assembleLocalAuthority({
   const intakePrimitives = {
     readTask,
     async listTakenIds() {
-      const state = loadState(root);
-      return [...Object.keys(state.tasks), ...Object.keys(state.archive ?? {})];
+      return listTakenTaskIds(root);
     },
     /** Interactive work keeps priority: intake refuses while a non-loop task is actionable. */
     assertIntakeAllowed({ taskId }) {
-      const interactive = actionableIds(loadState(root), taskId).filter((id) => !owned(id));
+      const interactive = actionableIds(taskId).filter((id) => !owned(id));
       if (interactive.length) {
         throw new Error(`Task create is blocked while interactive work is actionable: ${interactive.join(", ")}. Finish or pause it before starting loop work`);
       }
     },
     async createTask({ taskId: id, title: taskTitle }) {
-      const loopOwned = actionableIds(loadState(root)).filter((other) => owned(other));
+      const loopOwned = actionableIds().filter((other) => owned(other));
       const switchFrom = loopOwned.length ? ["--switch-from", loopOwned.join(",")] : [];
       runState(["task", "create", id, "--title", taskTitle, ...switchFrom]);
     },
   };
   const resumePrimitives = {
     readTask,
-    activate: (taskId) => JSON.parse(runState(["task", "status", taskId, "--status", TASK_STATUS.ACTIVE])),
+    activate: (taskId) => repository.setStatus({ taskId, status: TASK_STATUS.ACTIVE }),
   };
   return {
     mode: LOOP_MODE.LOCAL,
@@ -124,9 +122,7 @@ export function assembleLocalAuthority({
     },
     async listActionable() {
       strict();
-      return Object.values(loadState(root).tasks)
-        .filter((task) => nextAction(task, root).classification === NEXT_ACTION.RUN_PHASE && owned(task.id))
-        .sort(byUpdatedAt);
+      return actionableTasks().filter((task) => owned(task.id)).sort(byUpdatedAt);
     },
     async runTask({ taskId, signal, cancelSignal, onEvent }) {
       strict();

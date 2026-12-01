@@ -15,6 +15,7 @@ import { explainHolder } from "./loop-holder.mjs";
 import { addUsage, emptyTurnsUsage, isLoopProvider, LOOP_PROVIDER_LIST, totalTokens } from "./loop-drivers.mjs";
 import { isLoopOperationalPath } from "./loop-git.mjs";
 import { pendingFeedback, resolveLimitSet } from "./loop-shared.mjs";
+import { readCanonicalSnapshot as readCanonical } from "./loop-task-repository.mjs";
 import {
   EVIDENCE_KIND,
   EVIDENCE_RESULT,
@@ -120,20 +121,6 @@ function envelope(root, script, args) {
   if (result?.ok !== true) throw new Error(`${script} did not return a valid result`);
   return result;
 }
-/**
- * Read the canonical task and its nextAction through the installed `state.mjs` (two child processes).
- * Deliberately not an in-process `loadTask`/`nextAction`: the subprocess serialises through the state lock
- * (an in-process read would not see a consistent state while an agent command is mid-write), runs the
- * project's installed state code, and fails with its own error text for an unknown task.
- */
-export function readCanonical(root, taskId) {
-  const next = envelope(root, "state.mjs", ["task", "next", taskId]);
-  const shown = envelope(root, "state.mjs", ["task", "show", taskId]);
-  const task = shown.result;
-  if (!task || task.id !== taskId || next.result?.id !== taskId || !next.nextAction?.classification) throw new Error(`Conflicting canonical task state for ${taskId}`);
-  return { task, action: next.nextAction };
-}
-
 function safeArtifact(root, relative) {
   if (typeof relative !== "string" || !relative.startsWith(".agents/data/tasks/")) return null;
   const target = resolve(root, relative);

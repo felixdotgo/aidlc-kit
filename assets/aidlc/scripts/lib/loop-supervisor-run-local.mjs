@@ -5,6 +5,7 @@ import { requireLocalAuthority } from "./authority.mjs";
 import { runAgentTurn, isLoopProvider, LOOP_PROVIDER_LIST } from "./loop-drivers.mjs";
 import { readLoopRecord, runLoop, validateRoot } from "./loop-runtime.mjs";
 import { runSupervisor } from "./loop-supervisor.mjs";
+import { createLocalTaskRepository } from "./loop-task-repository.mjs";
 import { createLocalSupervisorAdapter } from "./loop-supervisor-local.mjs";
 import { assignWorkers, DEFER_REASON, effectiveWorkers, noEligibleWorkerError, pathsOverlap, readyTaskItems, selectBuildBatch } from "./store.mjs";
 import { runLocalWorkerBatch } from "./loop-local-workers.mjs";
@@ -85,10 +86,8 @@ export function planLocalBuildBatch({ taskId, task, workers, workerTags = {}, as
   return { jobs, deferred: [...pathDeferred, ...workerDeferred].sort(byReadyOrder(ready)) };
 }
 
-const markItemDone = (root, taskId, itemId) => {
-  const envelope = JSON.parse(execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/state.mjs"), "task", "item", taskId, itemId, "--status", ITEM_STATUS.DONE, "--root", root], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: COMMAND_MAX_BUFFER_BYTES }));
-  if (envelope?.ok !== true) throw new Error(`Failed to mark item ${itemId} done`);
-};
+/** Mark an integrated item done through the local task repository (the lifecycle `task item --status done` command). */
+const markItemDone = (root, taskId, itemId) => createLocalTaskRepository({ root }).completeItem({ taskId, itemId });
 
 /** Fan dependency-ready build items out to Docker-isolated workers, then record
  * each integrated item as done. No worker ever marks canonical progress itself.
@@ -112,7 +111,7 @@ export async function dispatchLocalBuild({ root, taskId, task, workers, workerTa
     resolvedImages[provider] = ensureImage({ root, provider, image: resolveWorkerImage({ provider, explicit: images[provider], root }).image, onEvent });
   }
   const completed = await runBatch({ root, taskId, jobs, worktreesRoot, docker: { images: resolvedImages, credentials }, onEvent, onUsage, signal: cancelSignal });
-  for (const result of completed) markDone(root, taskId, result.itemId);
+  for (const result of completed) await markDone(root, taskId, result.itemId);
 }
 
 /**
