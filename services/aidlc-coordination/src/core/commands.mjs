@@ -1,6 +1,7 @@
 /**
  * Responsibility: describe lifecycle follow-up commands as data and format them for the local CLI or the fleet CLI.
  * Pure: descriptors are `{ op, taskId, args }`; the two formatters turn a descriptor into a ready-to-run shell string.
+ * Agents run these strings, so every interpolated value is one shell word (see `shellWord`).
  */
 import { join, resolve } from "node:path";
 
@@ -84,16 +85,43 @@ const COMMAND_SHAPE = Object.freeze({
  */
 export const commandDescriptor = (op, taskId, args = {}) => ({ op, taskId, args });
 
+/** A value made only of these characters is one shell word as written and needs no quoting. */
+const SHELL_SAFE_VALUE = /^[A-Za-z0-9._/:=@,+-]+$/;
+/** Characters a shell still interprets inside double quotes. */
+const DOUBLE_QUOTE_UNSAFE = /[$`"\\!]/;
+const SINGLE_QUOTE = "'";
+/** A single quote inside a single-quoted shell word: close the quote, add an escaped quote, reopen. */
+const ESCAPED_SINGLE_QUOTE = `'\\''`;
+/** Placeholders are shown as written (`<reason>`): the reader replaces them before running the command. */
+const PLACEHOLDER_VALUES = new Set(Object.values(COMMAND_PLACEHOLDER));
+/** Argument that names a build item; it is recorded data, so it is never treated as a placeholder. */
+const ITEM_ARGUMENT = "itemId";
+
+const singleQuoted = (value) => `${SINGLE_QUOTE}${value.replaceAll(SINGLE_QUOTE, ESCAPED_SINGLE_QUOTE)}${SINGLE_QUOTE}`;
+
+/**
+ * One shell word for `value`. A value of safe characters is written as is, so ordinary commands are unchanged;
+ * anything else is single-quoted, which stops the shell from interpreting it (`;`, `$()`, backticks, spaces).
+ */
+const shellWord = (value, { placeholderAllowed = true } = {}) => {
+  const word = String(value);
+  if (SHELL_SAFE_VALUE.test(word) || (placeholderAllowed && PLACEHOLDER_VALUES.has(word))) return word;
+  return singleQuoted(word);
+};
+
+/** A filesystem path as one shell word: double-quoted as before unless it holds a character double quotes do not neutralise. */
+const shellPath = (path) => DOUBLE_QUOTE_UNSAFE.test(path) ? singleQuoted(path) : JSON.stringify(path);
+
 const scriptPrefix = (scriptName, root) => root === undefined
   ? `node ${SCRIPTS_DIR}/${scriptName}`
-  : `node ${JSON.stringify(join(resolve(root), SCRIPTS_DIR, scriptName))}`;
+  : `node ${shellPath(join(resolve(root), SCRIPTS_DIR, scriptName))}`;
 
 const flagText = (shape, args) => shape.flags
   .filter(([key]) => args[key] !== undefined)
-  .map(([key, flag]) => ` ${flag} ${args[key]}`)
+  .map(([key, flag]) => ` ${flag} ${shellWord(args[key], { placeholderAllowed: key !== ITEM_ARGUMENT })}`)
   .join("");
 
-const rootSuffix = (root) => root === undefined ? "" : ` --root ${JSON.stringify(resolve(root))}`;
+const rootSuffix = (root) => root === undefined ? "" : ` --root ${shellPath(resolve(root))}`;
 
 /**
  * Format a descriptor as a local CLI command; `root` qualifies the script path and adds `--root`.
@@ -103,7 +131,7 @@ const rootSuffix = (root) => root === undefined ? "" : ` --root ${JSON.stringify
  */
 export const formatCommand = (descriptor, { root } = {}) => {
   const shape = COMMAND_SHAPE[descriptor.op];
-  return `${scriptPrefix(shape.script, root)}${shape.words} ${descriptor.taskId}${flagText(shape, descriptor.args)}${rootSuffix(root)}`;
+  return `${scriptPrefix(shape.script, root)}${shape.words} ${shellWord(descriptor.taskId)}${flagText(shape, descriptor.args)}${rootSuffix(root)}`;
 };
 
 /**
@@ -115,7 +143,7 @@ export const formatCommand = (descriptor, { root } = {}) => {
 export const formatRemoteCommand = (descriptor, { root } = {}) => {
   const shape = COMMAND_SHAPE[descriptor.op];
   const remote = REMOTE_SCRIPT_MAP[shape.script];
-  return `${scriptPrefix(remote.script, root)}${remote.suffix}${shape.words} ${descriptor.taskId}${flagText(shape, descriptor.args)}`;
+  return `${scriptPrefix(remote.script, root)}${remote.suffix}${shape.words} ${shellWord(descriptor.taskId)}${flagText(shape, descriptor.args)}`;
 };
 
 const escapeForRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

@@ -50,7 +50,11 @@ const assertTaskIdentity = (id, task) => {
     || !Array.isArray(task.evidence)
     || (task.lessons !== undefined && !Array.isArray(task.lessons));
   if (invalidCollections) throw new Error(`Invalid task collections: ${id}`);
-  const invalidFields = !task.title
+  // Later code calls string methods on these fields (trim, localeCompare), so a present value of another type must stop here.
+  const invalidFields = !text(task.title)
+    || !text(task.createdAt)
+    || !text(task.updatedAt)
+    || (task.branch !== undefined && typeof task.branch !== "string")
     || !TASK_TYPES.includes(task.type)
     || !TASK_STATUSES.includes(task.status)
     || (task.phase === PHASE.DONE) !== (task.status === TASK_STATUS.DONE);
@@ -62,8 +66,8 @@ const assertTaskIdentity = (id, task) => {
 };
 
 const invalidDecision = (item) => {
-  return !item.id
-    || !item.label
+  return !text(item.id)
+    || !text(item.label)
     || !DECISION_STATUSES.includes(item.status)
     || (item.status === DECISION_STATUS.CHANGED && !item.resolution);
 };
@@ -81,7 +85,7 @@ const invalidEvidence = (item) => {
 const assertTaskWork = (id, task) => {
   if (task.decisions.some(invalidDecision)) throw new Error(`Invalid decisions: ${id}`);
   if (task.featureId !== undefined && !ID_PATTERN.test(task.featureId)) throw new Error(`Invalid feature id: ${id}`);
-  if (task.tasks.some((item) => !item.id || !item.label || !ITEM_STATUSES.includes(item.status))) {
+  if (task.tasks.some((item) => !text(item.id) || !text(item.label) || !ITEM_STATUSES.includes(item.status))) {
     throw new Error(`Invalid execution tasks: ${id}`);
   }
   readyTaskItems(task);
@@ -155,8 +159,10 @@ const unsafeArtifactPath = (path) => {
 };
 
 const assertTaskArtifacts = (id, task) => {
+  if (task.artifacts !== undefined && !isPlainObject(task.artifacts)) throw new Error(`Invalid artifact path for ${id}: ${String(task.artifacts)}`);
   for (const path of Object.values(task.artifacts ?? {})) {
-    if (path && unsafeArtifactPath(path)) throw new Error(`Invalid artifact path for ${id}: ${path}`);
+    if (path === undefined || path === null || path === "") continue;
+    if (typeof path !== "string" || unsafeArtifactPath(path)) throw new Error(`Invalid artifact path for ${id}: ${String(path)}`);
   }
 };
 
