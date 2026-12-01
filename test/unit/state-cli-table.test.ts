@@ -85,7 +85,9 @@ test("gate present fails like task status when the gate is not ready, with a cod
     assert.deepEqual(errorOf(unknown), { message: "Unknown active task: missing", code: "UNKNOWN_TASK" });
     // An error raised by Node itself carries its own `code` (here ENOENT); it must not leak into the output.
     const nodeError = cli("context.mjs", [TASK_ID, "--phase", "clarify"]);
-    assert.equal(nodeError.status === 0 || errorOf(nodeError).code === undefined, true);
+    assert.notEqual(nodeError.status, 0);
+    assert.match(errorOf(nodeError).message, /ENOENT/);
+    assert.equal(errorOf(nodeError).code, undefined);
   });
 });
 

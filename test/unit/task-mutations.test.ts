@@ -380,7 +380,7 @@ test("validateState rejects a non-string where later code calls string methods, 
   };
   assert.throws(() => validateState(broken((task) => { task.title = 7; })), /Invalid task fields: t1/);
   assert.throws(() => validateState(broken((task) => { task.updatedAt = 7; })), /Invalid task fields: t1/);
-  assert.throws(() => validateState(broken((task) => { delete task.createdAt; })), /Invalid task fields: t1/);
+  assert.throws(() => validateState(broken((task) => { task.createdAt = {}; })), /Invalid task fields: t1/);
   assert.throws(() => validateState(broken((task) => { task.branch = {}; })), /Invalid task fields: t1/);
   assert.throws(() => validateState(broken((task) => { task.artifacts = { intent: 7 }; })), /Invalid artifact path for t1/);
   assert.throws(() => validateState(broken((task) => { task.artifacts = []; })), /Invalid artifact path for t1/);
@@ -391,6 +391,7 @@ test("validateState rejects a non-string where later code calls string methods, 
   validateState(broken((task) => { task.artifacts = null; }));
   validateState(broken((task) => { task.tasks.push({ id: "T1", label: " ", status: "todo" }); task.decisions.push({ id: "D1", label: " ", status: "approved" }); }));
   validateState(broken((task) => { task.title = " "; }));
+  validateState(broken((task) => { delete task.createdAt; task.updatedAt = null; task.branch = null; }));
 });
 
 // --- Follow-up commands are safe to run in a shell ---------------------------------------------------------------
@@ -408,6 +409,9 @@ test("formatCommand leaves ordinary values unquoted and quotes anything a shell 
   assert.match(contextCommand("$(touch pwned)"), / --item '\$\(touch pwned\)' /);
   assert.match(contextCommand("it's"), / --item 'it'\\''s' /);
   assert.match(contextCommand("Sửa lỗi"), / --item 'Sửa lỗi' /, "a non-ASCII id with a space is one quoted word");
+  for (const id of ["Sửa", "Sữa", "数据库", "Đặt", "thiết-kế_2", "a/b"]) {
+    assert.match(contextCommand(id), new RegExp(` --item ${id} `), `${id} is written exactly as before: letters of any script need no quotes`);
+  }
   assert.match(contextCommand(COMMAND_PLACEHOLDER.REASON), / --item '<reason>' /, "an item id is data, never a placeholder");
 
   const approve = formatCommand(commandDescriptor(LIFECYCLE_COMMAND.GATE_APPROVE, "t1", { gate: "G1_review", source: COMMAND_PLACEHOLDER.USER_APPROVAL_SOURCE }));
@@ -423,6 +427,9 @@ test("formatCommand keeps the double-quoted path form it always had, except wher
   assert.equal(contextCommand("T1", quoted), `node ${JSON.stringify(`${quoted}/.agents/aidlc/scripts/context.mjs`)} t1 --phase build --item T1 --root ${JSON.stringify(quoted)}`);
   const backslashed = "/srv/back\\slash";
   assert.match(contextCommand("T1", backslashed), / --root "\/srv\/back\\\\slash"$/, "a backslash stays inside double quotes, as on Windows paths");
+
+  const banged = "/home/me/wow!";
+  assert.match(contextCommand("T1", banged), / --root "\/home\/me\/wow!"$/, "an exclamation mark is not expanded by a non-interactive shell");
 
   const hostileRoot = "/tmp/pro$(touch pwned)ject";
   assert.equal(
@@ -445,7 +452,7 @@ test("a hostile item id or project root never executes when the follow-up comman
   const sandbox = mkdtempSync(join(tmpdir(), "aidlc-shell-word-"));
   try {
     const marker = join(sandbox, "pwned");
-    const hostileIds = [`x; touch ${marker}`, `$(touch ${marker})`, `\`touch ${marker}\``, `a' ; touch ${marker} ; '`, `x\ntouch ${marker}`, `x && touch ${marker}`, `x | touch ${marker}`, "Sửa lỗi"];
+    const hostileIds = [`x; touch ${marker}`, `$(touch ${marker})`, `\`touch ${marker}\``, `a' ; touch ${marker} ; '`, `x\ntouch ${marker}`, `x && touch ${marker}`, `x | touch ${marker}`, "Sửa lỗi", "Sửa", "数据库"];
     const roots = [join(sandbox, "pro$(touch pwned)`touch pwned`ject"), join(sandbox, 'pro"ject \\ with spaces')];
     for (const root of roots) for (const itemId of hostileIds) {
       // Run the exact command string through a shell with `node` replaced by a function that prints its arguments.

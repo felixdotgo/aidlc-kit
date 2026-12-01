@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -434,7 +434,7 @@ test("gate snapshot --review-file accepts a regular file anywhere and checks typ
     };
     const run = (file: string) => runRemoteState(["gate", "snapshot", "task", "--gate", "G1_review", "--review-file", file], client, project);
     await mkdir(resolve(project, "folder"));
-    await assert.rejects(() => run(resolve(project, "folder")), /--review-file must be a regular file: /);
+    await assert.rejects(() => run(resolve(project, "folder")), /--review-file must be a file, not a directory: /);
     await writeFile(resolve(project, "huge.txt"), "x".repeat(80001));
     await assert.rejects(() => run(resolve(project, "huge.txt")), /Review text must contain 1–20000 characters/);
     await writeFile(resolve(project, "empty.txt"), "  ");
@@ -448,6 +448,16 @@ test("gate snapshot --review-file accepts a regular file anywhere and checks typ
     await writeFile(resolve(outside, "scratch-review.txt"), "Reviewed elsewhere");
     assert.deepEqual((await run(resolve(outside, "scratch-review.txt"))).result, { ok: true });
     assert.deepEqual(uploads, ["Reviewed", "Reviewed elsewhere"]);
+    // A stat that reports neither a regular file nor a directory (a pipe such as /dev/stdin) is read like before.
+    if (process.platform !== "win32") {
+      const { execFileSync } = await import("node:child_process");
+      const fifo = resolve(outside, "review.fifo");
+      execFileSync("mkfifo", [fifo]);
+      const piped = run(fifo);
+      await writeFile(fifo, "From a pipe");
+      assert.deepEqual((await piped).result, { ok: true });
+      assert.equal(uploads.at(-1), "From a pipe");
+    }
   } finally {
     await rm(project, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });

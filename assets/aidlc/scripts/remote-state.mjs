@@ -59,8 +59,9 @@ const unwrap = ({ value, error }) => {
 };
 
 /**
- * Read a `--review-file`. It may live anywhere the lead can read (no instruction tells a lead where to write it, so a
- * temporary directory is as valid as the project), but it must be a regular file and is size-checked before reading.
+ * Read a `--review-file`. It may be anything the lead can read: a file anywhere (no instruction says where to write
+ * it), or a pipe such as `/dev/stdin` or a process substitution. A directory is refused with a clear message, and a
+ * regular file is size-checked before it is read; the length check after reading bounds every other source.
  */
 const readReviewFile = async (reviewFile) => {
   let info;
@@ -69,8 +70,8 @@ const readReviewFile = async (reviewFile) => {
   } catch (error) {
     if (error?.code !== MISSING_FILE_CODE) throw error;
   }
-  if (info && !info.isFile()) throw new Error(`--review-file must be a regular file: ${reviewFile}`);
-  if (info && info.size > MAX_REVIEW_BYTES) throw new Error(REVIEW_TEXT_MESSAGE);
+  if (info?.isDirectory()) throw new Error(`--review-file must be a file, not a directory: ${reviewFile}`);
+  if (info?.isFile() && info.size > MAX_REVIEW_BYTES) throw new Error(REVIEW_TEXT_MESSAGE);
   return readFile(reviewFile, "utf8");
 };
 const REVIEWER_ACTIONS = Object.freeze([CLI_ACTION.INBOX, CLI_ACTION.APPROVE]);

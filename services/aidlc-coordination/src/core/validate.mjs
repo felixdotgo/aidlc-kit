@@ -23,6 +23,8 @@ const TASK_ARTIFACT_ROOT_SEGMENTS = [".agents", "data", "tasks"];
 const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 /** A string with at least one character. Whitespace-only text stays valid, as it was when these fields were only checked for truthiness. */
 const nonEmptyString = (value) => typeof value === "string" && value !== "";
+/** True for a value that is present but not a string. A missing or null field stays valid: older or hand-edited state may lack it. */
+const presentNonString = (value) => value !== undefined && value !== null && typeof value !== "string";
 
 /** Validate one lesson record of task `taskId`. */
 export const validateLesson = (taskId, lesson) => {
@@ -54,9 +56,9 @@ const assertTaskIdentity = (id, task) => {
   if (invalidCollections) throw new Error(`Invalid task collections: ${id}`);
   // Later code calls string methods on these fields (trim, localeCompare), so a present value of another type must stop here.
   const invalidFields = !nonEmptyString(task.title)
-    || !nonEmptyString(task.createdAt)
-    || !nonEmptyString(task.updatedAt)
-    || (task.branch !== undefined && typeof task.branch !== "string")
+    || presentNonString(task.createdAt)
+    || presentNonString(task.updatedAt)
+    || presentNonString(task.branch)
     || !TASK_TYPES.includes(task.type)
     || !TASK_STATUSES.includes(task.status)
     || (task.phase === PHASE.DONE) !== (task.status === TASK_STATUS.DONE);

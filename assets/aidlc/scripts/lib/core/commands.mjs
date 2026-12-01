@@ -85,13 +85,17 @@ const COMMAND_SHAPE = Object.freeze({
  */
 export const commandDescriptor = (op, taskId, args = {}) => ({ op, taskId, args });
 
-/** A value made only of these characters is one shell word as written and needs no quoting. */
-const SHELL_SAFE_VALUE = /^[A-Za-z0-9._/:=@,+-]+$/;
 /**
- * Characters a POSIX shell still interprets inside double quotes once `JSON.stringify` has escaped `"` and `\`.
- * A backslash is deliberately absent: a Windows path keeps the double-quoted form it always had.
+ * A value made only of these characters is one shell word as written and needs no quoting. Letters, marks and digits
+ * of any script are included: they are never special to a shell, so an id such as `Sửa` or `数据库` stays as written.
  */
-const DOUBLE_QUOTE_UNSAFE = /[$`!]/;
+const SHELL_SAFE_VALUE = /^[\p{L}\p{M}\p{N}._/:=@,+-]+$/u;
+/**
+ * Characters a POSIX shell still expands inside double quotes once `JSON.stringify` has escaped `"` and `\`.
+ * A backslash is deliberately absent, so a Windows path keeps the double-quoted form it always had, and so is `!`,
+ * which only an interactive shell with history expansion treats specially.
+ */
+const DOUBLE_QUOTE_UNSAFE = /[$`]/;
 const SINGLE_QUOTE = "'";
 /** A single quote inside a single-quoted shell word: close the quote, add an escaped quote, reopen. */
 const ESCAPED_SINGLE_QUOTE = `'\\''`;
