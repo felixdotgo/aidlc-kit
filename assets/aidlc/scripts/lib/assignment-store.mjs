@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { effectiveClaimState } from "./claims.mjs";
 import { writeAtomic } from "./fs-safe.mjs";
+import { acquireStateLock, loadState, loadTask } from "./store.mjs";
 import { acquireHolder, describeHolder } from "./loop-holder.mjs";
 import { resolveTaskRuntimeRead, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
-import { CLAIM_EFFECTIVE_STATE, CLAIM_LEASE_MS, CLAIM_STATUS, CLAIM_STATUSES, COMMAND_TIMEOUT_MS, HOLDER_KIND, ID_PATTERN, ITEM_STATUS, PHASE, TASK_STATUS } from "./constants/index.mjs";
+import { CLAIM_EFFECTIVE_STATE, CLAIM_LEASE_MS, CLAIM_STATUS, CLAIM_STATUSES, HOLDER_KIND, ID_PATTERN, ITEM_STATUS, PHASE, TASK_STATUS } from "./constants/index.mjs";
 
 const ASSIGNMENT_FILE_MODE = 0o600;
 const states = new Set(CLAIM_STATUSES);
@@ -110,11 +109,17 @@ function notLeased(taskId, assignmentId, item, suffix = "") {
   return new Error(`Assignment is not leased${suffix}: ${describeAssignment(item)}; run ${reconcileCommand(taskId)}`);
 }
 
+/** The canonical task as `state.mjs task show` reports it, read in-process under the state lock the CLI read takes. */
 function canonical(root, taskId) {
-  const raw = execFileSync(process.execPath, [join(root, ".agents/aidlc/scripts/state.mjs"), "task", "show", taskId, "--root", root], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 });
-  const result = JSON.parse(raw);
-  if (result?.ok !== true || result.result?.id !== taskId) throw new Error(`Unknown canonical task: ${taskId}`);
-  return result.result;
+  const release = acquireStateLock(root);
+  let task;
+  try {
+    task = loadTask(root, taskId, loadState(root));
+  } finally {
+    release();
+  }
+  if (task?.id !== taskId) throw new Error(`Unknown canonical task: ${taskId}`);
+  return JSON.parse(JSON.stringify(task));
 }
 
 function expire(value, now) {

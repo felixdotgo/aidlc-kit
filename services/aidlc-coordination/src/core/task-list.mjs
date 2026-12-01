@@ -19,6 +19,12 @@ const summaryOf = (task, source) => ({
   source
 });
 
+/** True when every query token occurs among the item's tokens (tokenized once per item). */
+const matchesAll = (queryTokens, item) => {
+  const itemTokens = new Set(tokens(`${item.id} ${item.title} ${item.areas.join(" ")}`));
+  return queryTokens.every((token) => itemTokens.has(token));
+};
+
 /** List task summaries. options: includeArchive, query, statuses[], cursor, limit. Returns { items, nextCursor, total }. */
 export const listTaskSummaries = (state, options = {}) => {
   const active = Object.values(state.tasks).map((task) => summaryOf(task, SUMMARY_SOURCE.ACTIVE));
@@ -31,7 +37,7 @@ export const listTaskSummaries = (state, options = {}) => {
     .filter((item) => {
       return (!statusSet.size || statusSet.has(item.status))
         && (!queryTokens.length
-          || queryTokens.every((token) => tokens(`${item.id} ${item.title} ${item.areas.join(" ")}`).includes(token)));
+          || matchesAll(queryTokens, item));
     })
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
   const cursor = Math.max(0, options.cursor ?? 0);

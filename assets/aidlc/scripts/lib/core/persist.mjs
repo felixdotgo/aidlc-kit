@@ -29,6 +29,7 @@ const CHECKPOINT_LOCAL_VALUE = "local";
 /** Consistent reads attempted before a concurrently changing checkpoint is treated as in sync (never a false alarm). */
 const CHECKPOINT_STABLE_READ_ATTEMPTS = 5;
 const NO_DIGEST = "";
+const NOTHING_ARCHIVED = 0;
 const serializeState = (state) => `${JSON.stringify(state, null, 2)}\n`;
 /** Digest of a pristine empty checkpoint (what `init` writes): it carries nothing that could be overwritten. */
 const EMPTY_CHECKPOINT_DIGEST = digest(serializeState({ schemaVersion: STATE_SCHEMA_VERSION, tasks: {}, archive: {} }));
@@ -163,7 +164,7 @@ export const loadTask = (root, id, state = loadState(root)) => {
 };
 
 /** Write the archive record file of a terminal task, replacing a conflicting file only when it is a recoverable orphan. */
-const writeArchiveRecord = (root, task, content, summary, persisted) => {
+const writeArchiveRecord = (root, task, content, summary, loadPersisted) => {
   const path = join(resolve(root), summary.record);
   assertNoSymlinkPath(root, summary.record);
   if (!existsSync(path)) {
@@ -179,6 +180,7 @@ const writeArchiveRecord = (root, task, content, summary, persisted) => {
   } catch {
     throw new Error(`Archived task record conflicts: ${task.id}`);
   }
+  const persisted = loadPersisted();
   const authority = ownEntry(persisted?.tasks, task.id);
   const conflicts = ownEntry(persisted?.archive, task.id)
     || !authority
@@ -191,28 +193,57 @@ const writeArchiveRecord = (root, task, content, summary, persisted) => {
 };
 
 /** Move every terminal task of `normalized` into its archive record and catalog summary; returns the archived ids. */
-const archiveTerminalTasks = (root, normalized, persisted, db) => {
+const archiveTerminalTasks = (root, normalized, loadPersisted, db) => {
   const archived = [];
   normalized.archive ??= {};
   for (const task of Object.values(normalized.tasks)) {
     if (!terminal(task)) continue;
     const content = taskRecordContent(task);
     const summary = archivedSummary(task, content);
-    writeArchiveRecord(root, task, content, summary, persisted);
+    writeArchiveRecord(root, task, content, summary, loadPersisted);
     saveArchiveToDb(db, task.id, content, summary.digest);
     normalized.archive[task.id] = summary;
     delete normalized.tasks[task.id];
     archived.push(task.id);
   }
-  validateState(normalized);
+  // Nothing archived leaves `normalized` exactly as validated by the caller (the archive catalog is required at this schema version).
+  if (archived.length > NOTHING_ARCHIVED) validateState(normalized);
   return archived;
 };
 
-/** Validate and persist `state` (archiving terminal tasks); returns the ids archived by this save. */
-export const saveState = (root, state) => {
+/**
+ * Refuse to save over a checkpoint changed outside the database. This is the cheap part of a full load (digest comparison
+ * only); the persisted state itself is loaded lazily, only where an orphan archive record needs it.
+ */
+const assertCheckpointUnchanged = (root, db) => {
+  assertNoSymlinkPath(root, STATE_DB_REL);
+  assertNoSymlinkPath(root, STATE_FILE_REL);
+  if (!checkpointOverrideLocal() && checkpointChangedExternally(root, db)) throw checkpointMismatchError();
+};
+
+/** A thunk loading the persisted state at most once, and only when `hasState`; otherwise it yields undefined. */
+const lazyPersisted = (hasState, load) => {
+  let loaded = false;
+  let value;
+  return () => {
+    if (!loaded) {
+      loaded = true;
+      value = hasState ? load() : undefined;
+    }
+    return value;
+  };
+};
+
+/**
+ * Validate and persist `state` (archiving terminal tasks); returns the ids archived by this save.
+ * `loadPersisted` loads the persisted state for the orphan-record check (injectable for tests).
+ */
+export const saveState = (root, state, loadPersisted = loadState) => {
   const normalized = validateState(structuredClone(state));
-  const persisted = dbHasState(openStateDb(root)) ? loadState(root) : undefined;
   const db = openStateDb(root);
+  const hasState = dbHasState(db);
+  if (hasState) assertCheckpointUnchanged(root, db);
+  const persisted = lazyPersisted(hasState, () => loadPersisted(root));
   const archived = normalized.schemaVersion >= ARCHIVE_SCHEMA_VERSION ? archiveTerminalTasks(root, normalized, persisted, db) : [];
   const content = serializeState(normalized);
   const checkpointDigest = digest(content);

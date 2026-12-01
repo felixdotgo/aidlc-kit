@@ -145,10 +145,19 @@ export const includedRuleFiles = (root, patterns) => {
   return [...files].sort();
 };
 
-export const requiredEvidence = (task) => task.evidence.filter((item, index, entries) => {
-  const key = `${item.kind}:${item.area ?? ""}:${item.gate ?? ""}`;
-  return !entries.slice(index + 1).some((candidate) => `${candidate.kind}:${candidate.area ?? ""}:${candidate.gate ?? ""}` === key);
-}).map(({ detail, ...item }) => item);
+/** The latest evidence entry per kind/area/gate, in log order, without its detail. */
+export const requiredEvidence = (task) => {
+  const seen = new Set();
+  const kept = [];
+  for (let index = task.evidence.length - 1; index >= 0; index -= 1) {
+    const { detail, ...item } = task.evidence[index];
+    const key = `${item.kind}:${item.area ?? ""}:${item.gate ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(item);
+  }
+  return kept.reverse();
+};
 
 /** Compiles a phase context packet (task state, rules, memory, spec traceability). */
 export const compileContext = (root, task, phase = task.phase, options = {}) => {
