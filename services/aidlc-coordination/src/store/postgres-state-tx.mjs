@@ -18,10 +18,16 @@ const SELECT_IDEMPOTENT_SQL =
   "WHERE i.workspace=$1 AND i.idempotency_key=$2";
 const INSERT_IDEMPOTENT_SQL =
   "INSERT INTO state_idempotency (workspace, idempotency_key, response, principal, payload_digest, created_at) VALUES ($1, $2, $3, $4, $5, $6)";
-const EXPIRED_KEYS_SQL =
-  "SELECT workspace, idempotency_key FROM state_idempotency WHERE created_at < $1 ORDER BY created_at, workspace, idempotency_key LIMIT $2";
-const PURGE_FINGERPRINTS_SQL = `DELETE FROM state_request_fingerprints WHERE (workspace, idempotency_key) IN (${EXPIRED_KEYS_SQL})`;
-const PURGE_IDEMPOTENT_SQL = `DELETE FROM state_idempotency WHERE (workspace, idempotency_key) IN (${EXPIRED_KEYS_SQL})`;
+// One statement: the oldest expired rows by created_at (indexed; a row without created_at is never expired) are deleted, rows another
+// purge holds are skipped, and the legacy fingerprints of exactly the keys deleted go with them. The data-modifying CTEs always run.
+// The batch is materialized: a plain IN subquery with LIMIT and SKIP LOCKED may be evaluated again per row and delete more than the limit.
+const PURGE_IDEMPOTENT_SQL =
+  "WITH batch AS MATERIALIZED (SELECT workspace, idempotency_key FROM state_idempotency " +
+  "WHERE created_at < $1 ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED), " +
+  "removed AS (DELETE FROM state_idempotency d USING batch b WHERE d.workspace = b.workspace AND d.idempotency_key = b.idempotency_key " +
+  "RETURNING d.workspace, d.idempotency_key), " +
+  "fingerprints AS (DELETE FROM state_request_fingerprints f USING removed r WHERE f.workspace = r.workspace AND f.idempotency_key = r.idempotency_key) " +
+  "SELECT count(*)::int AS n FROM removed";
 
 const APPEND_EVENT_SQL =
   "INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at, principal, request_id) VALUES ($1, $2, $3, $4, $5, $6, $7)";
@@ -80,8 +86,7 @@ export const createPostgresStateTx = (client) => ({
     await client.query(INSERT_IDEMPOTENT_SQL, [workspace, key, entry.response, entry.principal, entry.digest, entry.createdAt]);
   },
   purgeIdempotent: async (cutoff, limit) => {
-    await client.query(PURGE_FINGERPRINTS_SQL, [cutoff, limit]);
-    return (await client.query(PURGE_IDEMPOTENT_SQL, [cutoff, limit])).rowCount;
+    return (await client.query(PURGE_IDEMPOTENT_SQL, [cutoff, limit])).rows[0].n;
   },
   saveWorkspace: async (workspace, next) => {
     await client.query("UPDATE state_workspaces SET revision = $1, state = $2, task_index = $3, updated_at = $4 WHERE workspace = $5", [

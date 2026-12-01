@@ -14,8 +14,8 @@ import { runRead } from "./read-transaction.mjs";
 import { withIdempotencyRetention } from "./idempotency.mjs";
 import { PAGE_LIMIT } from "../constants/index.mjs";
 
-/** Repository options: `idempotencyTtlDays` (0 disables the cleanup) and `now` (the clock that paces it); both optional. */
-const retentionOptions = (options = {}) => ({ ttlDays: options.idempotencyTtlDays, now: options.now });
+/** Repository options: `idempotencyTtlDays` (0 disables the cleanup), `now` (its clock) and `log` (where a failed purge goes); optional. */
+const retentionOptions = (options = {}) => ({ ttlDays: options.idempotencyTtlDays, now: options.now, log: options.log });
 
 /** Run one write use case in a transaction and, only once it has committed, report the workspace to `facade.onCommit`. */
 const committedWrite = async (facade, workspace, useCase) => {

@@ -19,9 +19,11 @@ const APPEND_FLEET_EVENT_SQL =
 const SELECT_IDEMPOTENT_SQL = "SELECT response, principal, payload_digest FROM fleet_idempotency WHERE workspace=$1 AND idempotency_key=$2";
 const INSERT_IDEMPOTENT_SQL =
   "INSERT INTO fleet_idempotency (workspace, idempotency_key, response, principal, payload_digest, created_at) VALUES ($1,$2,$3,$4,$5,$6)";
+// The batch is materialized: a plain IN subquery with LIMIT and SKIP LOCKED may be evaluated again per row and delete more than the limit.
 const PURGE_IDEMPOTENT_SQL =
-  "DELETE FROM fleet_idempotency WHERE (workspace, idempotency_key) IN " +
-  "(SELECT workspace, idempotency_key FROM fleet_idempotency WHERE created_at < $1 ORDER BY created_at, workspace, idempotency_key LIMIT $2)";
+  "WITH batch AS MATERIALIZED (SELECT workspace, idempotency_key FROM fleet_idempotency " +
+  "WHERE created_at < $1 ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED) " +
+  "DELETE FROM fleet_idempotency d USING batch b WHERE d.workspace = b.workspace AND d.idempotency_key = b.idempotency_key";
 const SELECT_REVISION_SQL = "SELECT revision FROM fleet_workspaces WHERE workspace=$1";
 /** Revision of a workspace that has no row yet. */
 const EMPTY_REVISION = 0;

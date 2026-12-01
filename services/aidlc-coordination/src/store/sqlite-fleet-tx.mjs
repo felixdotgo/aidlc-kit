@@ -13,7 +13,7 @@ const INSERT_IDEMPOTENT_SQL =
   "INSERT INTO fleet_idempotency (workspace, idempotency_key, response, principal, payload_digest, created_at) VALUES (?,?,?,?,?,?)";
 const PURGE_IDEMPOTENT_SQL =
   "DELETE FROM fleet_idempotency WHERE (workspace, idempotency_key) IN " +
-  "(SELECT workspace, idempotency_key FROM fleet_idempotency WHERE created_at < ? ORDER BY created_at, workspace, idempotency_key LIMIT ?)";
+  "(SELECT workspace, idempotency_key FROM fleet_idempotency WHERE created_at < ? ORDER BY created_at LIMIT ?)";
 const SELECT_REVISION_SQL = "SELECT revision FROM fleet_workspaces WHERE workspace=?";
 /** Revision of a workspace that has no row yet. */
 const EMPTY_REVISION = 0;

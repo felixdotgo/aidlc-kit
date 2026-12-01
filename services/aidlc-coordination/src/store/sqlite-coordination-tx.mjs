@@ -8,7 +8,7 @@ const INSERT_IDEMPOTENT_SQL =
   "INSERT INTO coordination_idempotency (workspace, idempotency_key, response, principal, payload_digest, created_at) VALUES (?, ?, ?, ?, ?, ?)";
 const PURGE_IDEMPOTENT_SQL =
   "DELETE FROM coordination_idempotency WHERE (workspace, idempotency_key) IN " +
-  "(SELECT workspace, idempotency_key FROM coordination_idempotency WHERE created_at < ? ORDER BY created_at, workspace, idempotency_key LIMIT ?)";
+  "(SELECT workspace, idempotency_key FROM coordination_idempotency WHERE created_at < ? ORDER BY created_at LIMIT ?)";
 
 const boardRow = (workspace, row) => ({ workspace, revision: Number(row.revision), board: parse(row.board), updatedAt: row.updated_at });
 

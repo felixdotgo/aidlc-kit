@@ -32,10 +32,12 @@ const SELECT_IDEMPOTENT_SQL =
   "WHERE i.workspace=? AND i.idempotency_key=?";
 const INSERT_IDEMPOTENT_SQL =
   "INSERT INTO state_idempotency (workspace, idempotency_key, response, principal, payload_digest, created_at) VALUES (?, ?, ?, ?, ?, ?)";
-const EXPIRED_KEYS_SQL =
-  "SELECT workspace, idempotency_key FROM state_idempotency WHERE created_at < ? ORDER BY created_at, workspace, idempotency_key LIMIT ?";
-const PURGE_FINGERPRINTS_SQL = `DELETE FROM state_request_fingerprints WHERE (workspace, idempotency_key) IN (${EXPIRED_KEYS_SQL})`;
-const PURGE_IDEMPOTENT_SQL = `DELETE FROM state_idempotency WHERE (workspace, idempotency_key) IN (${EXPIRED_KEYS_SQL})`;
+// Oldest first by created_at (indexed); a row without created_at is never expired. The keys actually deleted come back, so that the
+// legacy fingerprints of exactly those keys are removed with them.
+const PURGE_IDEMPOTENT_SQL =
+  "DELETE FROM state_idempotency WHERE (workspace, idempotency_key) IN " +
+  "(SELECT workspace, idempotency_key FROM state_idempotency WHERE created_at < ? ORDER BY created_at LIMIT ?) RETURNING workspace, idempotency_key";
+const PURGE_FINGERPRINT_SQL = "DELETE FROM state_request_fingerprints WHERE workspace = ? AND idempotency_key = ?";
 
 const APPEND_EVENT_SQL =
   "INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at, principal, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)";
@@ -80,8 +82,10 @@ export const createSqliteStateTx = (db) => {
       db.prepare(INSERT_IDEMPOTENT_SQL).run(workspace, key, encode(entry.response), entry.principal, entry.digest, entry.createdAt);
     },
     purgeIdempotent: async (cutoff, limit) => {
-      db.prepare(PURGE_FINGERPRINTS_SQL).run(cutoff, limit);
-      return db.prepare(PURGE_IDEMPOTENT_SQL).run(cutoff, limit).changes;
+      const removed = db.prepare(PURGE_IDEMPOTENT_SQL).all(cutoff, limit);
+      const dropFingerprint = db.prepare(PURGE_FINGERPRINT_SQL);
+      for (const row of removed) dropFingerprint.run(row.workspace, row.idempotency_key);
+      return removed.length;
     },
     saveWorkspace: async (workspace, next) => {
       db.prepare("UPDATE state_workspaces SET revision = ?, state = ?, task_index = ?, updated_at = ? WHERE workspace = ?").run(

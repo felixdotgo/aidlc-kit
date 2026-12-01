@@ -6,9 +6,11 @@ const SELECT_BOARD_SQL = "SELECT * FROM coordination_workspaces WHERE workspace=
 const SELECT_IDEMPOTENT_SQL = "SELECT response, principal, payload_digest FROM coordination_idempotency WHERE workspace=$1 AND idempotency_key=$2";
 const INSERT_IDEMPOTENT_SQL =
   "INSERT INTO coordination_idempotency (workspace, idempotency_key, response, principal, payload_digest, created_at) VALUES ($1,$2,$3,$4,$5,$6)";
+// The batch is materialized: a plain IN subquery with LIMIT and SKIP LOCKED may be evaluated again per row and delete more than the limit.
 const PURGE_IDEMPOTENT_SQL =
-  "DELETE FROM coordination_idempotency WHERE (workspace, idempotency_key) IN " +
-  "(SELECT workspace, idempotency_key FROM coordination_idempotency WHERE created_at < $1 ORDER BY created_at, workspace, idempotency_key LIMIT $2)";
+  "WITH batch AS MATERIALIZED (SELECT workspace, idempotency_key FROM coordination_idempotency " +
+  "WHERE created_at < $1 ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED) " +
+  "DELETE FROM coordination_idempotency d USING batch b WHERE d.workspace = b.workspace AND d.idempotency_key = b.idempotency_key";
 
 const boardRow = (workspace, row) => ({ workspace, revision: Number(row.revision), board: row.board, updatedAt: row.updated_at });
 
