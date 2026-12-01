@@ -17,6 +17,7 @@ import { packageVersion } from "../workflow.js";
 import { daemonHealth, daemonStatus, ensureDaemon, pidAlive, stopDaemon } from "../ui/daemon.js";
 import { daemonLogPath, loopDataDir, loopEntryPath, openBrowser, readCredentialFile, resolveUiSettings, scrubbedEnv } from "../ui/options.js";
 import { logEvent, LOG_LEVEL } from "../ui/log.js";
+import { WRITE_TOKEN_PARAM } from "../ui/security.js";
 import { closeUiServer, startUiServer } from "../ui/server.js";
 
 const DEFAULT_ENV_FILE_NAME = "loop.env";
@@ -131,18 +132,20 @@ export interface ServeOptions {
 /** Loopback binds are reachable only from this machine; anything else exposes the dashboard. */
 const LOOPBACK_BINDS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 export const isLoopbackHost = (host: string): boolean => LOOPBACK_BINDS.has(host.toLowerCase());
-/** Printed when the dashboard listens on a non-loopback address: it has no authentication. */
-export const EXPOSED_WARNING = "Warning: the dashboard has no authentication; expose it only on a trusted network.";
+/** Printed when the dashboard listens on a non-loopback address: writes need the token, reads are open. */
+export const EXPOSED_WARNING = "Warning: writes to the dashboard need the token in the Open URL; reads stay open to anyone who can reach this port, so expose it only on a trusted network.";
 
 /** Serves the dashboard until SIGINT/SIGTERM. `record` writes ui.json so `loop down`/`up` can find it. */
 export const serveDashboard = async (options: ServeOptions): Promise<void> => {
   const { root, host, port } = options;
   const reviewerToken = options.reviewerTokenFile ? readCredentialFile(root, options.reviewerTokenFile, { create: false }) : undefined;
   const instance = randomUUID();
-  const { server, port: boundPort } = await startUiServer({ root, host, port, instance, ...(options.allowedOrigins ? { allowedOrigins: options.allowedOrigins } : {}), ...(reviewerToken ? { reviewerToken } : {}) });
+  const { server, port: boundPort, writeToken } = await startUiServer({ root, host, port, instance, ...(options.allowedOrigins ? { allowedOrigins: options.allowedOrigins } : {}), ...(reviewerToken ? { reviewerToken } : {}) });
   const base = `http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${boundPort}`;
   console.log(`Loop (AI-DLC UI) listening on ${base} (Ctrl-C to stop)`);
-  console.log(`Open: ${base}`);
+  // A non-loopback bind needs the one-time token URL to gain write access; it is printed and opened but never recorded.
+  const openUrl = writeToken === undefined ? base : `${base}/?${WRITE_TOKEN_PARAM}=${writeToken}`;
+  console.log(`Open: ${openUrl}`);
   if (!isLoopbackHost(host)) console.log(EXPOSED_WARNING);
   if (options.record) {
     mkdirSync(loopDataDir(root), { recursive: true });
@@ -150,7 +153,7 @@ export const serveDashboard = async (options: ServeOptions): Promise<void> => {
     const url = `http://${local.includes(":") ? `[${local}]` : local}:${boundPort}`;
     writeFileSync(uiStatePath(root), `${JSON.stringify({ pid: process.pid, url, instance, startedAt: new Date().toISOString() })}\n`);
   }
-  if (options.open) openBrowser(base);
+  if (options.open) openBrowser(openUrl);
   await new Promise<void>((resolveClose) => {
     const close = (signal: string) => (): void => {
       logEvent(LOG_LEVEL.INFO, "ui.shutdown", { signal });

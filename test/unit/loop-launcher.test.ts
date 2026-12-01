@@ -44,19 +44,20 @@ async function fakeDaemon(root: string, signals: number, count = join(root, "sig
 const exited = (child: ChildProcess): Promise<void> => new Promise((done) => { if (child.exitCode !== null || child.signalCode !== null) done(); else child.once("exit", () => done()); });
 
 /** A port nobody listens on right now (the dashboard needs an explicit port ≥ 1). */
+const BROWSER_SETTLE_MS = 300;
 const freePort = (): Promise<number> => new Promise((done, fail) => {
   const probe = createServer();
   probe.once("error", fail);
   probe.listen(0, "127.0.0.1", () => { const { port } = probe.address() as AddressInfo; probe.close(() => done(port)); });
 });
 /** Runs `aidlc-kit ui …` until its output matches `until` (or 15 s pass), stops it with SIGTERM, and returns everything it printed. */
-const serveUntil = (args: string[], until: RegExp): Promise<string> => new Promise((done, fail) => {
-  const child = spawn(process.execPath, [cli, "ui", ...args], { env: { PATH: process.env.PATH ?? "" } });
+const serveUntil = (args: string[], until: RegExp, env: Record<string, string> = { PATH: process.env.PATH ?? "" }, settleMs = 0): Promise<string> => new Promise((done, fail) => {
+  const child = spawn(process.execPath, [cli, "ui", ...args], { env });
   let output = "";
   let stopped = false;
   const stop = (): void => { if (!stopped) { stopped = true; child.kill("SIGTERM"); } };
   const timer = setTimeout(stop, 15000);
-  child.stdout.on("data", (chunk) => { output += chunk; if (until.test(output)) stop(); });
+  child.stdout.on("data", (chunk) => { output += chunk; if (until.test(output)) setTimeout(stop, settleMs); });
   child.stderr.on("data", (chunk) => { output += chunk; });
   child.once("error", (error) => { clearTimeout(timer); fail(error); });
   child.once("close", () => { clearTimeout(timer); done(output); });
@@ -77,12 +78,31 @@ test("the dashboard prints a plain Open URL (no login link) and warns only when 
     assert.doesNotMatch(loopback, /#token=|signs this browser in/, "no login link");
     assert.doesNotMatch(loopback, /no authentication/, "no warning on loopback");
     const exposedPort = await freePort();
-    const exposed = await serveUntil([box.root, "--port", String(exposedPort), "--host", "0.0.0.0"], /no authentication/);
-    assert.match(exposed, new RegExp(`^Open: http://0\\.0\\.0\\.0:${exposedPort}$`, "m"), exposed);
+    const exposed = await serveUntil([box.root, "--port", String(exposedPort), "--host", "0.0.0.0"], /Warning: /);
+    assert.match(exposed, new RegExp(`^Open: http://0\\.0\\.0\\.0:${exposedPort}/\\?token=[A-Za-z0-9_-]+$`, "m"), exposed);
     assert.ok(exposed.includes(EXPOSED_WARNING), exposed);
-    assert.equal(EXPOSED_WARNING, "Warning: the dashboard has no authentication; expose it only on a trusted network.");
+    assert.equal(EXPOSED_WARNING, "Warning: writes to the dashboard need the token in the Open URL; reads stay open to anyone who can reach this port, so expose it only on a trusted network.");
+    assert.doesNotMatch(exposed, /no authentication/);
     assert.doesNotMatch(exposed, /#token=/);
   } finally { box.cleanup(); }
+});
+
+test("--open opens the tokenised URL on a non-loopback bind and the plain URL on loopback", { skip: process.platform !== "linux" }, async () => {
+  const box = project(local);
+  const bin = mkdtempSync(join(tmpdir(), "aidlc-launcher-bin-"));
+  const opened = join(bin, "opened.txt");
+  try {
+    writeFileSync(join(bin, "xdg-open"), `#!/bin/sh\necho "$1" >> ${JSON.stringify(opened)}\n`, { mode: 0o755 });
+    const env = { PATH: `${bin}:${process.env.PATH ?? ""}` };
+    const loopbackPort = await freePort();
+    await serveUntil([box.root, "--port", String(loopbackPort), "--open"], /Open: /, env, BROWSER_SETTLE_MS);
+    const exposedPort = await freePort();
+    await serveUntil([box.root, "--port", String(exposedPort), "--host", "0.0.0.0", "--open"], /Warning: /, env, BROWSER_SETTLE_MS);
+    await new Promise((wait) => setTimeout(wait, 300));
+    const urls = readFileSync(opened, "utf8").trim().split("\n");
+    assert.ok(urls.includes(`http://127.0.0.1:${loopbackPort}`), urls.join(","));
+    assert.ok(urls.some((url) => new RegExp(`^http://0\\.0\\.0\\.0:${exposedPort}/\\?token=[A-Za-z0-9_-]+$`).test(url)), urls.join(","));
+  } finally { box.cleanup(); rmSync(bin, { recursive: true, force: true }); }
 });
 
 test("parseLauncherArgs enforces the per-action allowlist and value flags", () => {
