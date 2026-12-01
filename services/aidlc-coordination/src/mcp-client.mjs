@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ENV, MCP_HTTP_TIMEOUT_MS } from "./constants/index.mjs";
+import { ENV, MCP_HTTP_TIMEOUT_MS, SERVICE_ERROR_CODE } from "./constants/index.mjs";
 
 const SSE_CONTENT_TYPE = "text/event-stream";
 const SSE_DATA_PREFIX = "data:";
@@ -27,6 +27,19 @@ const markTransport = (error) => {
   if (error && typeof error === "object") error[TRANSPORT_ERROR_FLAG] = true;
   return error;
 };
+
+/** Retry policy of a refused or momentarily unavailable service: waits are capped, retries are few, and the caller's timeout bounds all. */
+export const RETRY_DEFAULT_WAIT_MS = 1000;
+export const RETRY_MAX_WAIT_MS = 5000;
+export const RETRY_MAX_RETRIES = 3;
+const HTTP_TOO_MANY_REQUESTS = 429;
+const MS_PER_SECOND = 1000;
+const RETRY_AFTER_MS_PATTERN = /retry after (\d+) ms/i;
+const RETRY_AFTER_SECONDS_PATTERN = /^\d+$/;
+/** Tool error codes that mean "the request was not applied, send it again": a rate-limit refusal, and a rolled-back transaction. */
+const RETRYABLE_TOOL_CODES = Object.freeze([SERVICE_ERROR_CODE.RATE_LIMITED, SERVICE_ERROR_CODE.UNAVAILABLE]);
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const isLoopbackHost = (hostname) => LOOPBACK_HOST_NAMES.includes(hostname) || LOOPBACK_IPV4_PATTERN.test(hostname);
 
@@ -160,7 +173,13 @@ const readBoundedText = async (response, profile, limit = MCP_MAX_RESPONSE_BYTES
 
 const readMessage = async (response, id, profile) => {
   const body = await readBoundedText(response, profile);
-  if (!response.ok) throw new Error(profile.http(response.status, body));
+  if (!response.ok) {
+    const error = new Error(profile.http(response.status, body));
+    error.httpStatus = response.status;
+    error.retryAfterHeader = response.headers.get("retry-after") ?? undefined;
+    error.responseBody = body.slice(0, 500);
+    throw error;
+  }
   let message;
   try {
     message = parseMessage(body, response.headers.get("content-type") ?? "", id, profile);
@@ -189,10 +208,24 @@ const readToolValue = (message, profile) => {
   throw error;
 };
 
+/** The milliseconds to wait before repeating a request the service refused, or undefined when the failure is not a retryable refusal. */
+const retryWaitMs = (error) => {
+  const refused = error?.httpStatus === HTTP_TOO_MANY_REQUESTS || RETRYABLE_TOOL_CODES.includes(error?.code);
+  if (!refused) return undefined;
+  const hinted = RETRY_AFTER_MS_PATTERN.exec(`${error.message} ${error.responseBody ?? ""}`)?.[1];
+  const header = RETRY_AFTER_SECONDS_PATTERN.test(error.retryAfterHeader ?? "") ? Number(error.retryAfterHeader) * MS_PER_SECOND : undefined;
+  const wait = hinted === undefined ? header ?? RETRY_DEFAULT_WAIT_MS : Number(hinted);
+  return Math.min(RETRY_MAX_WAIT_MS, wait);
+};
+
 /**
  * Call one MCP tool over HTTP (JSON or text/event-stream response) and return its parsed JSON result.
  * Tool errors are thrown with `code` and `current` copied from the tool payload.
  * `profile` selects the error message texts and matching rules (FLEET_PROFILE by default).
+ * A request the service refused without applying it (tool error `RATE_LIMITED` or `UNAVAILABLE`, or HTTP 429) is sent again after
+ * the service's hint (`retry after <n> ms`, else `Retry-After`, else 1000 ms; at most 5000 ms) up to 3 times, with identical arguments
+ * (so the idempotency key is unchanged), and never past `timeoutMs` counted from the first attempt; the last refusal is then thrown as is.
+ * `sleep` and `now` are injectable for tests.
  */
 export const callTool = async ({
   url,
@@ -201,13 +234,25 @@ export const callTool = async ({
   args = {},
   timeoutMs = MCP_HTTP_TIMEOUT_MS,
   fetchImpl = fetch,
-  profile = FLEET_PROFILE
+  profile = FLEET_PROFILE,
+  sleep = defaultSleep,
+  now = Date.now
 }) => {
   const invalid = typeof url !== "string" || !/^https?:\/\//.test(url) || typeof token !== "string" || !token || typeof name !== "string" || !name;
   if (profile.validateInput && invalid) throw new Error("MCP URL, token, and tool name are required");
   assertTokenTransportAllowed(url);
-  const id = randomUUID();
-  const response = await sendRequest({ url, token, name, args, timeoutMs, fetchImpl, id, profile });
-  const message = await readMessage(response, id, profile);
-  return readToolValue(message, profile);
+  const startedAt = now();
+  for (let retries = 0; ; retries += 1) {
+    const remainingMs = timeoutMs - (now() - startedAt);
+    const id = randomUUID();
+    try {
+      const response = await sendRequest({ url, token, name, args, timeoutMs: remainingMs, fetchImpl, id, profile });
+      const message = await readMessage(response, id, profile);
+      return readToolValue(message, profile);
+    } catch (error) {
+      const waitMs = retries < RETRY_MAX_RETRIES ? retryWaitMs(error) : undefined;
+      if (waitMs === undefined || waitMs >= remainingMs) throw error;
+      await sleep(waitMs);
+    }
+  }
 };

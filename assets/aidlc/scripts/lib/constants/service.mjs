@@ -173,6 +173,7 @@ export const SERVICE_ERROR_CODE = Object.freeze(/** @type {const} */ ({
   STATE_ERROR: "STATE_ERROR",
   INTERNAL: "INTERNAL",
   RATE_LIMITED: "RATE_LIMITED",
+  UNAVAILABLE: "UNAVAILABLE",
 }));
 export const SERVICE_ERROR_CODES = Object.freeze(Object.values(SERVICE_ERROR_CODE));
 

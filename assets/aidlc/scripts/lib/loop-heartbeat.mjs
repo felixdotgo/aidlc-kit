@@ -1,4 +1,5 @@
 /** Periodic lease renewal for a running worker or lead: serialized renewals that tolerate transient failures. */
+import { SERVICE_ERROR_CODE } from "./constants/index.mjs";
 import { isTransportError } from "./mcp-client.mjs";
 
 /** Consecutive transient renewal failures tolerated before the turn is aborted. */
@@ -7,10 +8,12 @@ export const HEARTBEAT_MAX_TRANSIENT_FAILURES = 3;
 const HEARTBEAT_ATTEMPT_INTERVALS = 2;
 
 /**
- * Whether a renewal failure is only a transport problem (connection failure, timeout, cut body).
+ * Whether a renewal failure is only transient: a transport problem (connection failure, timeout, cut body) or a refusal that
+ * applied nothing (`RATE_LIMITED`, `UNAVAILABLE`) which the client already retried within its bounded policy.
  * Everything else is a definite answer (lease lost/expired, conflict, authentication, HTTP or RPC error) and is authoritative.
  */
-export const isTransientRenewalFailure = (error) => isTransportError(error);
+export const isTransientRenewalFailure = (error) =>
+  isTransportError(error) || error?.code === SERVICE_ERROR_CODE.RATE_LIMITED || error?.code === SERVICE_ERROR_CODE.UNAVAILABLE;
 
 /**
  * Start a periodic lease renewal. Renewals are serialized. A transient failure is tolerated until

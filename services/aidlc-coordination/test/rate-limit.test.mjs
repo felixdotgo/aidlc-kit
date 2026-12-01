@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createConcurrencyGate, createRateLimiter, DEFAULT_MAX_CONCURRENT_WAITS, DEFAULT_RATE_LIMIT_PER_MINUTE } from "../src/rate-limit.mjs";
 import { callTool, isTransportError } from "../src/mcp-client.mjs";
-import { FLEET_TOKENS, SINGLE_TOKEN, startApp } from "./app-harness.mjs";
+import { FLEET_TOKENS, PROJECT_ROOT, SINGLE_TOKEN, startApp, upsert } from "./app-harness.mjs";
 
 const MINUTE_MS = 60000;
 const RATE_LIMITED_TEXT = /^Rate limit exceeded; retry after \d+ ms$/;
@@ -95,25 +95,108 @@ test("a rejected request that is not a single tool call gets HTTP 429 with Retry
   }
 });
 
-test("the real MCP client surfaces RATE_LIMITED as a tool error with its code and never as a transport failure", async () => {
-  const app = await startApp({ config: { rateLimitPerMinute: 1, now: clock().now } });
+/** A sleep that records the wait and moves the limiter's clock, so the next attempt finds a refilled bucket (or not, when `advance` is false). */
+const fakeSleep = (time, { advance = true } = {}) => {
+  const waits = [];
+  const sleep = async (ms) => {
+    waits.push(ms);
+    if (advance) time.advance(ms);
+  };
+  return { sleep, waits };
+};
+
+const BURST = 60;
+const drain = async (app) => {
+  for (let index = 0; index < BURST; index += 1) await app.call(SINGLE_TOKEN, "service_info", {});
+};
+const clientOptions = (app, extra = {}) => ({ url: app.url, token: SINGLE_TOKEN, ...extra });
+const stateApply = (key, id = "T1") => ({ workspace: "w", expectedRevision: 0, idempotencyKey: key, clientProjectRoot: PROJECT_ROOT, command: upsert(id) });
+
+test("the real MCP client waits the service's hint and repeats a rate-limited call, which then succeeds", async () => {
+  const time = clock();
+  const app = await startApp({ config: { rateLimitPerMinute: BURST, now: time.now } });
   try {
+    const { sleep, waits } = fakeSleep(time);
     const args = { workspace: "w" };
-    await callTool({ url: app.url, token: SINGLE_TOKEN, name: "state_get", args });
-    const error = await callTool({ url: app.url, token: SINGLE_TOKEN, name: "state_get", args }).then(
+    await drain(app);
+    const value = await callTool(clientOptions(app, { name: "state_get", args, sleep }));
+    assert.equal(value.revision, 0);
+    assert.equal(waits.length, 1);
+    assert.equal(waits[0], 1000, "the wait is the service's hint");
+  } finally {
+    await app.stop();
+  }
+});
+
+test("after three retries the real MCP client throws the RATE_LIMITED error as before and is not a transport failure", async () => {
+  const time = clock();
+  const app = await startApp({ config: { rateLimitPerMinute: 1, now: time.now } });
+  try {
+    const { sleep, waits } = fakeSleep(time, { advance: false });
+    const args = { workspace: "w" };
+    await callTool(clientOptions(app, { name: "state_get", args, sleep }));
+    const error = await callTool(clientOptions(app, { name: "state_get", args, sleep })).then(
       () => assert.fail("expected a rejection"),
       (caught) => caught,
     );
     assert.equal(error.code, "RATE_LIMITED");
     assert.match(error.message, RATE_LIMITED_TEXT);
     assert.equal(isTransportError(error), false);
+    assert.equal(waits.length, 3, "three retries, four attempts");
+    assert.ok(waits.every((ms) => ms <= 5000));
   } finally {
     await app.stop();
   }
 });
 
-test("the real MCP client reports an HTTP 429 as a plain HTTP error, which is not a transport failure and is not replayed", async () => {
-  const app = await startApp({ config: { rateLimitPerMinute: 1, now: clock().now } });
+test("a rate-limited mutation is applied exactly once and every attempt carries the same idempotency key", async () => {
+  const time = clock();
+  const app = await startApp({ config: { rateLimitPerMinute: BURST, now: time.now } });
+  try {
+    const { sleep } = fakeSleep(time);
+    const bodies = [];
+    const fetchImpl = (url, options) => {
+      bodies.push(JSON.parse(options.body).params);
+      return fetch(url, options);
+    };
+    await drain(app);
+    const value = await callTool(clientOptions(app, { name: "state_apply", args: stateApply("once"), sleep, fetchImpl }));
+    assert.equal(value.revision, 1);
+    const applies = bodies.filter((params) => params.name === "state_apply");
+    assert.equal(applies.length, 2, "one refused attempt and one applied");
+    assert.deepEqual(applies[0], applies[1]);
+    assert.equal(app.db.prepare("SELECT COUNT(*) AS n FROM state_events WHERE workspace = ?").get("w").n, 1);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("the retry wait is capped at 5000 ms, falls back to 1000 ms without a hint and never passes the caller's timeout", async () => {
+  const time = clock();
+  const fakeFetch = (message) => async (url, options) => {
+    const id = JSON.parse(options.body).id;
+    const result = { isError: true, content: [{ type: "text", text: JSON.stringify(message) }] };
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const limited = (ms) => ({ code: "RATE_LIMITED", message: `Rate limit exceeded; retry after ${ms} ms` });
+  const run = async (fetchImpl, options = {}) => {
+    const { sleep, waits } = fakeSleep(time, { advance: false });
+    await callTool({ url: "http://127.0.0.1:1/mcp", token: "t", name: "state_get", fetchImpl, sleep, now: time.now, ...options }).catch(() => {});
+    return waits;
+  };
+  assert.deepEqual(await run(fakeFetch(limited(60000))), [5000, 5000, 5000]);
+  assert.deepEqual(await run(fakeFetch(limited(250))), [250, 250, 250]);
+  assert.deepEqual(await run(fakeFetch({ code: "RATE_LIMITED", message: "slow down" })), [1000, 1000, 1000]);
+  assert.deepEqual(await run(fakeFetch({ code: "UNAVAILABLE", message: "Service is busy; retry the request" })), [1000, 1000, 1000]);
+  assert.deepEqual(await run(fakeFetch({ code: "STATE_ERROR", message: "no" })), [], "other errors are never retried");
+  assert.deepEqual(await run(fakeFetch(limited(3000)), { timeoutMs: 2000 }), [], "a wait that does not fit the timeout is not started");
+  const header429 = async () => new Response("{}", { status: 429, headers: { "retry-after": "2" } });
+  assert.deepEqual(await run(header429), [2000, 2000, 2000], "HTTP 429 without a hint in the body falls back to Retry-After");
+});
+
+test("the real MCP client surfaces an HTTP 429 after retrying it", async () => {
+  const time = clock();
+  const app = await startApp({ config: { rateLimitPerMinute: 1, now: time.now } });
   try {
     let attempts = 0;
     // The client always sends one tool call; wrapping it in a batch makes the service answer with HTTP 429.
@@ -121,14 +204,17 @@ test("the real MCP client reports an HTTP 429 as a plain HTTP error, which is no
       attempts += 1;
       return fetch(url, { ...options, body: `[${options.body}]` });
     };
-    await callTool({ url: app.url, token: SINGLE_TOKEN, name: "state_get", args: { workspace: "w" }, fetchImpl }).catch(() => {});
-    const error = await callTool({ url: app.url, token: SINGLE_TOKEN, name: "state_get", args: { workspace: "w" }, fetchImpl }).then(
+    const { sleep } = fakeSleep(time, { advance: false });
+    const options = clientOptions(app, { name: "state_get", args: { workspace: "w" }, fetchImpl, sleep });
+    await callTool(options).catch(() => {});
+    attempts = 0;
+    const error = await callTool(options).then(
       () => assert.fail("expected a rejection"),
       (caught) => caught,
     );
     assert.match(error.message, /^MCP HTTP 429: .*Rate limit exceeded; retry after \d+ ms/);
     assert.equal(isTransportError(error), false);
-    assert.equal(attempts, 2);
+    assert.equal(attempts, 4);
   } finally {
     await app.stop();
   }

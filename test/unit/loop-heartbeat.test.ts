@@ -8,7 +8,7 @@ const INTERVAL = 60000;
 const LEASE = 300000;
 const SMALL_STEP = 1000;
 
-type Step = "ok" | "transient" | "conflict";
+type Step = "ok" | "transient" | "limited" | "conflict";
 
 /** A manual timer and clock: `tick()` advances the clock and runs the heartbeat callback to completion. */
 const harness = () => {
@@ -25,6 +25,7 @@ const harness = () => {
 const outcomes = (steps: Step[]) => async () => {
   const step = steps.shift();
   if (step === "transient") throw Object.assign(new Error("fetch failed"), { transport: true });
+  if (step === "limited") throw Object.assign(new Error("Rate limit exceeded; retry after 1000 ms"), { code: "RATE_LIMITED" });
   if (step === "conflict") throw Object.assign(new Error("lease lost"), { code: "FLEET_CONFLICT" });
 };
 
@@ -33,6 +34,18 @@ test("two transient renewal failures followed by a success do not abort", async 
   const t = harness();
   const heartbeat = startHeartbeat(outcomes(["transient", "transient", "ok", "transient", "transient", "ok"]), INTERVAL, { ...t, leaseMs: LEASE });
   for (let i = 0; i < 6; i += 1) await t.tick(heartbeat, SMALL_STEP);
+  assert.equal(heartbeat.signal.aborted, false);
+  assert.equal(heartbeat.failure(), undefined);
+  await heartbeat.stop();
+});
+
+test("a RATE_LIMITED or UNAVAILABLE renewal failure is transient like a transport failure and does not abort once", async () => {
+  const { startHeartbeat, isTransientRenewalFailure } = await load();
+  assert.equal(isTransientRenewalFailure(Object.assign(new Error("busy"), { code: "UNAVAILABLE" })), true);
+  assert.equal(isTransientRenewalFailure(Object.assign(new Error("x"), { code: "STATE_ERROR" })), false);
+  const t = harness();
+  const heartbeat = startHeartbeat(outcomes(["limited", "ok", "limited", "limited", "ok"]), INTERVAL, { ...t, leaseMs: LEASE });
+  for (let i = 0; i < 5; i += 1) await t.tick(heartbeat, SMALL_STEP);
   assert.equal(heartbeat.signal.aborted, false);
   assert.equal(heartbeat.failure(), undefined);
   await heartbeat.stop();
