@@ -13,7 +13,9 @@
 // older versions) are still read; their liveness is the old pid probe.
 // Reclaims, heartbeats, and releases are serialized by `<path>.guard`.
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync, constants as fsConstants, copyFileSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync,
+} from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname } from "node:path";
 import { writeAtomic } from "./fs-safe.mjs";
@@ -159,6 +161,28 @@ function guardLive(path, now) {
   return { live, token, ageMs };
 }
 
+/** Infix of the name a stale guard is moved to while it is being taken over. */
+const GUARD_MOVED_ASIDE_INFIX = ".stale.";
+
+/** Take over a guard judged stale (`observed` is what `readGuard` saw). Returns true when this caller removed that exact guard.
+ * The guard is renamed aside atomically and only then re-judged, so a guard a faster contender created in between is never
+ * removed: it is put back (never over a newer one) and this caller loses. Mirrors `takeOverStaleLock` in core/lock.mjs. */
+export function takeOverStaleGuard(guard, observed) {
+  const aside = `${guard}${GUARD_MOVED_ASIDE_INFIX}${process.pid}.${randomUUID()}`;
+  try { renameSync(guard, aside); }
+  catch (error) { if (error?.code === "ENOENT") return false; throw error; }
+  const moved = guardLive(aside, Date.now());
+  const won = moved !== null && !moved.live && moved.token === observed.token;
+  if (!won) {
+    try { linkSync(aside, guard); }
+    catch (error) {
+      if (error?.code !== "EEXIST") { try { copyFileSync(aside, guard, fsConstants.COPYFILE_EXCL); } catch { /* a newer guard exists or copying is impossible */ } }
+    }
+  }
+  ignoreMissing(() => unlinkSync(aside));
+  return won;
+}
+
 /** Run `action` while holding `<path>.guard`. Waits up to 5s for a live guard;
  * an abandoned guard (dead pid or older than 10s) is removed. */
 export function withHolderGuard(path, action, { waitMs = GUARD_WAIT_MS } = {}) {
@@ -177,8 +201,7 @@ export function withHolderGuard(path, action, { waitMs = GUARD_WAIT_MS } = {}) {
       const observed = guardLive(guard, Date.now());
       if (!observed) continue;
       if (!observed.live) {
-        const again = guardLive(guard, Date.now());
-        if (again && !again.live && again.token === observed.token) ignoreMissing(() => unlinkSync(guard));
+        takeOverStaleGuard(guard, observed);
         continue;
       }
       if (Date.now() >= deadline) throw new Error(`Timed out waiting for holder guard ${guard}; if no loop process is running, run: ${CLEAR_STALE_COMMAND}`);

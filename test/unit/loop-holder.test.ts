@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -261,4 +261,22 @@ test("onLost fires once when a heartbeat finds the holder taken over", async () 
   assert.match(reasons[0] ?? "", /lease daemon was taken over/);
   handle.release();
   assert.equal(reasons.length, 1, "release does not report a loss");
+}));
+
+test("guard: two contenders racing for one stale guard, exactly one wins and never removes a fresh guard", async () => withDir(async (dir) => {
+  const { takeOverStaleGuard, readGuard } = await load();
+  const guard = join(dir, "t1.lease.guard");
+  writeFileSync(guard, JSON.stringify({ pid: DEAD_PID, token: "stale" }));
+  const old = new Date(Date.now() - 60000);
+  utimesSync(guard, old, old);
+  const observedByBoth = readGuard(guard);
+  assert.equal(observedByBoth.live, false);
+  // Both judged the same stale guard: the first rename wins, the second finds nothing.
+  assert.equal(takeOverStaleGuard(guard, observedByBoth), true);
+  assert.equal(takeOverStaleGuard(guard, observedByBoth), false);
+  // The slow contender renames after the winner already created a fresh guard: it must put the fresh guard back.
+  writeFileSync(guard, JSON.stringify({ pid: process.pid, token: "fresh" }));
+  assert.equal(takeOverStaleGuard(guard, observedByBoth), false);
+  assert.equal(JSON.parse(readFileSync(guard, "utf8")).token, "fresh");
+  assert.deepEqual(readdirSync(dir), ["t1.lease.guard"]);
 }));
