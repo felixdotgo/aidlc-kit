@@ -5,7 +5,7 @@
 # root filesystem, so a global npm install lands the binary in /usr/local/bin.
 # Use the scoped `@openai/codex` package (the unscoped `codex` npm package is
 # unrelated).
-ARG NODE_IMAGE=node:24-bookworm-slim
+ARG NODE_IMAGE=node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 FROM ${NODE_IMAGE}
-ARG CODEX_CLI_VERSION=latest
+ARG CODEX_CLI_VERSION=0.172.0
 RUN npm install -g @openai/codex@${CODEX_CLI_VERSION}

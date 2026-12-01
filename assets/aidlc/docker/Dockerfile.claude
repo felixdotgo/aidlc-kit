@@ -3,7 +3,7 @@
 #
 # The agent CLI must be on the system PATH: workers run non-root with a read-only
 # root filesystem, so a global npm install lands the binary in /usr/local/bin.
-ARG NODE_IMAGE=node:24-bookworm-slim
+ARG NODE_IMAGE=node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 FROM ${NODE_IMAGE}
-ARG CLAUDE_CLI_VERSION=latest
+ARG CLAUDE_CLI_VERSION=2.1.333
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}
