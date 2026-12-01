@@ -7,6 +7,7 @@
 import { applyState, gateCheckpoint, gateInbox, getState, stateEventsSince } from "./state.mjs";
 import { approveGate, putGateSnapshot, rejectGate } from "./state-gates.mjs";
 import { applyFleet, getFleet, getGitOperation, prepareGitOperation, withGitFence } from "./fleet.mjs";
+import { applyFeature, readFeatureReady, reconcileJob } from "./fleet-features.mjs";
 import { applyBoard, boardEventsSince, getBoard, getThread } from "./board.mjs";
 import { runRead } from "./read-transaction.mjs";
 import { PAGE_LIMIT } from "../constants/index.mjs";
@@ -112,6 +113,23 @@ export class FleetRepository {
   async apply(workspace, expectedRevision, idempotencyKey, actor, role, command) {
     const input = { workspace, expectedRevision, idempotencyKey, actor, role, command };
     return committedWrite(this, workspace, (tx) => applyFleet(tx, input));
+  }
+
+  /** Validate a feature DAG against the canonical tasks and apply it, in one transaction. */
+  async applyFeature(workspace, expectedRevision, idempotencyKey, actor, feature) {
+    const input = { workspace, expectedRevision, idempotencyKey, actor, feature };
+    return committedWrite(this, workspace, (tx) => applyFeature(tx, input));
+  }
+
+  /** Dependency-ready items of a feature from the canonical completion state, read in one transaction. */
+  async featureReady(workspace, featureId) {
+    return this.read((tx) => readFeatureReady(tx, { workspace, featureId }));
+  }
+
+  /** Lead-only job reconciliation: the canonical item check and the fleet write share one transaction. */
+  async reconcileJob(workspace, expectedRevision, idempotencyKey, actor, jobId, leadEpoch, ownerToken, state) {
+    const input = { workspace, expectedRevision, idempotencyKey, actor, jobId, leadEpoch, ownerToken, state };
+    return committedWrite(this, workspace, (tx) => reconcileJob(tx, input));
   }
 
   async prepareGitOperation(input) {

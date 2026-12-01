@@ -32,6 +32,10 @@ export const createSqliteFleetTx = (db) => {
       db.prepare("INSERT INTO fleet_idempotency VALUES (?,?,?)").run(workspace, key, encode(entry));
     },
     hasPendingGitOperation: async (workspace, taskId) => sqliteHasPendingGitOperation(db, workspace, taskId),
+    readCanonicalState: async (workspace) => {
+      const row = sqliteStateRevisionRow(db, workspace);
+      return row && { revision: Number(row.revision), state: parse(row.state) };
+    },
     readResumeContext: async (workspace, taskId) => {
       const stateRow = sqliteStateRevisionRow(db, workspace);
       const checkpoint = sqliteGateCheckpointRow(db, workspace, taskId);

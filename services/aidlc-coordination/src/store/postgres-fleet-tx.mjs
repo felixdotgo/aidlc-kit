@@ -9,6 +9,7 @@ import {
   postgresGateCheckpointRowForUpdate,
   postgresGateSnapshotRow,
   postgresLockStateWorkspace,
+  postgresStateRevisionRow,
   postgresStateRevisionRowForUpdate,
 } from "./state-tables.mjs";
 
@@ -37,6 +38,10 @@ export const createPostgresFleetTx = (client) => {
       await client.query("INSERT INTO fleet_idempotency VALUES ($1,$2,$3)", [workspace, key, entry]);
     },
     hasPendingGitOperation: (workspace, taskId) => postgresHasPendingGitOperation(client, workspace, taskId),
+    readCanonicalState: async (workspace) => {
+      const row = await postgresStateRevisionRow(client, workspace);
+      return row && { revision: Number(row.revision), state: row.state };
+    },
     readResumeContext: async (workspace, taskId) => {
       const stateRow = await postgresStateRevisionRowForUpdate(client, workspace);
       const checkpoint = await postgresGateCheckpointRowForUpdate(client, workspace, taskId);

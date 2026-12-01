@@ -25,6 +25,10 @@ export const sqliteConsumeCheckpoint = (db, workspace, taskId, checkpointId, fai
   if (!cp || cp.snapshot_id !== checkpointId || cp.status !== GATE_CHECKPOINT_STATUS.CONSUMED) throw new Error(failureMessage);
 };
 
+/** PostgreSQL: revision and state of a workspace without locking, or undefined. */
+export const postgresStateRevisionRow = async (client, workspace) =>
+  (await client.query("SELECT revision,state FROM state_workspaces WHERE workspace=$1", [workspace])).rows[0];
+
 /** PostgreSQL: revision and state of a workspace, row-locked, or undefined. */
 export const postgresStateRevisionRowForUpdate = async (client, workspace) =>
   (await client.query("SELECT revision,state FROM state_workspaces WHERE workspace=$1 FOR UPDATE", [workspace])).rows[0];

@@ -52,6 +52,8 @@
  * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
  * @property {(workspace: string, key: string, entry: object) => Promise<void>} putIdempotent
  * @property {(workspace: string, taskId: string) => Promise<boolean>} hasPendingGitOperation
+ * @property {(workspace: string) => Promise<{revision: number, state: object} | undefined>} readCanonicalState
+ *   Revision and stored (not yet upgraded) state of the canonical workspace, without locking; undefined when it has no row yet.
  * @property {(workspace: string, taskId: string) => Promise<{stateRow?: object, checkpoint?: object, review: object | null}>} readResumeContext
  * @property {(workspace: string, taskId: string, checkpointId: string, failureMessage: string) => Promise<void>} consumeDispatchCheckpoint
  * @property {(workspace: string, next: {revision: number, fleet: object, updatedAt: string}) => Promise<void>} saveFleet

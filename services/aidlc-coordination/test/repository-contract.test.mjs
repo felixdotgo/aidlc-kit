@@ -585,6 +585,67 @@ sweep("fleet.apply", async ({ fleet, workspace }) => {
   return steps;
 });
 
+const featureOf = (...taskIds) => ({ id: "F1", integrationBranch: "feature/one", tasks: taskIds.map((id) => ({ id, dependsOn: [] })) });
+const itemOf = (status) => [{ id: "I1", label: "Item one", area: "root", status }];
+const scheduleJob = {
+  type: "job_schedule",
+  jobId: "J1",
+  taskId: "T1",
+  itemId: "I1",
+  workerId: "w1",
+  agent: "claude",
+  attempt: 1,
+  leadEpoch: 1,
+  ownedPaths: ["src/a.mjs"],
+  baseCommit: SHA,
+  branch: "job/one",
+};
+
+sweep("fleet.applyFeature", async ({ state, fleet, workspace }) => {
+  const steps = {};
+  steps.unknownTask = await outcome(() => fleet.applyFeature(workspace, 0, "f1", "lead", featureOf("T1")));
+  await state.apply(workspace, 0, "s1", upsert("T1", { status: "active" }), ROOT);
+  steps.malformed = await outcome(() => fleet.applyFeature(workspace, 0, "f2", "lead", { id: "F1" }));
+  steps.applied = await outcome(() => fleet.applyFeature(workspace, 0, "f3", "lead", featureOf("T1")));
+  steps.replay = await outcome(() => fleet.applyFeature(workspace, 0, "f3", "lead", featureOf("T1")));
+  steps.stale = await outcome(() => fleet.applyFeature(workspace, 0, "f4", "lead", featureOf("T1")));
+  steps.invalidWorkspace = await outcome(() => fleet.applyFeature(badWorkspace(workspace), 0, "f5", "lead", featureOf("T1")));
+  steps.fleetAfter = await outcome(() => fleet.get(workspace));
+  return steps;
+});
+
+sweep("fleet.featureReady", async ({ state, fleet, workspace }) => {
+  const steps = {};
+  steps.missingFeature = await outcome(() => fleet.featureReady(workspace, "F1"));
+  await state.apply(workspace, 0, "s1", upsert("T1", { status: "done", phase: "done", gate: "none" }), ROOT);
+  await state.apply(workspace, 1, "s2", upsert("T2", { status: "active" }), ROOT);
+  await fleet.applyFeature(workspace, 0, "f1", "lead", { ...featureOf("T1", "T2"), tasks: [{ id: "T1", dependsOn: [] }, { id: "T2", dependsOn: ["T1"] }] });
+  steps.ready = await outcome(() => fleet.featureReady(workspace, "F1"));
+  steps.otherFeature = await outcome(() => fleet.featureReady(workspace, "F9"));
+  steps.invalidWorkspace = await outcome(() => fleet.featureReady(badWorkspace(workspace), "F1"));
+  return steps;
+});
+
+sweep("fleet.reconcileJob", async ({ state, fleet, workspace }) => {
+  const reconcile = (revision, key, jobId, jobState) => fleet.reconcileJob(workspace, revision, key, "lead", jobId, 1, undefined, jobState);
+  const steps = {};
+  steps.noJob = await outcome(() => reconcile(0, "r0", "J1", "integrated"));
+  await state.apply(workspace, 0, "s1", upsert("T1", { status: "active", tasks: itemOf("todo") }), ROOT);
+  await fleet.apply(workspace, 0, "claim", "lead", "lead", leadClaim);
+  await fleet.apply(workspace, 1, "schedule", "lead", "lead", scheduleJob);
+  steps.missingJob = await outcome(() => reconcile(2, "r1", "J9", "integrated"));
+  steps.stale = await outcome(() => reconcile(1, "r2", "J1", "uncertain"));
+  await fleet.apply(workspace, 2, "job-claim", "w1", "worker", { type: "job_claim", jobId: "J1", leaseMs: 60000 });
+  await fleet.apply(workspace, 3, "job-report", "w1", "worker", { type: "job_report", jobId: "J1", epoch: 1, commitSha: SHA, changedPaths: ["src/a.mjs"] });
+  steps.itemNotDone = await outcome(() => reconcile(4, "r3", "J1", "integrated"));
+  await state.apply(workspace, 1, "s2", upsert("T1", { status: "active", tasks: itemOf("done") }), ROOT);
+  steps.integrated = await outcome(() => reconcile(4, "r4", "J1", "integrated"));
+  steps.replay = await outcome(() => reconcile(4, "r4", "J1", "integrated"));
+  steps.invalidWorkspace = await outcome(() => fleet.reconcileJob(badWorkspace(workspace), 0, "r5", "lead", "J1", 1, undefined, "integrated"));
+  steps.fleetAfter = await outcome(() => fleet.get(workspace));
+  return steps;
+});
+
 /** Fleet record with a supervisor-bound lead on T1, written through the harness; returns the lead fence. */
 const seedSupervisedLead = async ({ fleet, workspace, setFleet }) => {
   const supervisorToken = "s".repeat(64);
