@@ -179,8 +179,8 @@ Branded **Loop**, binds `127.0.0.1:4173` by default and prints `Open: http://127
 
 **Access**
 
-- There is no login or session token: the dashboard is for a trusted local machine or internal network. Mutating actions (new task, resume, gate feedback, gate approve) work right away from the page.
-- Another origin, a foreign `Host` header, or a request that does not look like the dashboard's own `fetch` gets `403` ([Dashboard access](./command-reference.md#dashboard-access)). Binding to a non-loopback address prints a warning that the dashboard has no authentication.
+- On the default loopback bind there is no login or session token: the dashboard is for a trusted local machine. Mutating actions (new task, resume, gate feedback, gate approve) work right away from the page.
+- Another origin, a foreign `Host` header, or a request that does not look like the dashboard's own `fetch` gets `403` ([Dashboard access](./command-reference.md#dashboard-access)). Binding to a non-loopback address prints the URL with a `?token=…` that write actions then require, and a warning that reads stay open to anyone who can reach the port.
 
 **Header and updates**
 

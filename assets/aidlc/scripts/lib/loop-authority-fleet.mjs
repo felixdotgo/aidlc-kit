@@ -17,6 +17,8 @@ const LEAD_CLAIM_LEASE_MS = 60000;
 const LEAD_COMMAND_MARGIN_MS = 10000;
 /** A lead lifecycle command that runs longer is killed; always shorter than the lead lease. */
 export const LEAD_COMMAND_TIMEOUT_MS = LEAD_CLAIM_LEASE_MS - LEAD_COMMAND_MARGIN_MS;
+/** The approval client may send its request twice (one idempotent retry), each bounded by the HTTP timeout. */
+const APPROVE_HTTP_ATTEMPTS = 2;
 /** Largest stdout/stderr a lead lifecycle command may produce (execFile's default is 1 MiB). */
 const LEAD_COMMAND_MAX_BUFFER = 16 * 1024 * 1024;
 const execFileAsync = promisify(execFile);
@@ -143,6 +145,10 @@ export async function assembleFleetAuthority({
   const { callTool: callMcpTool, REMOTE_PROFILE, resolveMcpTimeoutMs } = await import("./mcp-client.mjs");
   const { createFleetRemoteRepository, resolveRevisionRetries } = await import("./loop-fleet-remote.mjs");
   const timeoutMs = resolveMcpTimeoutMs(env);
+  // An operator who raised the HTTP timeout must not have a slow approval killed before the client itself gives up.
+  const approveTimeoutMs = env[ENV.AIDLC_MCP_TIMEOUT_MS] === undefined
+    ? leadCommandTimeoutMs
+    : Math.max(leadCommandTimeoutMs, APPROVE_HTTP_ATTEMPTS * timeoutMs + LEAD_COMMAND_MARGIN_MS);
   const revisionRetries = resolveRevisionRetries(env);
   const callTool = callToolOverride
     ?? (({ url: serviceUrl, token: serviceToken, name, args }) => {
@@ -156,7 +162,7 @@ export async function assembleFleetAuthority({
     const claim = await repository.claimLead({ taskId, leaseMs: LEAD_CLAIM_LEASE_MS });
     const childEnv = { ...leadEnv, [ENV.AIDLC_FLEET_LEAD_EPOCH]: String(claim.epoch), [ENV.AIDLC_FLEET_LEAD_OWNER_TOKEN]: repository.leadOwnerToken() };
     try {
-      const options = { cwd: root, encoding: "utf8", env: childEnv, timeout: leadCommandTimeoutMs, killSignal: "SIGKILL", maxBuffer: LEAD_COMMAND_MAX_BUFFER };
+      const options = { cwd: root, encoding: "utf8", env: childEnv, timeout: approveTimeoutMs, killSignal: "SIGKILL", maxBuffer: LEAD_COMMAND_MAX_BUFFER };
       const { stdout } = await execLead(process.execPath, [remoteState, ...args], options);
       return JSON.parse(stdout);
     } catch (error) {
@@ -219,7 +225,7 @@ export async function assembleFleetAuthority({
       const childEnv = { ...leadEnv, [ENV.AIDLC_FLEET_REVIEWER_TOKEN]: reviewerToken };
       return JSON.parse(execFileSync(process.execPath, args, { cwd: root, ...EXEC_OPTIONS, env: childEnv, timeout: leadCommandTimeoutMs, killSignal: "SIGKILL" }));
     } catch (error) {
-      if (error?.code === TIMED_OUT_CODE) throw new Error(leadCommandTimeoutMessage(["gate", "approve", taskId], leadCommandTimeoutMs));
+      if (error?.code === TIMED_OUT_CODE) throw new Error(leadCommandTimeoutMessage(["gate", "approve", taskId], approveTimeoutMs));
       throw stateError(error);
     }
   };

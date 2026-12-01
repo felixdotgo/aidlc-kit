@@ -232,7 +232,7 @@ npx --package @felixdotgo/aidlc-kit@0.7.0 aidlc-kit ui [path] [--port 4173] [--h
 
 | Flag | Effect |
 | --- | --- |
-| `--port`, `--host` | Bind address. The flag wins; otherwise `AIDLC_UI_PORT` / `AIDLC_UI_HOST` (an empty value counts as unset); otherwise `127.0.0.1:4173`. The port is an integer from 1 to 65535. `aidlc-kit loop up` resolves them the same way. Pass `--host 0.0.0.0` only as an explicit opt-in; a non-loopback bind prints `Warning: the dashboard has no authentication; expose it only on a trusted network.` |
+| `--port`, `--host` | Bind address. The flag wins; otherwise `AIDLC_UI_PORT` / `AIDLC_UI_HOST` (an empty value counts as unset); otherwise `127.0.0.1:4173`. The port is an integer from 1 to 65535. `aidlc-kit loop up` resolves them the same way. Pass `--host 0.0.0.0` only as an explicit opt-in; a non-loopback bind prints the dashboard URL with a one-time `?token=…` (writes need that token; reads stay open to anyone who can reach the port) and a warning to expose it only on a trusted network. |
 | `--open` | Launches the system browser with the dashboard URL (best effort; the URL is printed anyway). |
 | `--reviewer-token-file PATH` | Fleet only: reads the reviewer credential from `PATH` (same file rules, never created). `AIDLC_FLEET_REVIEWER_TOKEN` in the `ui` environment works the same way. |
 
