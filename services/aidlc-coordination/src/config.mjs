@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { DATABASE_BACKEND, DATABASE_BACKENDS, DEFAULT_HOST, DEFAULT_MCP_PORT, ENV, LOOP_ROLE, MIN_FLEET_TOKEN_LENGTH, isId } from "./constants/index.mjs";
 import { SINGLE_TOKEN_PRINCIPAL } from "./access.mjs";
+import { DEFAULT_MAX_CONCURRENT_WAITS, DEFAULT_RATE_LIMIT_PER_MINUTE } from "./rate-limit.mjs";
 
 const FLAG_ENABLED = "1";
 const FLAG_DISABLED = "0";
@@ -19,6 +20,15 @@ const ENV_REVIEWER_TOKENS = "MCP_FLEET_REVIEWER_TOKENS";
 const ENV_WORKSPACE_ALLOWLIST = "MCP_WORKSPACE_ALLOWLIST";
 const REVIEWER_TOKENS_MESSAGE = `${ENV_REVIEWER_TOKENS} must be a JSON object mapping reviewer names to bearer tokens`;
 const REVIEWER_NAMES_MESSAGE = `${ENV_REVIEWER_TOKENS} names must be valid ids`;
+const ENV_ALLOWED_HOSTS = "MCP_ALLOWED_HOSTS";
+const ENV_RATE_LIMIT = "MCP_RATE_LIMIT_PER_MINUTE";
+const ENV_MAX_WAITS = "MCP_MAX_CONCURRENT_WAITS";
+const MAX_RATE_LIMIT_PER_MINUTE = 1000000;
+const MAX_CONCURRENT_WAITS = 100000;
+const TOKEN_LIST_START = "[";
+const HOST_LIST_SEPARATOR = ",";
+const HOST_ENTRY_PATTERN = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(:(\d{1,5}))?$/;
+const ALLOWED_HOSTS_MESSAGE = `${ENV_ALLOWED_HOSTS} must be a comma-separated list of host or host:port values`;
 const ALLOWLIST_MESSAGE = `${ENV_WORKSPACE_ALLOWLIST} must be a JSON object mapping credential names to arrays of workspace ids`;
 
 /** Error thrown by `loadConfig`: `problems` lists one human-readable message per invalid setting. */
@@ -31,6 +41,13 @@ export class ConfigError extends Error {
 }
 
 const optionalText = z.string().optional();
+/** A non-negative integer setting up to `max` (0 turns the limit off). */
+const limitSchema = (name, max) =>
+  z
+    .string()
+    .regex(DIGITS_PATTERN, `${name} must be an integer between 0 and ${max}`)
+    .transform(Number)
+    .refine((value) => value <= max, `${name} must be an integer between 0 and ${max}`);
 const databaseSchema = z.enum(DATABASE_BACKENDS, { error: `${ENV.MCP_STATE_DATABASE} must be one of: ${DATABASE_BACKENDS.join(", ")}` });
 const portSchema = z
   .string()
@@ -54,6 +71,9 @@ const settingsSchema = z.object({
   fleetWorkerTokens: optionalText,
   fleetReviewerTokens: optionalText,
   workspaceAllowlist: optionalText,
+  allowedHosts: optionalText,
+  rateLimitPerMinute: limitSchema(ENV_RATE_LIMIT, MAX_RATE_LIMIT_PER_MINUTE).default(DEFAULT_RATE_LIMIT_PER_MINUTE),
+  maxConcurrentWaits: limitSchema(ENV_MAX_WAITS, MAX_CONCURRENT_WAITS).default(DEFAULT_MAX_CONCURRENT_WAITS),
   jiraBaseUrl: optionalText,
   jiraToken: optionalText,
   trelloKey: optionalText,
@@ -79,6 +99,9 @@ const pickSettings = (env) => {
     fleetWorkerTokens: read(ENV.MCP_FLEET_WORKER_TOKENS),
     fleetReviewerTokens: read(ENV_REVIEWER_TOKENS),
     workspaceAllowlist: read(ENV_WORKSPACE_ALLOWLIST),
+    allowedHosts: read(ENV_ALLOWED_HOSTS),
+    rateLimitPerMinute: read(ENV_RATE_LIMIT),
+    maxConcurrentWaits: read(ENV_MAX_WAITS),
     jiraBaseUrl: read(ENV.JIRA_BASE_URL),
     jiraToken: read(ENV.JIRA_TOKEN),
     trelloKey: read(ENV.TRELLO_KEY),
@@ -98,6 +121,29 @@ const parseJsonObject = (text) => {
   return parsed === null || typeof parsed !== "object" || Array.isArray(parsed) ? undefined : parsed;
 };
 
+/**
+ * The tokens of a credential given in the environment: one token, or (for rotation) a JSON array of tokens. A value that is not
+ * such an array is one token, so a deployment with a single token keeps working whatever characters it has.
+ */
+const tokenListOfText = (text) => {
+  if (typeof text !== "string" || !text.startsWith(TOKEN_LIST_START)) return [text];
+  const parsed = parseJsonArray(text);
+  return parsed && parsed.length > 0 && parsed.every((token) => typeof token === "string" && token !== "") ? parsed : [text];
+};
+
+/** The tokens of a credential given as a JSON value of a token map: one token or an array of tokens. */
+const tokenListOfValue = (value) => (Array.isArray(value) ? value : [value]);
+
+/** Parse a JSON array; undefined when the text is not one. */
+const parseJsonArray = (text) => {
+  try {
+    const parsed = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /** Parse a name-to-token map setting; returns `{ entries }` or `{ problem }`. An unset setting has no entries. */
 const parseTokenMap = (text, message) => {
   if (text === undefined) return { entries: [] };
@@ -107,13 +153,13 @@ const parseTokenMap = (text, message) => {
 
 /** The credential list of the lead, the reviewers (the single token, then the named ones) and the workers. */
 const credentialsOf = (settings, workers, reviewers) => {
-  const singleReviewer = { id: LOOP_ROLE.REVIEWER, role: LOOP_ROLE.REVIEWER, token: settings.fleetReviewerToken };
+  const entry = (id, role, tokens) => ({ id, role, token: tokens[0], tokens });
   const hasSingleReviewer = settings.fleetReviewerToken !== undefined || reviewers.entries.length === 0;
   return [
-    { id: LOOP_ROLE.LEAD, role: LOOP_ROLE.LEAD, token: settings.fleetLeadToken },
-    ...(hasSingleReviewer ? [singleReviewer] : []),
-    ...reviewers.entries.map(([id, token]) => ({ id, role: LOOP_ROLE.REVIEWER, token })),
-    ...workers.entries.map(([id, token]) => ({ id, role: LOOP_ROLE.WORKER, token })),
+    entry(LOOP_ROLE.LEAD, LOOP_ROLE.LEAD, tokenListOfText(settings.fleetLeadToken)),
+    ...(hasSingleReviewer ? [entry(LOOP_ROLE.REVIEWER, LOOP_ROLE.REVIEWER, tokenListOfText(settings.fleetReviewerToken))] : []),
+    ...reviewers.entries.map(([id, value]) => entry(id, LOOP_ROLE.REVIEWER, tokenListOfValue(value))),
+    ...workers.entries.map(([id, value]) => entry(id, LOOP_ROLE.WORKER, tokenListOfValue(value))),
   ];
 };
 
@@ -125,11 +171,13 @@ const credentialProblems = (credentials, settings, reviewers) => {
     return [`fleet credential names must be unique: ${repeated}`];
   }
   const hasRole = (role) => credentials.some((entry) => entry.role === role);
+  const allTokens = credentials.flatMap((entry) => entry.tokens);
   const invalid =
     !hasRole(LOOP_ROLE.REVIEWER) ||
     !hasRole(LOOP_ROLE.WORKER) ||
-    credentials.some((entry) => typeof entry.token !== "string" || entry.token.length < MIN_FLEET_TOKEN_LENGTH) ||
-    new Set(credentials.map((entry) => entry.token)).size !== credentials.length;
+    credentials.some((entry) => entry.tokens.length === 0) ||
+    allTokens.some((token) => typeof token !== "string" || token.length < MIN_FLEET_TOKEN_LENGTH) ||
+    new Set(allTokens).size !== allTokens.length;
   return invalid ? [FLEET_CREDENTIALS_MESSAGE] : [];
 };
 
@@ -142,6 +190,17 @@ const fleetCredentialsOf = (settings) => {
   if (reviewers.entries.some(([id]) => !isId(id))) return { credentials: [], problems: [REVIEWER_NAMES_MESSAGE] };
   const credentials = credentialsOf(settings, workers, reviewers);
   return { credentials, problems: credentialProblems(credentials, settings, reviewers) };
+};
+
+/** Parse the allowed hosts; returns `{ hosts }` (null when unset) or `{ problems }`. */
+const allowedHostsOf = (text) => {
+  if (text === undefined) return { hosts: null, problems: [] };
+  const entries = text.split(HOST_LIST_SEPARATOR).map((entry) => entry.trim().toLowerCase());
+  const valid = entries.every((entry) => {
+    const match = HOST_ENTRY_PATTERN.exec(entry);
+    return match !== null && (match[3] === undefined || Number(match[3]) <= MAX_PORT);
+  });
+  return valid ? { hosts: Object.freeze([...new Set(entries)]), problems: [] } : { hosts: null, problems: [ALLOWED_HOSTS_MESSAGE] };
 };
 
 /** The principal names the allowlist may use: the credential ids in fleet mode, the stable single-token name otherwise. */
@@ -207,7 +266,9 @@ export const loadConfig = (env) => {
   const fleetEnabled = settings.fleetEnabled === FLAG_ENABLED;
   const fleet = fleetEnabled ? fleetCredentialsOf(settings) : { credentials: [], problems: [] };
   const access = fleet.problems.length > 0 ? { allowlist: null, problems: [] } : workspaceAllowlistOf(settings.workspaceAllowlist, fleetEnabled, fleet.credentials);
-  const problems = [...crossChecks(settings, fleetEnabled), ...fleet.problems, ...access.problems];
+  const hosts = allowedHostsOf(settings.allowedHosts);
+  const problems = [...crossChecks(settings, fleetEnabled), ...fleet.problems, ...access.problems, ...hosts.problems];
+  const tokens = settings.token === undefined ? [] : tokenListOfText(settings.token);
   if (problems.length > 0) throw new ConfigError(problems);
   return Object.freeze({
     database: settings.database,
@@ -215,11 +276,15 @@ export const loadConfig = (env) => {
     postgresUrl: settings.postgresUrl,
     host: settings.host,
     port: settings.port,
-    token: settings.token,
+    token: tokens[0],
+    tokens: Object.freeze(tokens),
     migrateOnStart: settings.migrate === FLAG_ENABLED,
     version: settings.version ?? null,
     fleetEnabled,
-    fleetCredentials: Object.freeze(fleet.credentials.map((entry) => Object.freeze(entry))),
+    fleetCredentials: Object.freeze(fleet.credentials.map((entry) => Object.freeze({ ...entry, tokens: Object.freeze(entry.tokens) }))),
+    allowedHosts: hosts.hosts,
+    rateLimitPerMinute: settings.rateLimitPerMinute,
+    maxConcurrentWaits: settings.maxConcurrentWaits,
     workspaceAllowlist: access.allowlist,
     providers: Object.freeze({
       jiraBaseUrl: settings.jiraBaseUrl,

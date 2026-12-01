@@ -19,7 +19,8 @@ const COORDINATION_ROLE_BY_LOOP_ROLE = {
 /**
  * Build the context handed to every tool module for one server.
  * `deps` is { server, repository, coordination, fleet, identity, providers, notifier, signal, log, requestId, access }, where `access`
- * is { principal, allowedWorkspaces }: the credential name and the workspaces it may use (null: every workspace).
+ * is { principal, allowedWorkspaces, waitGate }: the credential name, the workspaces it may use (null: every workspace) and the
+ * concurrent-wait gate of the app (absent: no cap).
  * The `tool` wrapper checks the roles (when given), then the workspace allowlist for every tool that takes a `workspace` argument,
  * serialises the result and maps errors to failure payloads. `audit` ({ principal, requestId }) is what mutations record.
  */

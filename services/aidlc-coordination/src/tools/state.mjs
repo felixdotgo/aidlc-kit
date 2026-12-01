@@ -1,7 +1,8 @@
 /**
  * Canonical state, work-item and workspace-wait MCP tools.
  */
-import { NotFoundError, ValidationError } from "../errors.mjs";
+import { NotFoundError, RateLimitedError, ValidationError } from "../errors.mjs";
+import { WAIT_RETRY_AFTER_MS } from "../rate-limit.mjs";
 import { z } from "zod";
 import { providerPreflight } from "../providers.mjs";
 import { nextAction } from "../lifecycle-core.mjs";
@@ -133,15 +134,23 @@ const STATE_TOOLS = [
     roles: null,
     handler:
       (context) =>
-      async ({ workspace: id, scope, sinceRevision, waitMs }) =>
-        context.notifier.waitForRevision({
-          scope,
-          workspace: id,
-          sinceRevision,
-          waitMs,
-          signal: context.signal,
-          readRevision: revisionReader(context, scope, id),
-        }),
+      async ({ workspace: id, scope, sinceRevision, waitMs }) => {
+        // One slot of the principal's concurrent waits, released when the wait ends: on completion, on an error and on a disconnect.
+        const release = context.access?.waitGate?.acquire(context.audit.principal);
+        if (release === null) throw new RateLimitedError(WAIT_RETRY_AFTER_MS);
+        try {
+          return await context.notifier.waitForRevision({
+            scope,
+            workspace: id,
+            sinceRevision,
+            waitMs,
+            signal: context.signal,
+            readRevision: revisionReader(context, scope, id),
+          });
+        } finally {
+          release?.();
+        }
+      },
   },
 ];
 
