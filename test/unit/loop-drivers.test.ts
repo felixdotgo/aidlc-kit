@@ -466,7 +466,7 @@ test("OpenCode puts -- right before the prompt so a prompt starting with - is no
   assert.equal(seen[1]![seen[1]!.indexOf("--session") + 1], "s1");
 });
 
-test("OpenCode refuses a prompt larger than one argv element before spawning, measuring bytes", async () => {
+test("OpenCode refuses a prompt larger than one argv element before spawning, measuring bytes", { skip: process.platform !== "linux" }, async () => {
   const { runAgentTurn } = await load();
   let spawned = 0;
   const spawnProcess = () => { spawned += 1; return fakeChild(); };
@@ -501,8 +501,9 @@ test("aborting a turn kills grandchildren the agent started", { skip: process.pl
   const alive = () => { try { process.kill(grandchild, 0); return true; } catch { return false; } };
   const deadline = Date.now() + 3000;
   while (alive() && Date.now() < deadline) await new Promise((done) => setTimeout(done, 50));
-  if (alive()) process.kill(grandchild, "SIGKILL");
-  assert.equal(alive(), false, "the grandchild must be gone after the abort");
+  const survived = alive();
+  if (survived) process.kill(grandchild, "SIGKILL");
+  assert.equal(survived, false, "the grandchild must be gone after the abort");
 });
 
 test("the provider enumeration is derived from the registry and every provider has a complete descriptor", async () => {

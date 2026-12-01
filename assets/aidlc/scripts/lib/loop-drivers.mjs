@@ -17,6 +17,9 @@ const MAX_DIAGNOSTICS = 16;
 const WINDOWS_PLATFORM = "win32";
 /** On Windows `detached` opens a console window, so the agent only gets its own process group elsewhere. */
 const OWN_PROCESS_GROUP = process.platform !== WINDOWS_PLATFORM;
+const LINUX_PLATFORM = "linux";
+/** Only Linux caps a single argv element; elsewhere the operating system's own limit keeps applying, as before. */
+const ARGV_ELEMENT_CAPPED = process.platform === LINUX_PLATFORM;
 /** Upper bound for the human-readable `summary` carried by live-log events. */
 export const MAX_SUMMARY_CHARS = 240;
 
@@ -197,7 +200,7 @@ registerAgentAdapter(PROVIDER.OPENCODE, {
     const model = (env ?? process.env)[providerOf(PROVIDER.OPENCODE).modelEnv];
     if (typeof model !== "string" || !OPENCODE_MODEL_PATTERN.test(model)) throw new Error("opencode provider requires AIDLC_OPENCODE_MODEL (provider/model[#variant]; set it or \"model\" on loop.lead / loop.workers.<id> in .agents/config.json)");
     const promptBytes = Buffer.byteLength(prompt);
-    if (promptBytes > OPENCODE_PROMPT_MAX_BYTES) throw new Error(`prompt is too long for the opencode command line: ${promptBytes} bytes, at most ${OPENCODE_PROMPT_MAX_BYTES} bytes`);
+    if (ARGV_ELEMENT_CAPPED && promptBytes > OPENCODE_PROMPT_MAX_BYTES) throw new Error(`prompt is too long for the opencode command line: ${promptBytes} bytes, at most ${OPENCODE_PROMPT_MAX_BYTES} bytes`);
     // "--" ends option parsing so a prompt that starts with "-" is not read as a flag.
     return ["run", "--format", "json", "--standalone", "--auto", ...(sessionId ? ["--session", sessionId] : []), "--model", model, "--", prompt];
   },
@@ -299,7 +302,9 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
     }
     child.kill(name);
   };
+  let stopRequested = false;
   const stopChild = () => {
+    stopRequested = true;
     signalChild("SIGTERM");
     killTimer ??= setTimeout(() => signalChild("SIGKILL"), SIGKILL_GRACE_MS);
   };
@@ -371,6 +376,10 @@ export async function runAgentTurn({ agent, root, sessionId, prompt, timeoutMs, 
   });
   clearTimeout(timer);
   clearTimeout(killTimer);
+  // The agent is gone, but a tool it started may have ignored SIGTERM: finish the group of a stopped turn.
+  if (stopRequested && OWN_PROCESS_GROUP && Number.isInteger(child.pid)) {
+    try { process.kill(-child.pid, "SIGKILL"); } catch { /* nothing left in the group */ }
+  }
   signal?.removeEventListener("abort", abort);
   if (stdoutBuffer.trim() && !failed) queueLine(stdoutBuffer.trim());
   await processing;
