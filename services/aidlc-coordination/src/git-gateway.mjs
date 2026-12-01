@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { COMMAND_TIMEOUT_MS, GIT_OPERATION_STATUS, OWNER_TOKEN_LENGTH } from "./constants/index.mjs";
+import { COMMAND_TIMEOUT_MS, GIT_OPERATION_STATUS, OWNER_TOKEN_LENGTH, isId } from "./constants/index.mjs";
+import { COMMIT_SHA_PATTERN } from "./limits.mjs";
 
 const PROTECTED_REF_PREFIX = "refs/heads/";
 
-const id = (value) => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value);
-const sha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+const id = isId;
+const sha = (value) => typeof value === "string" && COMMIT_SHA_PATTERN.test(value);
 const git = (root, ...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: COMMAND_TIMEOUT_MS }).trim();
 
 /**

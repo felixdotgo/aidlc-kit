@@ -167,8 +167,8 @@ scenario("state apply: compare-and-swap conflict, idempotent replay and event fe
 
 scenario("gate snapshot, then approve with a checkpoint", async ({ state, workspace }) => {
   await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
-  const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent", undefined, undefined, undefined, true);
-  assert.deepEqual(await state.putGateSnapshot(workspace, 0, "snap", "T1", "G0_confirm", "Changed retry"), snapshot);
+  const snapshot = await state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent", checkpoint: true });
+  assert.deepEqual(await state.putGateSnapshot({ workspace, expectedRevision: 0, idempotencyKey: "snap", taskId: "T1", gate: "G0_confirm", reviewText: "Changed retry" }), snapshot);
   const inbox = await state.gateInbox(workspace);
   assert.deepEqual(
     inbox.map((item) => [item.id, item.taskId, item.currentRevision]),
@@ -178,11 +178,11 @@ scenario("gate snapshot, then approve with a checkpoint", async ({ state, worksp
   assert.equal(pending.snapshotId, snapshot.id);
   assert.equal(pending.status, "pending");
   assert.equal(pending.approvalRevision, null);
-  await assert.rejects(() => state.approveGate(workspace, 0, "approve", "T1", snapshot.id, "human", ROOT), RevisionConflict);
-  const approved = await state.approveGate(workspace, 1, "approve", "T1", snapshot.id, "human", ROOT);
+  await assert.rejects(() => state.approveGate({ workspace, expectedRevision: 0, idempotencyKey: "approve", taskId: "T1", gateSnapshotId: snapshot.id, source: "human", clientProjectRoot: ROOT }), RevisionConflict);
+  const approved = await state.approveGate({ workspace, expectedRevision: 1, idempotencyKey: "approve", taskId: "T1", gateSnapshotId: snapshot.id, source: "human", clientProjectRoot: ROOT });
   assert.equal(approved.revision, 2);
   assert.equal(approved.state.tasks.T1.phase, "plan");
-  assert.deepEqual(await state.approveGate(workspace, 1, "approve", "T1", snapshot.id, "human", ROOT), approved);
+  assert.deepEqual(await state.approveGate({ workspace, expectedRevision: 1, idempotencyKey: "approve", taskId: "T1", gateSnapshotId: snapshot.id, source: "human", clientProjectRoot: ROOT }), approved);
   const checkpoint = await state.gateCheckpoint(workspace, "T1");
   assert.equal(checkpoint.status, "approved");
   assert.equal(checkpoint.approvalRevision, 2);
@@ -192,7 +192,7 @@ scenario("gate snapshot, then approve with a checkpoint", async ({ state, worksp
 
 scenario("gate snapshot, then reject with feedback", async ({ state, workspace }) => {
   await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
-  const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent", undefined, undefined, undefined, true);
+  const snapshot = await state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent", checkpoint: true });
   const rejected = await state.rejectGate(workspace, 1, "reject", "T1", snapshot.id, "needs changes", ROOT);
   assert.equal(rejected.revision, 2);
   assert.notEqual(rejected.state.tasks.T1.status, "blocked_on_user");
@@ -376,10 +376,10 @@ scenario("an invalid expectedRevision is one precondition error on state apply, 
 
 scenario("gate snapshot, approve and reject treat an invalid expectedRevision as a revision conflict", async ({ state, workspace }) => {
   await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
-  const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent");
+  const snapshot = await state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent" });
   for (const [label, revision] of INVALID_REVISIONS) {
-    await assert.rejects(() => state.putGateSnapshot(workspace, revision, `snap-${label}`, "T1", "G0_confirm", "Review"), RevisionConflict, `snapshot: ${label}`);
-    await assert.rejects(() => state.approveGate(workspace, revision, `ok-${label}`, "T1", snapshot.id, "human", ROOT), RevisionConflict, `approve: ${label}`);
+    await assert.rejects(() => state.putGateSnapshot({ workspace, expectedRevision: revision, idempotencyKey: `snap-${label}`, taskId: "T1", gate: "G0_confirm", reviewText: "Review" }), RevisionConflict, `snapshot: ${label}`);
+    await assert.rejects(() => state.approveGate({ workspace, expectedRevision: revision, idempotencyKey: `ok-${label}`, taskId: "T1", gateSnapshotId: snapshot.id, source: "human", clientProjectRoot: ROOT }), RevisionConflict, `approve: ${label}`);
     await assert.rejects(() => state.rejectGate(workspace, revision, `no-${label}`, "T1", snapshot.id, "why", ROOT), RevisionConflict, `reject: ${label}`);
   }
 });
@@ -529,16 +529,16 @@ sweep("state.gateInbox", async ({ state, workspace }) => {
   const inbox = () => state.gateInbox(workspace);
   steps.empty = await outcome(inbox);
   await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
-  const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent");
+  const snapshot = await state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent" });
   steps.withSnapshot = await outcome(inbox);
-  await state.approveGate(workspace, 1, "approve", "T1", snapshot.id, "human", ROOT);
+  await state.approveGate({ workspace, expectedRevision: 1, idempotencyKey: "approve", taskId: "T1", gateSnapshotId: snapshot.id, source: "human", clientProjectRoot: ROOT });
   steps.afterApproval = await outcome(inbox);
   return steps;
 });
 
 scenario("state.gateInbox returns stateRevision as a number", async ({ state, workspace }) => {
   await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
-  await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent");
+  await state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent" });
   const [item] = await state.gateInbox(workspace);
   assert.equal(typeof item.stateRevision, "number");
 });
@@ -546,14 +546,14 @@ scenario("state.gateInbox returns stateRevision as a number", async ({ state, wo
 sweep("state.putGateSnapshot", async ({ state, workspace }) => {
   const steps = {};
   await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
-  steps.first = await outcome(() => state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent"));
-  steps.replay = await outcome(() => state.putGateSnapshot(workspace, 0, "snap", "T1", "G0_confirm", "Changed retry"));
-  steps.conflict = await outcome(() => state.putGateSnapshot(workspace, 0, "snap2", "T1", "G0_confirm", "Review this intent"));
-  steps.missingKey = await outcome(() => state.putGateSnapshot(workspace, 1, "", "T1", "G0_confirm", "Review this intent"));
-  steps.unknownTask = await outcome(() => state.putGateSnapshot(workspace, 1, "snap3", "missing", "G0_confirm", "Review this intent"));
-  steps.wrongGate = await outcome(() => state.putGateSnapshot(workspace, 1, "snap4", "T1", "G9_nothing", "Review this intent"));
-  steps.checkpoint = await outcome(() => state.putGateSnapshot(workspace, 1, "snap5", "T1", "G0_confirm", "Review this intent", undefined, undefined, undefined, true));
-  steps.fencedWithoutLead = await outcome(() => state.putGateSnapshot(workspace, 1, "snap6", "T1", "G0_confirm", "Review this intent", 1, undefined, "token"));
+  steps.first = await outcome(() => state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent" }));
+  steps.replay = await outcome(() => state.putGateSnapshot({ workspace, expectedRevision: 0, idempotencyKey: "snap", taskId: "T1", gate: "G0_confirm", reviewText: "Changed retry" }));
+  steps.conflict = await outcome(() => state.putGateSnapshot({ workspace, expectedRevision: 0, idempotencyKey: "snap2", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent" }));
+  steps.missingKey = await outcome(() => state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent" }));
+  steps.unknownTask = await outcome(() => state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap3", taskId: "missing", gate: "G0_confirm", reviewText: "Review this intent" }));
+  steps.wrongGate = await outcome(() => state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap4", taskId: "T1", gate: "G9_nothing", reviewText: "Review this intent" }));
+  steps.checkpoint = await outcome(() => state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap5", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent", checkpoint: true }));
+  steps.fencedWithoutLead = await outcome(() => state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap6", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent", leadEpoch: 1, leadOwnerToken: "token" }));
   return steps;
 });
 
@@ -561,9 +561,9 @@ sweep("state.gateCheckpoint", async ({ state, workspace }) => {
   const steps = {};
   steps.beforeAnything = await outcome(() => state.gateCheckpoint(workspace, "T1"));
   await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
-  const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent", undefined, undefined, undefined, true);
+  const snapshot = await state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent", checkpoint: true });
   steps.pending = await outcome(() => state.gateCheckpoint(workspace, "T1"));
-  await state.approveGate(workspace, 1, "approve", "T1", snapshot.id, "human", ROOT);
+  await state.approveGate({ workspace, expectedRevision: 1, idempotencyKey: "approve", taskId: "T1", gateSnapshotId: snapshot.id, source: "human", clientProjectRoot: ROOT });
   steps.approved = await outcome(() => state.gateCheckpoint(workspace, "T1"));
   steps.unknownTask = await outcome(() => state.gateCheckpoint(workspace, "missing"));
   return steps;
@@ -572,7 +572,7 @@ sweep("state.gateCheckpoint", async ({ state, workspace }) => {
 const gateDecisionSweep = (decide, label) => async ({ state, workspace }) => {
   const steps = {};
   await state.apply(workspace, 0, "seed", upsert("T1"), ROOT);
-  const snapshot = await state.putGateSnapshot(workspace, 1, "snap", "T1", "G0_confirm", "Review this intent", undefined, undefined, undefined, true);
+  const snapshot = await state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snap", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent", checkpoint: true });
   steps.conflict = await outcome(() => decide(state, workspace, 0, `${label}-c`, "T1", snapshot.id));
   steps.unknownSnapshot = await outcome(() => decide(state, workspace, 1, `${label}-u`, "T1", "no-such-snapshot"));
   steps.unknownTask = await outcome(() => decide(state, workspace, 1, `${label}-t`, "missing", snapshot.id));
@@ -585,7 +585,7 @@ const gateDecisionSweep = (decide, label) => async ({ state, workspace }) => {
 
 sweep(
   "state.approveGate",
-  gateDecisionSweep((state, workspace, revision, key, taskId, snapshotId) => state.approveGate(workspace, revision, key, taskId, snapshotId, "human", ROOT), "approve"),
+  gateDecisionSweep((state, workspace, revision, key, taskId, snapshotId) => state.approveGate({ workspace, expectedRevision: revision, idempotencyKey: key, taskId, gateSnapshotId: snapshotId, source: "human", clientProjectRoot: ROOT }), "approve"),
 );
 sweep(
   "state.rejectGate",

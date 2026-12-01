@@ -23,20 +23,25 @@ import {
   TASK_STATUS,
   isId,
 } from "../constants/index.mjs";
+import {
+  BRANCH_NAME_PATTERN,
+  COMMIT_SHA_PATTERN,
+  JOB_CHECKPOINT_MAX_CHARS,
+  JOB_REASON_MAX_CHARS,
+  JOB_SUMMARY_MAX_CHARS,
+  MAX_FEATURE_TASKS,
+  MAX_JOB_PATHS,
+  PROTECTED_REF_PATTERN,
+  SESSION_ID_MAX_CHARS,
+} from "../limits.mjs";
 
-const MAX_FEATURE_TASKS = 100;
-const MAX_JOB_PATHS = 100;
-const SESSION_ID_MAX_LENGTH = 256;
-const JOB_CHECKPOINT_MAX_CHARS = 4000;
-const JOB_REASON_MAX_CHARS = 2000;
-const JOB_SUMMARY_MAX_CHARS = 2000;
 /** Safety margin applied to the lead lease when fencing Git operations. */
 export const GIT_FENCE_MARGIN_MS = 1000;
 
 const now = () => Date.now();
 const iso = (time) => new Date(time).toISOString();
 const id = isId;
-const branchName = (value) => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/.test(value) && !value.includes("..") && !value.endsWith("/");
+const branchName = (value) => typeof value === "string" && BRANCH_NAME_PATTERN.test(value) && !value.includes("..") && !value.endsWith("/");
 const copy = (value) => structuredClone(value);
 /** Empty fleet record for a new workspace. */
 export const initialFleet = () => ({ schemaVersion: 1, features: {}, leads: {}, supervisors: {}, jobs: {} });
@@ -172,7 +177,6 @@ const validChangedPaths = (job, paths) =>
   );
 
 const isOwnerToken = (value) => typeof value === "string" && value.length >= OWNER_TOKEN_LENGTH.MIN && value.length <= OWNER_TOKEN_LENGTH.MAX;
-const COMMIT_SHA_PATTERN = /^[a-f0-9]{40}$/;
 
 const applyFeatureCommand = (state, c, { role, time }) => {
   if (role !== LOOP_ROLE.LEAD) throw new ForbiddenError("lead credential required");
@@ -326,7 +330,7 @@ const recordJobCheckpoint = (job, c) => {
   if (
     typeof c.sessionId !== "string" ||
     !c.sessionId ||
-    c.sessionId.length > SESSION_ID_MAX_LENGTH ||
+    c.sessionId.length > SESSION_ID_MAX_CHARS ||
     typeof c.checkpoint !== "string" ||
     c.checkpoint.length > JOB_CHECKPOINT_MAX_CHARS
   ) {
@@ -535,11 +539,11 @@ export const gitIntent = (input) => {
     typeof ownerToken !== "string" ||
     !id(operationId) ||
     typeof ref !== "string" ||
-    !/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(ref) ||
+    !PROTECTED_REF_PATTERN.test(ref) ||
     ref.includes("..") ||
     ref.endsWith("/") ||
-    !/^[a-f0-9]{40}$/.test(oldOid ?? "") ||
-    !/^[a-f0-9]{40}$/.test(newOid ?? "") ||
+    !COMMIT_SHA_PATTERN.test(oldOid ?? "") ||
+    !COMMIT_SHA_PATTERN.test(newOid ?? "") ||
     oldOid === newOid
   )
     throw new ValidationError("invalid Git operation intent");

@@ -5,7 +5,8 @@
 import { z } from "zod";
 import { FLEET_COMMAND, JOB_STATUS, LOOP_ROLE, MCP_TOOL, PROVIDERS } from "../constants/index.mjs";
 import { registerTools } from "./context.mjs";
-import { SHA256_PATTERN, SHORT_TEXT_MAX_CHARS, expectedRevision, intField, ownerToken, plainString, precondition, workspace } from "./schema.mjs";
+import { JOB_REASON_MAX_CHARS, SHA256_PATTERN } from "../limits.mjs";
+import { expectedRevision, intField, ownerToken, plainString, precondition, workspace } from "./schema.mjs";
 
 /** Fenced fleet mutation tools: one entry per lease command, in registration order. */
 const FLEET_MUTATIONS = [
@@ -96,7 +97,7 @@ const FLEET_MUTATIONS = [
     name: MCP_TOOL.JOB_ABANDON,
     role: LOOP_ROLE.WORKER,
     type: FLEET_COMMAND.JOB_ABANDON,
-    schema: { jobId: plainString, epoch: intField, reason: z.string().min(1).max(SHORT_TEXT_MAX_CHARS) },
+    schema: { jobId: plainString, epoch: intField, reason: z.string().min(1).max(JOB_REASON_MAX_CHARS) },
   },
   {
     name: MCP_TOOL.JOB_RECOVER,

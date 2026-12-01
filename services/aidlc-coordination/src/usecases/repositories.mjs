@@ -1,5 +1,6 @@
 /**
- * Backend-independent repository facades: positional method signatures that run one use case per call in one transaction.
+ * Backend-independent repository facades: method signatures that run one use case per call in one transaction (positional, except
+ * the gate snapshot and approval, which take one input object).
  * A SQLite or PostgreSQL repository extends one of these with its connection handling and its withTransaction.
  * The state and fleet facades report each committed write to `onCommit(workspace)` when the app has set it
  * (the workspace_wait notifier); a failed or rolled-back transaction reports nothing.
@@ -58,42 +59,24 @@ export class StateRepository {
     return this.read((tx) => gateInbox(tx, { workspace }));
   }
 
-  async putGateSnapshot(
-    workspace,
-    expectedRevision,
-    idempotencyKey,
-    taskId,
-    gate,
-    reviewText,
-    leadEpoch,
-    integrationCommit,
-    leadOwnerToken,
-    checkpoint = false,
-    principal,
-  ) {
-    const input = {
-      workspace,
-      expectedRevision,
-      idempotencyKey,
-      taskId,
-      gate,
-      reviewText,
-      leadEpoch,
-      integrationCommit,
-      leadOwnerToken,
-      checkpoint,
-      principal,
-    };
-    return committedWrite(this, workspace, (tx) => putGateSnapshot(tx, input));
+  /**
+   * `input` is { workspace, expectedRevision, idempotencyKey, taskId, gate, reviewText, leadEpoch, integrationCommit, leadOwnerToken,
+   * checkpoint, principal }.
+   */
+  async putGateSnapshot(input) {
+    return committedWrite(this, input.workspace, (tx) => putGateSnapshot(tx, input));
   }
 
   async gateCheckpoint(workspace, taskId) {
     return this.read((tx) => gateCheckpoint(tx, { workspace, taskId }));
   }
 
-  async approveGate(workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit, principal, audit) {
-    const input = { workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit, principal, audit };
-    return committedWrite(this, workspace, (tx) => approveGate(tx, input));
+  /**
+   * `input` is { workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit,
+   * principal, audit }.
+   */
+  async approveGate(input) {
+    return committedWrite(this, input.workspace, (tx) => approveGate(tx, input));
   }
 
   async rejectGate(workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, feedback, clientProjectRoot, principal, audit) {

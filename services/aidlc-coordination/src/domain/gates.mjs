@@ -6,11 +6,9 @@ import { createHash } from "node:crypto";
 import { ruleNextAction as nextAction, ruleTransitionTask as transitionTask } from "./core-rules.mjs";
 import { ValidationError } from "../errors.mjs";
 import { EVIDENCE_KIND, EVIDENCE_RESULT, GATE, GATE_CHECKPOINT_STATUS, NEXT_ACTION, PHASE, TASK_STATUS } from "../constants/index.mjs";
+import { COMMIT_SHA_PATTERN, GATE_FEEDBACK_MAX_CHARS, GATE_REVIEW_TEXT_MAX_CHARS, GATE_SOURCE_MAX_CHARS } from "../limits.mjs";
 import { mutationResult } from "./state-rules.mjs";
 
-const GATE_REVIEW_TEXT_MAX_CHARS = 20000;
-const GATE_SOURCE_MAX_CHARS = 2000;
-const GATE_FEEDBACK_MAX_CHARS = 2000;
 /** Gate decision names used in checkpoint error messages. */
 export const GATE_DECISION = Object.freeze({ APPROVE: "approval", REJECT: "rejection" });
 
@@ -32,8 +30,8 @@ export const validateGateSnapshot = (current, taskId, gate, reviewText, integrat
   if (typeof reviewText !== "string" || !reviewText.trim() || reviewText.length > GATE_REVIEW_TEXT_MAX_CHARS)
     throw new ValidationError("bounded gate review text is required");
   if (
-    (integrationCommit !== undefined && integrationCommit !== null && !/^[a-f0-9]{40}$/.test(integrationCommit)) ||
-    (gate === GATE.G2_CODEREVIEW && !/^[a-f0-9]{40}$/.test(integrationCommit ?? ""))
+    (integrationCommit !== undefined && integrationCommit !== null && !COMMIT_SHA_PATTERN.test(integrationCommit)) ||
+    (gate === GATE.G2_CODEREVIEW && !COMMIT_SHA_PATTERN.test(integrationCommit ?? ""))
   )
     throw new ValidationError("G2 review snapshot requires a 40-character integration commit SHA");
 };

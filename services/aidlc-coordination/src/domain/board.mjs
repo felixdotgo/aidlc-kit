@@ -13,18 +13,10 @@ import {
   COORDINATION_ROLES,
   REMOTE_LEASE_MS,
 } from "../constants/index.mjs";
+import { ACTOR_ID_MAX_CHARS, BOARD_LIMITS, ID_MAX_CHARS, IDEMPOTENCY_KEY_MAX_CHARS, SHORT_TEXT_MAX_CHARS } from "../limits.mjs";
 
 const DEFAULT_TASK_PRIORITY = "normal";
 const MIN_EXPECTED_REVISION = 0;
-const IDEMPOTENCY_KEY_MAX_CHARS = 256;
-const ACTOR_MAX_CHARS = 128;
-const TASK_ID_MAX_CHARS = 128;
-const TASK_TITLE_MAX_CHARS = 256;
-const COMMENT_BODY_MAX_CHARS = 2000;
-const MAX_TASK_LABELS = 20;
-const MAX_TASK_ASSIGNEES = 10;
-const MAX_TASK_ARTIFACT_LINKS = 10;
-const MAX_COMMENT_MENTIONS = 20;
 const WRITER_ROLES = [COORDINATION_ROLE.WRITER, COORDINATION_ROLE.ADMIN];
 const COMMENTER_ROLES = [COORDINATION_ROLE.COMMENTER, COORDINATION_ROLE.WRITER, COORDINATION_ROLE.ADMIN];
 const statuses = new Set(Object.values(BOARD_STATUS));
@@ -55,7 +47,7 @@ export const isBoardPreconditionValid = (expectedRevision, idempotencyKey, actor
   Number.isInteger(expectedRevision) &&
   expectedRevision >= MIN_EXPECTED_REVISION &&
   text(idempotencyKey, IDEMPOTENCY_KEY_MAX_CHARS) &&
-  text(actor, ACTOR_MAX_CHARS) &&
+  text(actor, ACTOR_ID_MAX_CHARS) &&
   roles.has(role);
 
 /** Error text used when a board mutation precondition fails. */
@@ -72,8 +64,8 @@ const upsertTask = (board, command, role, at, current) => {
   if (
     !roles.has(role) ||
     !WRITER_ROLES.includes(role) ||
-    !text(task?.id, TASK_ID_MAX_CHARS) ||
-    !text(task?.title, TASK_TITLE_MAX_CHARS) ||
+    !text(task?.id, ID_MAX_CHARS) ||
+    !text(task?.title, BOARD_LIMITS.TITLE_MAX_CHARS) ||
     !statuses.has(task?.status)
   ) {
     throw new ValidationError("board write is not permitted or invalid");
@@ -87,10 +79,10 @@ const upsertTask = (board, command, role, at, current) => {
     description: task.description ?? "",
     status: task.status,
     priority: task.priority ?? DEFAULT_TASK_PRIORITY,
-    labels: Array.isArray(task.labels) ? task.labels.slice(0, MAX_TASK_LABELS) : [],
-    assignees: Array.isArray(task.assignees) ? task.assignees.slice(0, MAX_TASK_ASSIGNEES) : [],
+    labels: Array.isArray(task.labels) ? task.labels.slice(0, BOARD_LIMITS.MAX_LABELS) : [],
+    assignees: Array.isArray(task.assignees) ? task.assignees.slice(0, BOARD_LIMITS.MAX_ASSIGNEES) : [],
     lifecycleTaskId: task.lifecycleTaskId,
-    artifactLinks: Array.isArray(task.artifactLinks) ? task.artifactLinks.slice(0, MAX_TASK_ARTIFACT_LINKS) : [],
+    artifactLinks: Array.isArray(task.artifactLinks) ? task.artifactLinks.slice(0, BOARD_LIMITS.MAX_ARTIFACT_LINKS) : [],
     claim: previous?.claim,
     revision: (previous?.revision ?? 0) + 1,
     createdAt: previous?.createdAt ?? at,
@@ -100,7 +92,7 @@ const upsertTask = (board, command, role, at, current) => {
 };
 
 const addComment = (board, command, actor, role, at) => {
-  if (!COMMENTER_ROLES.includes(role) || !board.tasks[command.taskId] || !intents.has(command.intent) || !text(command.body, COMMENT_BODY_MAX_CHARS)) {
+  if (!COMMENTER_ROLES.includes(role) || !board.tasks[command.taskId] || !intents.has(command.intent) || !text(command.body, SHORT_TEXT_MAX_CHARS)) {
     throw new ValidationError("comment is not permitted or invalid");
   }
   denySensitive(command.body, "comment body");
@@ -111,7 +103,7 @@ const addComment = (board, command, actor, role, at) => {
     author: actor,
     authorType: command.authorType === AUTHOR_TYPE.HUMAN ? AUTHOR_TYPE.HUMAN : AUTHOR_TYPE.AGENT,
     intent: command.intent,
-    mentions: Array.isArray(command.mentions) ? command.mentions.slice(0, MAX_COMMENT_MENTIONS) : [],
+    mentions: Array.isArray(command.mentions) ? command.mentions.slice(0, BOARD_LIMITS.MAX_MENTIONS) : [],
     body: command.body,
     createdAt: at,
   };

@@ -4,10 +4,8 @@
 import { z } from "zod";
 import { AUTHOR_TYPE, BOARD_COMMAND, BOARD_STATUS, COMMENT_INTENT, MCP_TOOL, PAGE_LIMIT, REMOTE_LEASE_MS } from "../constants/index.mjs";
 import { registerTools } from "./context.mjs";
+import { ACTOR_ID_MAX_CHARS, BOARD_LIMITS, ID_MAX_CHARS, SHORT_TEXT_MAX_CHARS } from "../limits.mjs";
 import {
-  ACTOR_ID_MAX_CHARS,
-  ID_MAX_CHARS,
-  SHORT_TEXT_MAX_CHARS,
   boardActor,
   cursor,
   expectedRevision,
@@ -16,14 +14,8 @@ import {
   workspace,
 } from "./schema.mjs";
 
-const TITLE_MAX_CHARS = 256;
-const PRIORITY_MAX_CHARS = 32;
-const LABEL_MAX_CHARS = 64;
-const ARTIFACT_LINK_MAX_CHARS = 512;
-const MAX_LABELS = 20;
-const MAX_ASSIGNEES = 10;
-const MAX_ARTIFACT_LINKS = 10;
-const MAX_MENTIONS = 20;
+const { TITLE_MAX_CHARS, PRIORITY_MAX_CHARS, LABEL_MAX_CHARS, ARTIFACT_LINK_MAX_CHARS, MAX_LABELS, MAX_ASSIGNEES, MAX_ARTIFACT_LINKS, MAX_MENTIONS } =
+  BOARD_LIMITS;
 
 const pageLimit = z.number().int().min(1).max(PAGE_LIMIT.MAX).default(PAGE_LIMIT.DEFAULT);
 

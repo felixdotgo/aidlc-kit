@@ -77,18 +77,18 @@ test("review snapshots require a ready wait and approval is atomic against its r
   try {
     const first = await repo.apply("w", 0, "create", { type: "upsertTask", taskId: "T1", task }, "/workspace/project");
     assert.equal(first.nextActions.T1.classification, "await_user");
-    const snapshot = await repo.putGateSnapshot("w", 1, "snapshot", "T1", "G0_confirm", "Review this intent");
+    const snapshot = await repo.putGateSnapshot({ workspace: "w", expectedRevision: 1, idempotencyKey: "snapshot", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent" });
     assert.equal((await repo.gateInbox("w")).length, 1);
     const sibling={...task,id:"T2",title:"Sibling",status:"active",artifacts:{intent:".agents/data/tasks/T2/intent.md",design:".agents/data/tasks/T2/design.md",workplan:".agents/data/tasks/T2/workplan.md"}};
     await repo.apply("w",1,"sibling",{type:"upsertTask",taskId:"T2",task:sibling},"/workspace/project");
     assert.equal((await repo.gateInbox("w"))[0].currentRevision,2);
-    await assert.rejects(() => repo.approveGate("w", 0, "stale", "T1", snapshot.id, "human approval", "/workspace/project"), /revision conflict/);
-    const approval = await repo.approveGate("w", 2, "approve", "T1", snapshot.id, "human approval", "/workspace/project");
+    await assert.rejects(() => repo.approveGate({ workspace: "w", expectedRevision: 0, idempotencyKey: "stale", taskId: "T1", gateSnapshotId: snapshot.id, source: "human approval", clientProjectRoot: "/workspace/project" }), /revision conflict/);
+    const approval = await repo.approveGate({ workspace: "w", expectedRevision: 2, idempotencyKey: "approve", taskId: "T1", gateSnapshotId: snapshot.id, source: "human approval", clientProjectRoot: "/workspace/project" });
     assert.equal(approval.state.tasks.T1.phase, "plan");
     assert.equal(approval.state.tasks.T1.evidence.at(-1).kind, "approval");
     assert.deepEqual(await repo.gateInbox("w"), []);
-    assert.deepEqual(await repo.approveGate("w", 2, "approve", "T1", snapshot.id, "human approval", "/workspace/project"), approval);
-    await assert.rejects(() => repo.approveGate("w", 3, "again", "T1", snapshot.id, "human approval", "/workspace/project"), /stale gate snapshot/);
+    assert.deepEqual(await repo.approveGate({ workspace: "w", expectedRevision: 2, idempotencyKey: "approve", taskId: "T1", gateSnapshotId: snapshot.id, source: "human approval", clientProjectRoot: "/workspace/project" }), approval);
+    await assert.rejects(() => repo.approveGate({ workspace: "w", expectedRevision: 3, idempotencyKey: "again", taskId: "T1", gateSnapshotId: snapshot.id, source: "human approval", clientProjectRoot: "/workspace/project" }), /stale gate snapshot/);
   } finally { repo.close(); }
 });
 
@@ -97,7 +97,7 @@ test("reviewer rejection records feedback, returns the task to active, and marks
   try {
     const first = await repo.apply("w", 0, "create", { type: "upsertTask", taskId: "T1", task }, "/workspace/project");
     assert.equal(first.nextActions.T1.classification, "await_user");
-    const snapshot = await repo.putGateSnapshot("w", 1, "snapshot", "T1", "G0_confirm", "Review this intent", undefined, undefined, undefined, true);
+    const snapshot = await repo.putGateSnapshot({ workspace: "w", expectedRevision: 1, idempotencyKey: "snapshot", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent", checkpoint: true });
     assert.equal((await repo.gateCheckpoint("w", "T1")).status, "pending");
     await assert.rejects(() => repo.rejectGate("w", 0, "stale", "T1", snapshot.id, "rewrite", "/workspace/project"), /revision conflict/);
     const rejected = await repo.rejectGate("w", 1, "reject", "T1", snapshot.id, "Please rewrite the problem statement", "/workspace/project");
@@ -123,13 +123,13 @@ test("G2 snapshot binds the reviewed integration commit through approval", async
     ]};
     const created=await repo.apply("g2",0,"create",{type:"upsertTask",taskId:"T1",task:g2},"/workspace/project");
     assert.equal(created.nextActions.T1.classification,"await_user");
-    await assert.rejects(() => repo.putGateSnapshot("g2",1,"missing","T1","G2_codereview","Review build"),/integration commit SHA/);
-    const snapshot=await repo.putGateSnapshot("g2",1,"snapshot","T1","G2_codereview","Review build",undefined,sha);
-    assert.deepEqual(await repo.putGateSnapshot("g2",0,"snapshot","T1","G2_codereview","Changed retry",undefined,sha),snapshot);
+    await assert.rejects(() => repo.putGateSnapshot({ workspace: "g2", expectedRevision: 1, idempotencyKey: "missing", taskId: "T1", gate: "G2_codereview", reviewText: "Review build" }),/integration commit SHA/);
+    const snapshot=await repo.putGateSnapshot({ workspace: "g2", expectedRevision: 1, idempotencyKey: "snapshot", taskId: "T1", gate: "G2_codereview", reviewText: "Review build", integrationCommit: sha });
+    assert.deepEqual(await repo.putGateSnapshot({ workspace: "g2", expectedRevision: 0, idempotencyKey: "snapshot", taskId: "T1", gate: "G2_codereview", reviewText: "Changed retry", integrationCommit: sha }),snapshot);
     assert.equal((await repo.gateInbox("g2"))[0].integrationCommit,sha);
     assert.match(snapshot.reviewText,new RegExp(`Integration commit: ${sha}`));
-    await assert.rejects(() => repo.approveGate("g2",1,"wrong","T1",snapshot.id,"human","/workspace/project","b".repeat(40)),/does not match/);
-    const approved=await repo.approveGate("g2",1,"approved","T1",snapshot.id,"human","/workspace/project",sha);
+    await assert.rejects(() => repo.approveGate({ workspace: "g2", expectedRevision: 1, idempotencyKey: "wrong", taskId: "T1", gateSnapshotId: snapshot.id, source: "human", clientProjectRoot: "/workspace/project", integrationCommit: "b".repeat(40) }),/does not match/);
+    const approved=await repo.approveGate({ workspace: "g2", expectedRevision: 1, idempotencyKey: "approved", taskId: "T1", gateSnapshotId: snapshot.id, source: "human", clientProjectRoot: "/workspace/project", integrationCommit: sha });
     assert.equal(approved.state.tasks.T1.phase,"wrap");
   } finally {repo.close();}
 });
@@ -251,27 +251,27 @@ test("PostgreSQL fleet and canonical state enforce fencing and atomic reviewer a
       await assert.rejects(() => state.apply(workspace,1,`skip-${phase}`,{type:"upsertTask",taskId:"T1",task:skipped},"/workspace/project",1),/human gate approval is required/);
     }
     await state.apply(workspace,1,"wait",{type:"upsertTask",taskId:"T1",task},"/workspace/project",1);
-    const snapshot=await state.putGateSnapshot(workspace,2,"snapshot","T1","G0_confirm","Review this intent",1);
-    assert.deepEqual(await state.putGateSnapshot(workspace,0,"snapshot","T1","G0_confirm","Changed retry",1),snapshot);
+    const snapshot=await state.putGateSnapshot({ workspace, expectedRevision: 2, idempotencyKey: "snapshot", taskId: "T1", gate: "G0_confirm", reviewText: "Review this intent", leadEpoch: 1 });
+    assert.deepEqual(await state.putGateSnapshot({ workspace, expectedRevision: 0, idempotencyKey: "snapshot", taskId: "T1", gate: "G0_confirm", reviewText: "Changed retry", leadEpoch: 1 }),snapshot);
     const forged={...task,status:"active",evidence:[{kind:"approval",gate:"G0_confirm",result:"pass",source:"forged by lead",recordedAt:"2026-01-01T00:00:01.000Z"}]};
     await assert.rejects(() => state.apply(workspace,2,"forged",{type:"upsertTask",taskId:"T1",task:forged},"/workspace/project",1),/lead credential cannot record human gate approval/);
     const sibling={...task,id:"T2",title:"Sibling",status:"active",artifacts:{intent:".agents/data/tasks/T2/intent.md",design:".agents/data/tasks/T2/design.md",workplan:".agents/data/tasks/T2/workplan.md"}};
     await state.apply(workspace,2,"sibling",{type:"upsertTask",taskId:"T2",task:sibling},"/workspace/project");
     assert.equal((await state.gateInbox(workspace))[0].currentRevision,3);
-    const approval=await state.approveGate(workspace,3,"approve","T1",snapshot.id,"human approval","/workspace/project");
+    const approval=await state.approveGate({ workspace, expectedRevision: 3, idempotencyKey: "approve", taskId: "T1", gateSnapshotId: snapshot.id, source: "human approval", clientProjectRoot: "/workspace/project" });
     assert.equal(approval.state.tasks.T1.phase,"plan");
-    await assert.rejects(() => state.approveGate(workspace,4,"stale-snapshot","T1",snapshot.id,"human approval","/workspace/project"),/stale gate snapshot/);
+    await assert.rejects(() => state.approveGate({ workspace, expectedRevision: 4, idempotencyKey: "stale-snapshot", taskId: "T1", gateSnapshotId: snapshot.id, source: "human approval", clientProjectRoot: "/workspace/project" }),/stale gate snapshot/);
     const g2={...task,id:"T3",title:"G2 task",phase:"build",gate:"G2_codereview",artifacts:{intent:".agents/data/tasks/T3/intent.md",design:".agents/data/tasks/T3/design.md",workplan:".agents/data/tasks/T3/workplan.md"},evidence:[
       {kind:"approval",gate:"G1_review",result:"pass",source:"human",recordedAt:"2026-01-01T00:00:01.000Z"},
       {kind:"test",area:"root",result:"pass",source:"test",recordedAt:"2026-01-01T00:00:02.000Z"},
       {kind:"review",result:"pass",source:"review",recordedAt:"2026-01-01T00:00:03.000Z"}
     ]};
     await state.apply(workspace,4,"seed-g2",{type:"upsertTask",taskId:"T3",task:g2},"/workspace/project");
-    const g2Snapshot=await state.putGateSnapshot(workspace,5,"g2-snapshot","T3","G2_codereview","Review integrated build",undefined,sha);
+    const g2Snapshot=await state.putGateSnapshot({ workspace, expectedRevision: 5, idempotencyKey: "g2-snapshot", taskId: "T3", gate: "G2_codereview", reviewText: "Review integrated build", integrationCommit: sha });
     assert.equal((await state.gateInbox(workspace))[0].integrationCommit,sha);
     assert.match(g2Snapshot.reviewText,new RegExp(`Integration commit: ${sha}`));
-    await assert.rejects(() => state.approveGate(workspace,5,"g2-wrong","T3",g2Snapshot.id,"human approval","/workspace/project","b".repeat(40)),/does not match/);
-    const g2Approval=await state.approveGate(workspace,5,"g2-approved","T3",g2Snapshot.id,"human approval","/workspace/project",sha);
+    await assert.rejects(() => state.approveGate({ workspace, expectedRevision: 5, idempotencyKey: "g2-wrong", taskId: "T3", gateSnapshotId: g2Snapshot.id, source: "human approval", clientProjectRoot: "/workspace/project", integrationCommit: "b".repeat(40) }),/does not match/);
+    const g2Approval=await state.approveGate({ workspace, expectedRevision: 5, idempotencyKey: "g2-approved", taskId: "T3", gateSnapshotId: g2Snapshot.id, source: "human approval", clientProjectRoot: "/workspace/project", integrationCommit: sha });
     assert.equal(g2Approval.state.tasks.T3.phase,"wrap");
     await fleet.apply(workspace,1,"schedule","lead","lead",{type:"job_schedule",jobId:"J1",taskId:"T1",itemId:"I1",workerId:"worker1",agent:"codex",attempt:1,leadEpoch:1,ownedPaths:["src/a.ts"],baseCommit:sha,branch:"worker/J1"});
     await fleet.apply(workspace,2,"worker-claim","worker1","worker",{type:"job_claim",jobId:"J1",leaseMs:60000});
@@ -298,16 +298,16 @@ test("tokenized supervisor claim fences same-identity contenders and atomically 
     const claim=await fleet.apply("w",0,"claim-token","lead","lead",{type:"run_claim",taskId:"T1",leaseMs:60000,ownerToken});
     assert.equal(JSON.stringify(claim).includes(ownerToken),false);
     await assert.rejects(() => fleet.apply("w",1,"bad-heartbeat","lead","lead",{type:"run_heartbeat",taskId:"T1",epoch:1,leaseMs:60000,ownerToken:"b".repeat(64)}),/stale or expired/);
-    await assert.rejects(() => state.putGateSnapshot("w",1,"bad-snapshot","T1","G0_confirm","Review",1,undefined,"b".repeat(64),true),/stale or expired/);
-    const snap=await state.putGateSnapshot("w",1,"snapshot-token","T1","G0_confirm","Review",1,undefined,ownerToken,true);
+    await assert.rejects(() => state.putGateSnapshot({ workspace: "w", expectedRevision: 1, idempotencyKey: "bad-snapshot", taskId: "T1", gate: "G0_confirm", reviewText: "Review", leadEpoch: 1, leadOwnerToken: "b".repeat(64), checkpoint: true }),/stale or expired/);
+    const snap=await state.putGateSnapshot({ workspace: "w", expectedRevision: 1, idempotencyKey: "snapshot-token", taskId: "T1", gate: "G0_confirm", reviewText: "Review", leadEpoch: 1, leadOwnerToken: ownerToken, checkpoint: true });
     assert.equal((await state.gateCheckpoint("w","T1")).status,"pending");
-    await assert.rejects(() => state.approveGate("w",0,"bad-approval","T1",snap.id,"human","/workspace/project"),/revision conflict/);
+    await assert.rejects(() => state.approveGate({ workspace: "w", expectedRevision: 0, idempotencyKey: "bad-approval", taskId: "T1", gateSnapshotId: snap.id, source: "human", clientProjectRoot: "/workspace/project" }),/revision conflict/);
     assert.equal((await state.gateCheckpoint("w","T1")).status,"pending");
-    const approved=await state.approveGate("w",1,"approve-token","T1",snap.id,"human","/workspace/project");
+    const approved=await state.approveGate({ workspace: "w", expectedRevision: 1, idempotencyKey: "approve-token", taskId: "T1", gateSnapshotId: snap.id, source: "human", clientProjectRoot: "/workspace/project" });
     state.close(); state=await migrated(new SqliteStateRepository(file));
     const checkpoint=await state.gateCheckpoint("w","T1");
     assert.equal(checkpoint.status,"approved"); assert.equal(checkpoint.approvalRevision,approved.revision); assert.equal(checkpoint.snapshotId,snap.id);
-    assert.deepEqual(await state.approveGate("w",1,"approve-token","T1",snap.id,"human","/workspace/project"),approved);
+    assert.deepEqual(await state.approveGate({ workspace: "w", expectedRevision: 1, idempotencyKey: "approve-token", taskId: "T1", gateSnapshotId: snap.id, source: "human", clientProjectRoot: "/workspace/project" }),approved);
     await fleet.apply("w",1,"release-token","lead","lead",{type:"run_release",taskId:"T1",epoch:1,ownerToken});
     await assert.rejects(() => state.apply("w",approved.revision,"stale-token",{type:"upsertTask",taskId:"T1",task:approved.state.tasks.T1},"/workspace/project",1,ownerToken),/stale or expired/);
   } finally {state.close();fleet.close();rmSync(dir,{recursive:true,force:true});}
@@ -321,10 +321,10 @@ test("PostgreSQL tokenized checkpoint survives approval and rejects stale owners
   try {
     await state.apply(workspace, 0, "seed", { type: "upsertTask", taskId: "T1", task }, "/workspace/project");
     await fleet.apply(workspace, 0, "claim", "lead", "lead", { type: "run_claim", taskId: "T1", leaseMs: 60000, ownerToken });
-    await assert.rejects(() => state.putGateSnapshot(workspace, 1, "bad", "T1", "G0_confirm", "Review", 1, undefined, "d".repeat(64), true), /stale or expired/);
-    const snapshot = await state.putGateSnapshot(workspace, 1, "snapshot", "T1", "G0_confirm", "Review", 1, undefined, ownerToken, true);
+    await assert.rejects(() => state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "bad", taskId: "T1", gate: "G0_confirm", reviewText: "Review", leadEpoch: 1, leadOwnerToken: "d".repeat(64), checkpoint: true }), /stale or expired/);
+    const snapshot = await state.putGateSnapshot({ workspace, expectedRevision: 1, idempotencyKey: "snapshot", taskId: "T1", gate: "G0_confirm", reviewText: "Review", leadEpoch: 1, leadOwnerToken: ownerToken, checkpoint: true });
     assert.equal((await state.gateCheckpoint(workspace, "T1")).status, "pending");
-    const approved = await state.approveGate(workspace, 1, "approve", "T1", snapshot.id, "human", "/workspace/project");
+    const approved = await state.approveGate({ workspace, expectedRevision: 1, idempotencyKey: "approve", taskId: "T1", gateSnapshotId: snapshot.id, source: "human", clientProjectRoot: "/workspace/project" });
     const checkpoint = await state.gateCheckpoint(workspace, "T1");
     assert.equal(checkpoint.status, "approved");
     assert.equal(Number(checkpoint.approvalRevision), approved.revision);
@@ -349,11 +349,11 @@ test('supervised restart atomically validates approval checkpoint before claimin
     await assert.rejects(fleet.apply('w',1,'bad-digest','lead','lead',{...initial,expectedTaskDigest:'0'.repeat(64)}),/changed or is not runnable/);
     await fleet.apply('w',1,'run','lead','lead',initial);
     await state.apply('w',1,'wait',{type:'upsertTask',taskId:'T1',task},'/workspace/project',1,run,'lead');
-    const snapshot=await state.putGateSnapshot('w',2,'snap','T1','G0_confirm','Review',1,undefined,run,true,'lead');
-    await assert.rejects(state.putGateSnapshot('w',2,'snap','T1','G0_confirm','Changed review',1,undefined,run,true,'lead'),/idempotency payload/);
+    const snapshot=await state.putGateSnapshot({ workspace: 'w', expectedRevision: 2, idempotencyKey: 'snap', taskId: 'T1', gate: 'G0_confirm', reviewText: 'Review', leadEpoch: 1, leadOwnerToken: run, checkpoint: true, principal: 'lead' });
+    await assert.rejects(state.putGateSnapshot({ workspace: 'w', expectedRevision: 2, idempotencyKey: 'snap', taskId: 'T1', gate: 'G0_confirm', reviewText: 'Changed review', leadEpoch: 1, leadOwnerToken: run, checkpoint: true, principal: 'lead' }),/idempotency payload/);
     await fleet.apply('w',2,'release-run','lead','lead',{type:'run_release',taskId:'T1',epoch:1,ownerToken:run});
-    const approved=await state.approveGate('w',2,'approval','T1',snapshot.id,'human','/workspace/project',undefined,'reviewer');
-    await assert.rejects(state.approveGate('w',2,'approval','T1',snapshot.id,'changed','/workspace/project',undefined,'reviewer'),/idempotency payload/);
+    const approved=await state.approveGate({ workspace: 'w', expectedRevision: 2, idempotencyKey: 'approval', taskId: 'T1', gateSnapshotId: snapshot.id, source: 'human', clientProjectRoot: '/workspace/project', principal: 'reviewer' });
+    await assert.rejects(state.approveGate({ workspace: 'w', expectedRevision: 2, idempotencyKey: 'approval', taskId: 'T1', gateSnapshotId: snapshot.id, source: 'changed', clientProjectRoot: '/workspace/project', principal: 'reviewer' }),/idempotency payload/);
     const restart={...initial,expectedStateRevision:approved.revision,expectedTaskDigest:digest(approved.state.tasks.T1),checkpointSnapshotId:snapshot.id,checkpointApprovalRevision:approved.revision};
     await assert.rejects(fleet.apply('w',3,'bad-restart','lead','lead',{...restart,checkpointSnapshotId:'wrong'}),/checkpoint/);
     await fleet.apply('w',3,'restart','lead','lead',restart);
@@ -377,11 +377,11 @@ test('PostgreSQL supervised restart validates and consumes checkpoint', { skip: 
     await assert.rejects(fleet.apply(workspace,1,'bad-digest','lead','lead',{...initial,expectedTaskDigest:'0'.repeat(64)}),/changed or is not runnable/);
     await fleet.apply(workspace,1,'run','lead','lead',initial);
     await state.apply(workspace,1,'wait',{type:'upsertTask',taskId:'T1',task},'/workspace/project',1,run,'lead');
-    const snapshot=await state.putGateSnapshot(workspace,2,'snap','T1','G0_confirm','Review',1,undefined,run,true,'lead');
-    await assert.rejects(state.putGateSnapshot(workspace,2,'snap','T1','G0_confirm','Changed review',1,undefined,run,true,'lead'),/idempotency payload/);
+    const snapshot=await state.putGateSnapshot({ workspace, expectedRevision: 2, idempotencyKey: 'snap', taskId: 'T1', gate: 'G0_confirm', reviewText: 'Review', leadEpoch: 1, leadOwnerToken: run, checkpoint: true, principal: 'lead' });
+    await assert.rejects(state.putGateSnapshot({ workspace, expectedRevision: 2, idempotencyKey: 'snap', taskId: 'T1', gate: 'G0_confirm', reviewText: 'Changed review', leadEpoch: 1, leadOwnerToken: run, checkpoint: true, principal: 'lead' }),/idempotency payload/);
     await fleet.apply(workspace,2,'release-run','lead','lead',{type:'run_release',taskId:'T1',epoch:1,ownerToken:run});
-    const approved=await state.approveGate(workspace,2,'approval','T1',snapshot.id,'human','/workspace/project',undefined,'reviewer');
-    await assert.rejects(state.approveGate(workspace,2,'approval','T1',snapshot.id,'changed','/workspace/project',undefined,'reviewer'),/idempotency payload/);
+    const approved=await state.approveGate({ workspace, expectedRevision: 2, idempotencyKey: 'approval', taskId: 'T1', gateSnapshotId: snapshot.id, source: 'human', clientProjectRoot: '/workspace/project', principal: 'reviewer' });
+    await assert.rejects(state.approveGate({ workspace, expectedRevision: 2, idempotencyKey: 'approval', taskId: 'T1', gateSnapshotId: snapshot.id, source: 'changed', clientProjectRoot: '/workspace/project', principal: 'reviewer' }),/idempotency payload/);
     const restart={...initial,expectedStateRevision:approved.revision,expectedTaskDigest:digest((await state.get(workspace)).state.tasks.T1),checkpointSnapshotId:snapshot.id,checkpointApprovalRevision:approved.revision};
     await assert.rejects(fleet.apply(workspace,3,'bad-restart','lead','lead',{...restart,checkpointSnapshotId:'wrong'}),/checkpoint/);
     await fleet.apply(workspace,3,'restart','lead','lead',restart);

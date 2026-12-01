@@ -5,9 +5,8 @@
 import { z } from "zod";
 import { GATE, LOOP_ROLE, MCP_TOOL } from "../constants/index.mjs";
 import { registerTools } from "./context.mjs";
-import { SHORT_TEXT_MAX_CHARS, commitSha, intField, ownerToken, plainString, precondition, workspace } from "./schema.mjs";
-
-const GATE_REVIEW_TEXT_MAX_CHARS = 20000;
+import { GATE_FEEDBACK_MAX_CHARS, GATE_REVIEW_TEXT_MAX_CHARS, GATE_SOURCE_MAX_CHARS } from "../limits.mjs";
+import { commitSha, intField, ownerToken, plainString, precondition, workspace } from "./schema.mjs";
 
 const GATE_TOOLS = [
   {
@@ -37,8 +36,8 @@ const GATE_TOOLS = [
     handler:
       ({ repository, identity }) =>
       async ({ workspace: id, expectedRevision, idempotencyKey, taskId, leadEpoch, leadOwnerToken, checkpoint, gate, reviewText, integrationCommit }) =>
-        repository.putGateSnapshot(
-          id,
+        repository.putGateSnapshot({
+          workspace: id,
           expectedRevision,
           idempotencyKey,
           taskId,
@@ -48,8 +47,8 @@ const GATE_TOOLS = [
           integrationCommit,
           leadOwnerToken,
           checkpoint,
-          identity.id,
-        ),
+          principal: identity.id,
+        }),
   },
   {
     name: MCP_TOOL.GATE_CHECKPOINT_GET,
@@ -68,7 +67,7 @@ const GATE_TOOLS = [
       ...precondition,
       taskId: plainString,
       snapshotId: plainString,
-      source: z.string().min(1).max(SHORT_TEXT_MAX_CHARS),
+      source: z.string().min(1).max(GATE_SOURCE_MAX_CHARS),
       clientProjectRoot: plainString,
       integrationCommit: commitSha.optional(),
     }),
@@ -76,7 +75,18 @@ const GATE_TOOLS = [
     handler:
       ({ repository, identity, audit }) =>
       async ({ workspace: id, expectedRevision, idempotencyKey, taskId, snapshotId, source, clientProjectRoot, integrationCommit }) =>
-        repository.approveGate(id, expectedRevision, idempotencyKey, taskId, snapshotId, source, clientProjectRoot, integrationCommit, identity.id, audit),
+        repository.approveGate({
+          workspace: id,
+          expectedRevision,
+          idempotencyKey,
+          taskId,
+          gateSnapshotId: snapshotId,
+          source,
+          clientProjectRoot,
+          integrationCommit,
+          principal: identity.id,
+          audit,
+        }),
   },
   {
     name: MCP_TOOL.GATE_REJECT,
@@ -85,7 +95,7 @@ const GATE_TOOLS = [
       ...precondition,
       taskId: plainString,
       snapshotId: plainString,
-      feedback: z.string().min(1).max(SHORT_TEXT_MAX_CHARS),
+      feedback: z.string().min(1).max(GATE_FEEDBACK_MAX_CHARS),
       clientProjectRoot: plainString,
     }),
     roles: [LOOP_ROLE.REVIEWER],
