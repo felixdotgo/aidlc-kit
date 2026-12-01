@@ -10,9 +10,10 @@ import {
 import { checkGate } from "./gates.mjs";
 import { readyTaskItems } from "./items.mjs";
 import { nextAction } from "./next-action.mjs";
-import { recordedTaskDirNames, taskArtifactRel, TASK_DIR_STAMP_PATTERN, taskIdOfDirName } from "./paths.mjs";
+import { recordedDirNamesOf, recordedTaskDirNames, taskArtifactRel, TASK_DIR_STAMP_PATTERN, taskIdOfDirName } from "./paths.mjs";
 import { COMMIT_PATTERN, ownEntry, setOwnEntry, terminal, text } from "./shared.mjs";
 import { isSmallTrack, smallTrackCreationBlockers, smallTrackIneligibility } from "./small-change.mjs";
+import { taskDirNames } from "./task-dir.mjs";
 
 /** Title used when a requirement reduces to nothing usable. */
 const FALLBACK_TITLE = "Loop task";
@@ -67,6 +68,31 @@ const chosenTaskDirName = (state, id, dirName) => {
   const taken = new Set([...Object.keys(state.tasks), ...Object.keys(state.archive ?? {}), ...recordedTaskDirNames(state)].map((name) => name.toLowerCase()));
   return taken.has(dirName.toLowerCase()) ? id : dirName;
 };
+/**
+ * An existing task (active or archived) that task id `id` could be confused with, as `{ id, dir }` (its recorded folder name), or
+ * `undefined`. Confusable: `id` is another task's recorded folder name, `id` looks like a stamped folder of another task, another
+ * task's id looks like a stamped folder of `id`, or (when `root` is given) a folder on disk named like `id` or its stamp-stripped
+ * form is recorded by another task.
+ */
+export const ambiguousTaskId = (state, id, root) => {
+  const stripped = taskIdOfDirName(id);
+  const existing = [...Object.values(state.tasks), ...Object.values(state.archive ?? {})];
+  const describe = (task, dir) => ({ id: task.id, dir: dir ?? recordedDirNamesOf(task)[0] ?? task.id });
+  for (const task of existing) {
+    const dirs = recordedDirNamesOf(task);
+    if (task.id !== id && (dirs.includes(id) || stripped === task.id || taskIdOfDirName(task.id) === id)) {
+      return describe(task, dirs.includes(id) ? id : undefined);
+    }
+  }
+  if (!root) return undefined;
+  for (const name of taskDirNames(root)) {
+    const stem = taskIdOfDirName(name);
+    if (stem !== id && stem !== stripped) continue;
+    const owner = existing.find((task) => task.id !== id && recordedDirNamesOf(task).includes(name));
+    if (owner) return describe(owner, name);
+  }
+  return undefined;
+};
 const auditedInput = (input) => input.mode === TRANSITION_MODE.AUDITED && text(input.reason?.trim()) && text(input.source?.trim());
 const diagnosticEvidence = (source, detail, recordedAt) => ({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, detail, recordedAt });
 
@@ -98,6 +124,8 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
   if (ownEntry(state.tasks, id) || ownEntry(state.archive, id)) throw new Error(`Task already exists: ${id}; use task next ${id} to resume it`);
   const collision = [...Object.keys(state.tasks), ...Object.keys(state.archive ?? {})].find((existing) => existing.toLowerCase() === id.toLowerCase());
   if (collision) throw new Error(`Task id collides case-insensitively with existing task: ${collision}`);
+  const ambiguous = ambiguousTaskId(state, id, input.root);
+  if (ambiguous) throw new Error(`Task id ${id} is ambiguous with task ${ambiguous.id} (folder ${ambiguous.dir}); choose another id`);
   const acknowledgedIds = acknowledgeSwitch(state, input.switchFrom);
   const featureExists = typeof input.featureExists === "function" ? input.featureExists() : input.featureExists;
   if (featureId && featureExists === false) throw new Error(`Unknown feature: ${featureId}`);

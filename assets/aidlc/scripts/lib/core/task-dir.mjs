@@ -2,8 +2,8 @@
  * Responsibility: find the directory of one task under `.agents/data/tasks/` (`<id>` or `<stamp>-<id>`).
  * Reads directory names only; every path built from a task id goes through here so a task never gets a second directory.
  */
-import { lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { lstatSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { ID_PATTERN } from "../constants/index.mjs";
 import { TASK_DATA_REL, TASK_DIR_STAMP_PATTERN, TASK_RUNTIME_DIR, isTaskDirOf, taskDirName, taskIdOfDirName } from "./paths.mjs";
 
@@ -75,41 +75,22 @@ export const newTaskDirName = (root, id, stamp, takenDirNames = []) => {
 const ARTIFACT_PATH_SEGMENTS = 5;
 const ARTIFACT_DIR_SEGMENT = 3;
 
-/** Outcome of {@link adoptMisplacedArtifact} when nothing happened. */
-export const ADOPT_NOTHING = Object.freeze({ moved: false, stray: false });
-const relOf = (taskId, file) => `${TASK_DATA_REL}/${taskId}/${file}`;
-
 /**
- * An agent that builds an artifact path from the task id, as it could before folders carried a time prefix, writes into
- * `tasks/<id>/` although state records `tasks/<stamp>-<id>/`. That plain folder is an inbox: the twin moves to the recorded
- * place when the recorded file is missing, or replaces it when the twin is not older (atomic rename); an older twin is left
- * alone and reported as stray. The plain folder is removed when a move leaves it empty; nothing else is ever deleted.
- * `assertSafe(recordedRel)` is the gate's symlink check and throws for an unsafe path; then nothing happens at all.
- * Returns `{ moved: true, from, to }`, `{ stray: true, plain, recorded }` or {@link ADOPT_NOTHING}.
+ * The plain `tasks/<id>/<file>` path of a file that is not this task's artifact: state records a stamped folder of the task
+ * (`<stamp>-<id>`), yet a regular file sits at the plain twin. Only a real `tasks/<id>` directory (not a symlink) holding a
+ * regular file (not a symlink, directory or FIFO) counts. Reads the filesystem with `lstat` and never changes it.
+ * Returns the project-relative forward-slash path of the twin, or `undefined` (recorded folder is the plain one, or no twin).
  */
-export const adoptMisplacedArtifact = (root, taskId, recordedRel, assertSafe) => {
+export const misplacedArtifactTwin = (root, taskId, recordedRel) => {
   const parts = String(recordedRel).split("/");
-  if (parts.length !== ARTIFACT_PATH_SEGMENTS || !recordedRel.startsWith(`${TASK_DATA_REL}/`)) return ADOPT_NOTHING;
+  if (parts.length !== ARTIFACT_PATH_SEGMENTS || !recordedRel.startsWith(`${TASK_DATA_REL}/`)) return undefined;
   const [dir, file] = parts.slice(ARTIFACT_DIR_SEGMENT);
-  if (dir === taskId || !isTaskDirOf(dir, taskId)) return ADOPT_NOTHING;
-  const recorded = join(tasksRoot(root), dir, file);
-  const plainDir = join(tasksRoot(root), taskId);
-  const twin = join(plainDir, file);
+  if (dir === taskId || !isTaskDirOf(dir, taskId)) return undefined;
   try {
-    assertSafe(recordedRel);
-    if (!lstatSync(plainDir).isDirectory()) return ADOPT_NOTHING;
-    const twinStat = lstatSync(twin);
-    if (!twinStat.isFile()) return ADOPT_NOTHING;
-    const recordedStat = entryExists(recorded) ? lstatSync(recorded) : undefined;
-    if (recordedStat && !recordedStat.isFile()) return ADOPT_NOTHING;
-    if (recordedStat && twinStat.mtimeMs < recordedStat.mtimeMs) {
-      return { moved: false, stray: true, plain: relOf(taskId, file), recorded: recordedRel };
-    }
-    mkdirSync(dirname(recorded), { recursive: true });
-    renameSync(twin, recorded);
+    if (!lstatSync(join(tasksRoot(root), taskId)).isDirectory()) return undefined;
+    if (!lstatSync(join(tasksRoot(root), taskId, file)).isFile()) return undefined;
   } catch {
-    return ADOPT_NOTHING; /* nothing to adopt, unsafe, or it cannot be moved: the gate reports the artifact as missing or unsafe */
+    return undefined; /* no twin (or unreadable): nothing to report */
   }
-  try { rmdirSync(plainDir); } catch { /* still holds other files */ }
-  return { moved: true, stray: false, from: relOf(taskId, file), to: recordedRel };
+  return `${TASK_DATA_REL}/${taskId}/${file}`;
 };

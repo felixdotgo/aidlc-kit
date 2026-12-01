@@ -45,11 +45,13 @@ export const taskIdOfDirName = (name) => name.replace(TASK_DIR_STAMP_PATTERN, ""
 export const isTaskDirOf = (dirName, id) => dirName === id || (TASK_DIR_STAMP_PATTERN.test(dirName) && taskIdOfDirName(dirName) === id);
 /** Position of the task directory in a project-relative artifact path (`.agents/data/tasks/<dir>/<file>`). */
 const TASK_DIR_SEGMENT = 3;
-/** Task directory names recorded by the artifact paths of the tasks in `state`, active and archived. */
-export const recordedTaskDirNames = (state) => [...Object.values(state.tasks), ...Object.values(state.archive ?? {})]
-  .flatMap((existing) => Object.values(existing.artifacts ?? {}))
+/** Task directory names recorded by the artifact paths of one task. */
+export const recordedDirNamesOf = (task) => Object.values(task.artifacts ?? {})
   .map((path) => (typeof path === "string" ? path.split("/")[TASK_DIR_SEGMENT] : undefined))
   .filter(Boolean);
+/** Task directory names recorded by the artifact paths of the tasks in `state`, active and archived. */
+export const recordedTaskDirNames = (state) => [...Object.values(state.tasks), ...Object.values(state.archive ?? {})]
+  .flatMap((existing) => recordedDirNamesOf(existing));
 /** Project-relative path of one artifact of the task directory `dirName`. */
 export const taskArtifactRel = (dirName, artifact) => `${TASK_DATA_REL}/${dirName}/${artifact}.md`;
 

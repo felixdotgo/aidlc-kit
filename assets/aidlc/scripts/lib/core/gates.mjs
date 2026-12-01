@@ -15,7 +15,7 @@ import { isLegacyG2Wait } from "./migrate.mjs";
 import { nextAction } from "./next-action.mjs";
 import { audited, ownEntry, phaseGate, terminal } from "./shared.mjs";
 import { combinedConfirmationApplies, isSmallTrack, smallChangeExceededDiagnostics, smallTrackConfirmDiagnostics } from "./small-change.mjs";
-import { adoptMisplacedArtifact } from "./task-dir.mjs";
+import { misplacedArtifactTwin } from "./task-dir.mjs";
 import { validateState } from "./validate.mjs";
 
 const INTENT_HEADINGS = Object.freeze(["## 📋 Problem", "## 🗺️ Affected areas", "## 💭 Assumptions", "## ❓ Open questions", "## 🎯 Scope"]);
@@ -204,33 +204,22 @@ const artifactContent = (root, path) => {
   }
 };
 
-const noteDiagnostic = (level, code, message) => ({ level, code, message });
-
-/** Notes for an artifact written to the plain task folder: moved (info) or older and ignored (warning); neither blocks a gate. */
-const adoptionDiagnostics = (result) => {
-  if (result.moved) {
-    return [noteDiagnostic(DIAGNOSTIC_LEVEL.INFO, DIAGNOSTIC_CODE.ARTIFACT_MOVED, `${result.from} was moved to ${result.to}; edit it there`)];
-  }
-  if (result.stray) {
-    return [noteDiagnostic(
-      DIAGNOSTIC_LEVEL.WARN,
-      DIAGNOSTIC_CODE.ARTIFACT_STRAY,
-      `${result.plain} is older than ${result.recorded} and is ignored; edit ${result.recorded}`
-    )];
-  }
-  return [];
+/** The blocking instruction for an artifact written to the plain task folder while state records a stamped one; first for that artifact. */
+const misplacedDiagnostics = (root, task, path) => {
+  const twin = misplacedArtifactTwin(root, task.id, path);
+  return twin ? [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_MISPLACED, `${twin} is not this task's file; move its content to ${path} and delete it`)] : [];
 };
 
 const artifactDiagnostics = (root, task, names) => names.flatMap((name) => {
   const path = task.artifacts[name];
   if (!path) return [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_REFERENCE, `${name} artifact is not referenced`)];
+  const misplaced = misplacedDiagnostics(root, task, path);
   try {
-    const notes = adoptionDiagnostics(adoptMisplacedArtifact(root, task.id, path, (rel) => safeArtifactTarget(root, rel)));
     return existsSync(safeArtifactTarget(root, path))
-      ? notes
-      : [...notes, errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_MISSING, `${path} does not exist`)];
+      ? misplaced
+      : [...misplaced, errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_MISSING, `${path} does not exist`)];
   } catch (error) {
-    return [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_UNSAFE, error instanceof Error ? error.message : String(error))];
+    return [...misplaced, errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_UNSAFE, error instanceof Error ? error.message : String(error))];
   }
 });
 
