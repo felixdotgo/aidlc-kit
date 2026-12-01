@@ -30,6 +30,8 @@ const REMOTE_STATE_SCRIPT = ".agents/aidlc/scripts/remote-state.mjs";
 const EXEC_OPTIONS = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
 const leadCommandTimeoutMessage = (args, timeoutMs) => `Lead command timed out after ${timeoutMs} ms and was killed: remote-state ${args.join(" ")}`;
 const TASK_NOT_FOUND = "task not found";
+/** `error.code` of a synchronous child killed by its timeout. */
+const TIMED_OUT_CODE = "ETIMEDOUT";
 const DEFAULT_GIT_REMOTE = "origin";
 const FLEET_REQUIRED = [ENV.AIDLC_FLEET_URL, ENV.AIDLC_FLEET_WORKSPACE, ENV.AIDLC_FLEET_TOKEN, ENV.AIDLC_FLEET_INTEGRATION_BRANCH];
 /** Credentials that must never reach a lead or worker process. */
@@ -215,8 +217,9 @@ export async function assembleFleetAuthority({
     const args = [remoteState, "gate", "approve", taskId, "--snapshot", snapshot.id, "--source", source];
     try {
       const childEnv = { ...leadEnv, [ENV.AIDLC_FLEET_REVIEWER_TOKEN]: reviewerToken };
-      return JSON.parse(execFileSync(process.execPath, args, { cwd: root, ...EXEC_OPTIONS, env: childEnv }));
+      return JSON.parse(execFileSync(process.execPath, args, { cwd: root, ...EXEC_OPTIONS, env: childEnv, timeout: leadCommandTimeoutMs, killSignal: "SIGKILL" }));
     } catch (error) {
+      if (error?.code === TIMED_OUT_CODE) throw new Error(leadCommandTimeoutMessage(["gate", "approve", taskId], leadCommandTimeoutMs));
       throw stateError(error);
     }
   };

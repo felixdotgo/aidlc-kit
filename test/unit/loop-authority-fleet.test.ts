@@ -121,3 +121,39 @@ test("overlapping lead commands run one at a time and a failed command does not 
   assert.equal(overlapped, false);
   assert.equal(calls, 2);
 });
+
+const REVIEWER_TOKEN = "reviewer-token-1234567890-abcdef";
+const approveInput = { taskId: "task-a", source: "dashboard: test", reviewerToken: REVIEWER_TOKEN };
+/** A service double with one waiting gate snapshot, so `approve` reaches its child process. */
+const gateService = () => {
+  const base = fakeService();
+  const callTool = async (call: any) => (call.name === "gate_inbox_get" ? [{ id: "snap-1", taskId: "task-a", gate: "requirements" }] : base.callTool(call));
+  return { callTool };
+};
+
+test("an approve child that outlives its timeout is killed and reported clearly", async (t) => {
+  const root = fixture(t, "setInterval(() => {}, 1000);\n");
+  const { authority } = await assemble(root, { leadCommandTimeoutMs: 300, callTool: gateService().callTool });
+  const started = Date.now();
+  await assert.rejects(() => authority.review.approve(approveInput), /Lead command timed out after 300 ms and was killed: remote-state gate approve task-a/);
+  assert.ok(Date.now() - started < 5000, "the hung child does not block forever");
+});
+
+test("an approve child that succeeds returns its JSON within the timeout", async (t) => {
+  const root = fixture(t, "console.log(JSON.stringify({ ok: true }));\n");
+  const { authority } = await assemble(root, { callTool: gateService().callTool });
+  assert.deepEqual(await authority.review.approve(approveInput), { ok: true });
+});
+
+test("the insecure-http opt-in reaches the lead env and every lifecycle child, and the reviewer token reaches only approve", async (t) => {
+  const { fleetLeadEnv } = await load();
+  const { ENV } = await import(resolve("dist/assets/.agents/aidlc/scripts/lib/constants/index.mjs"));
+  const optIn = ENV.AIDLC_FLEET_ALLOW_INSECURE_HTTP;
+  const env = { ...fleetEnv, [optIn]: "1", AIDLC_FLEET_REVIEWER_TOKEN: REVIEWER_TOKEN };
+  const lead = fleetLeadEnv({ root: "/work", agent: "codex", workers: { "worker-a": "codex" }, env });
+  assert.equal(lead[optIn], "1");
+  assert.equal(lead.AIDLC_FLEET_REVIEWER_TOKEN, undefined);
+  const root = fixture(t, `console.log(JSON.stringify({ optIn: process.env.${optIn} ?? null }));\n`);
+  const { authority } = await assemble(root, { callTool: gateService().callTool }, env);
+  assert.deepEqual(await authority.review.approve(approveInput), { optIn: "1" });
+});
