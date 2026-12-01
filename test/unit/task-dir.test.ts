@@ -276,3 +276,39 @@ test("creating a task while its plain directory already exists (an intake made i
   assert.equal(stateTask(root, "intake-first").artifacts.intent, `${TASKS_REL}/intake-first/intent.md`);
   assert.deepEqual(tasksOf(root), ["intake-first"]);
 }));
+
+test("an intent written to the plain <id> directory, as an agent could before the stamp, is adopted by the gate check", withProject(async ({ root, run }) => {
+  assert.equal(run("state.mjs", ["task", "create", "guessed", "--title", "Guessed path"]).status, 0);
+  const recorded = stateTask(root, "guessed").artifacts.intent;
+  const stamped = recorded.split("/")[3];
+  assert.notEqual(stamped, "guessed");
+  mkdirSync(join(root, TASKS_REL, "guessed"), { recursive: true });
+  writeFileSync(join(root, TASKS_REL, "guessed", "intent.md"), INTENT);
+
+  const checked = run("gate-check.mjs", ["guessed", "--gate", "G0_confirm"]);
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  assert.equal(readFileSync(join(root, recorded), "utf8"), INTENT, "the file now lives where state records it");
+  assert.deepEqual(tasksOf(root), [stamped], "the plain directory is gone once it is empty");
+}));
+
+test("adoption never overwrites a recorded artifact and leaves a plain directory that still holds other files", async () => {
+  const { adoptMisplacedArtifact } = await taskDirs();
+  const root = scratch();
+  try {
+    const recordedRel = `${TASKS_REL}/20260102-0304-t1/intent.md`;
+    mkdirSync(join(root, TASKS_REL, "20260102-0304-t1"), { recursive: true });
+    mkdirSync(join(root, TASKS_REL, "t1"), { recursive: true });
+    writeFileSync(join(root, recordedRel), "recorded");
+    writeFileSync(join(root, TASKS_REL, "t1", "intent.md"), "plain");
+    assert.equal(adoptMisplacedArtifact(root, "t1", recordedRel), false);
+    assert.equal(readFileSync(join(root, recordedRel), "utf8"), "recorded");
+    writeFileSync(join(root, TASKS_REL, "t1", "notes.txt"), "keep");
+    const designRel = `${TASKS_REL}/20260102-0304-t1/design.md`;
+    writeFileSync(join(root, TASKS_REL, "t1", "design.md"), "design");
+    assert.equal(adoptMisplacedArtifact(root, "t1", designRel), true);
+    assert.equal(readFileSync(join(root, designRel), "utf8"), "design");
+    assert.deepEqual(readdirSync(join(root, TASKS_REL, "t1")).sort(), ["intent.md", "notes.txt"]);
+    assert.equal(adoptMisplacedArtifact(root, "t1", `${TASKS_REL}/t1/intent.md`), false, "an old-style recorded path has no twin");
+    assert.equal(adoptMisplacedArtifact(root, "other", recordedRel), false, "another task's directory is never touched");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

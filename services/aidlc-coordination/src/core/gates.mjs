@@ -15,6 +15,7 @@ import { isLegacyG2Wait } from "./migrate.mjs";
 import { nextAction } from "./next-action.mjs";
 import { audited, ownEntry, phaseGate, terminal } from "./shared.mjs";
 import { combinedConfirmationApplies, isSmallTrack, smallChangeExceededDiagnostics, smallTrackConfirmDiagnostics } from "./small-change.mjs";
+import { adoptMisplacedArtifact } from "./task-dir.mjs";
 import { validateState } from "./validate.mjs";
 
 const INTENT_HEADINGS = Object.freeze(["## 📋 Problem", "## 🗺️ Affected areas", "## 💭 Assumptions", "## ❓ Open questions", "## 🎯 Scope"]);
@@ -207,6 +208,7 @@ const artifactDiagnostics = (root, task, names) => names.flatMap((name) => {
   const path = task.artifacts[name];
   if (!path) return [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_REFERENCE, `${name} artifact is not referenced`)];
   try {
+    adoptMisplacedArtifact(root, task.id, path);
     return existsSync(safeArtifactTarget(root, path))
       ? []
       : [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_MISSING, `${path} does not exist`)];

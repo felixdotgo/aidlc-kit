@@ -2,10 +2,10 @@
  * Responsibility: find the directory of one task under `.agents/data/tasks/` (`<id>` or `<stamp>-<id>`).
  * Reads directory names only; every path built from a task id goes through here so a task never gets a second directory.
  */
-import { lstatSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { ID_PATTERN } from "../constants/index.mjs";
-import { TASK_DATA_REL, TASK_DIR_STAMP_PATTERN, TASK_RUNTIME_DIR, taskDirName, taskIdOfDirName } from "./paths.mjs";
+import { TASK_DATA_REL, TASK_DIR_STAMP_PATTERN, TASK_RUNTIME_DIR, isTaskDirOf, taskDirName, taskIdOfDirName } from "./paths.mjs";
 
 const ENOENT = "ENOENT";
 
@@ -58,4 +58,33 @@ export const newTaskDirName = (root, id, stamp, takenDirNames = []) => {
   if (lowerTaken.has(stamped.toLowerCase()) || entryExists(join(tasksRoot(root), stamped))) return undefined;
   if (entryExists(join(tasksRoot(root), id)) && !lowerTaken.has(id.toLowerCase())) return undefined;
   return stamped;
+};
+
+/** Segments of a project-relative artifact path: `.agents`, `data`, `tasks`, `<dir>`, `<file>`. */
+const ARTIFACT_PATH_SEGMENTS = 5;
+const ARTIFACT_DIR_SEGMENT = 3;
+
+/**
+ * An agent that builds an artifact path from the task id, as it could before folders carried a time prefix, writes into
+ * `tasks/<id>/` although state records `tasks/<stamp>-<id>/`. When the recorded file is missing and that plain twin is a
+ * regular file in a real directory, move it to the recorded place and drop the plain directory if it is then empty, so the
+ * gate passes as it used to and the task keeps one directory. Returns true when a file was moved; never overwrites.
+ */
+export const adoptMisplacedArtifact = (root, taskId, recordedRel) => {
+  const parts = String(recordedRel).split("/");
+  if (parts.length !== ARTIFACT_PATH_SEGMENTS || !recordedRel.startsWith(`${TASK_DATA_REL}/`)) return false;
+  const [dir, file] = parts.slice(ARTIFACT_DIR_SEGMENT);
+  if (dir === taskId || !isTaskDirOf(dir, taskId)) return false;
+  const recorded = join(tasksRoot(root), dir, file);
+  const plainDir = join(tasksRoot(root), taskId);
+  const twin = join(plainDir, file);
+  try {
+    if (entryExists(recorded) || !lstatSync(plainDir).isDirectory() || !lstatSync(twin).isFile()) return false;
+    mkdirSync(dirname(recorded), { recursive: true });
+    renameSync(twin, recorded);
+  } catch {
+    return false; /* nothing to adopt, or it cannot be moved: the gate reports the artifact as missing */
+  }
+  try { rmdirSync(plainDir); } catch { /* still holds other files */ }
+  return true;
 };
