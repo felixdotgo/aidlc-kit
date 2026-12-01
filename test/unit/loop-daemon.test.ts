@@ -169,6 +169,22 @@ test("daemonLoop backs off a failing task, stamps task ids on run events, and fo
   assert.ok(events.some((event) => event.type === "daemon_turn" && event.status === "gate" && event.taskId === "t1"));
 });
 
+test("daemonLoop backs off a run that ends paused while the task stays actionable", async () => {
+  const { daemonLoop } = await load();
+  const stop = new AbortController();
+  let clock = 0;
+  let polls = 0;
+  let turns = 0;
+  const listActionable = async () => {
+    polls += 1;
+    if (polls === 3) stop.abort();
+    return [{ id: "t1" }];
+  };
+  const turn = async () => { turns += 1; return { status: "paused", reason: "turn limit reached" }; };
+  await daemonLoop({ poll: 10, signal: stop.signal, onEvent: () => {}, now: () => clock, turn, listActionable });
+  assert.equal(turns, 1, "second poll is skipped while backing off");
+});
+
 /** Mirror of the dashboard's `daemonHealth` reduction (src/task-ui.ts): a turn
  * error stays open until a `daemon_turn` for the task or a `daemon_poll` that no
  * longer lists it; a poll error stays open until the next `daemon_poll`. */
