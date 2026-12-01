@@ -20,8 +20,8 @@ export const PROVIDERS = Object.freeze(Object.values(PROVIDER));
 
 /** Grace between SIGTERM and SIGKILL when a turn's agent process is stopped. */
 export const SIGKILL_GRACE_MS = 1000;
-/** Largest prompt (UTF-8 bytes) the opencode command line carries: Linux MAX_ARG_STRLEN is 131072 bytes per argv element. */
-export const OPENCODE_PROMPT_MAX_BYTES = 131072 - 1024;
+/** Largest prompt (UTF-8 bytes) the opencode command line carries: Linux MAX_ARG_STRLEN is 131072 bytes per argv element, NUL included. */
+export const OPENCODE_PROMPT_MAX_BYTES = 131072 - 1;
 /** Longest a `docker build` of a worker image may run (it downloads the base image and the agent CLI). */
 export const WORKER_IMAGE_BUILD_TIMEOUT_MS = 15 * 60 * 1000;
 

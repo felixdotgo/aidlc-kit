@@ -188,7 +188,7 @@ function outputStop(record, action, gateView) { return { taskId: record.taskId, 
  * additionally cancels the in-flight agent turn. Either way the run ends as
  * `stopped` (the canonical task is NOT paused) and a later resume continues
  * from fresh canonical nextAction. A failure observed while stopping is a
- * shutdown side effect (a terminal Ctrl-C also reaches the agent child), not a
+ * shutdown side effect (the cancelled agent turn ends abnormally), not a
  * transport failure, so it never pauses the task.
  */
 /** Next step the loop takes after a turn outcome. */
@@ -538,7 +538,7 @@ function endAtAction({ root, taskId, record }, current, kind) {
  * additionally cancels the in-flight agent turn. Either way the run ends as
  * `stopped` (the canonical task is NOT paused) and a later resume continues
  * from fresh canonical nextAction. A failure observed while stopping is a
- * shutdown side effect (a terminal Ctrl-C also reaches the agent child), not a
+ * shutdown side effect (the cancelled agent turn ends abnormally), not a
  * transport failure, so it never pauses the task.
  */
 export async function runLoop({

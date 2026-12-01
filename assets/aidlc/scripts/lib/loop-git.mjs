@@ -22,6 +22,10 @@ const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,240}$/;
 function git(root, ...args) {
   return execGit(root, args, { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
+/** Push with the project's hooks enabled, as before: `pre-push` is where Git LFS uploads the objects a push refers to. */
+function gitPush(root, remote, refspec) {
+  return execGit(root, ["push", remote, refspec], { hooks: true, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
 function validId(value, label) {
   if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`);
   return value;
@@ -185,7 +189,7 @@ export function createLeadGitHandoff({ root: inputRoot, integrationBranch, remot
       if (!verified.valid) throw new Error(`Git artifact verification failed: ${verified.reason}`);
       const before = syncCurrent();
       if (ancestor(root, verified.commitSha, before)) {
-        try { git(root, "push", remote, `HEAD:refs/heads/${integrationBranch}`); }
+        try { gitPush(root, remote, `HEAD:refs/heads/${integrationBranch}`); }
         catch (error) { throw new Error(`Integrated locally at ${before}, but remote push failed: ${error.message}`); }
         return { integrated: false, alreadyIntegrated: true, commitSha: verified.commitSha, integrationCommit: before, changedPaths: verified.changedPaths };
       }
@@ -196,7 +200,7 @@ export function createLeadGitHandoff({ root: inputRoot, integrationBranch, remot
         throw new Error(`Git integration conflict or failure: ${error.message}`);
       }
       const integrationCommit = current();
-      try { git(root, "push", remote, `HEAD:refs/heads/${integrationBranch}`); }
+      try { gitPush(root, remote, `HEAD:refs/heads/${integrationBranch}`); }
       catch (error) { throw new Error(`Integrated locally at ${integrationCommit}, but remote push failed: ${error.message}`); }
       return { integrated: true, alreadyIntegrated: false, commitSha: verified.commitSha, integrationCommit, changedPaths: verified.changedPaths };
     }
@@ -246,7 +250,7 @@ export function createWorkerGitHandoff({ root: inputRoot, worktreesRoot: inputWo
       if (commitSha === base) throw new Error("Worker produced no commit");
       const changed = changedPaths(workspace.root, base, commitSha);
       checkScope(changed, ownedPaths);
-      git(workspace.root, "push", remote, `HEAD:refs/heads/${branch}`);
+      gitPush(workspace.root, remote, `HEAD:refs/heads/${branch}`);
       return { commitSha, changedPaths: changed };
     },
     async discard({ workspace }) {

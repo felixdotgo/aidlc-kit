@@ -69,6 +69,8 @@ const FLAG_PREFIX = "--";
 /** Arguments after `loop-entry.mjs <action>` for the actions that parse their own switches. */
 const ACTION_ARGV_OFFSET = 3;
 const SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM"];
+/** Sent when the terminal closes; it used to end the agent too, which now runs in its own process group. */
+const HANGUP_SIGNAL = "SIGHUP";
 /** The third shutdown signal must not hang: every cleanup command is bounded by this. */
 const FORCE_EXIT_COMMAND_TIMEOUT_MS = 3000;
 const WINDOWS_PLATFORM = "win32";
@@ -294,6 +296,14 @@ function installShutdownHandlers() {
     }
   };
   for (const name of SHUTDOWN_SIGNALS) process.on(name, onSignal);
+  // A closed terminal ended the daemon and its agent together; keep that by taking the children down before exiting.
+  if (process.platform !== WINDOWS_PLATFORM) {
+    process.on(HANGUP_SIGNAL, () => {
+      killChildProcessGroups();
+      removeWorkerContainers();
+      process.exit(EXIT_CODE.INTERRUPTED);
+    });
+  }
   return { stop: stop.signal, cancel: cancel.signal };
 }
 

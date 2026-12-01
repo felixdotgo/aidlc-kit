@@ -157,3 +157,12 @@ test("the insecure-http opt-in reaches the lead env and every lifecycle child, a
   const { authority } = await assemble(root, { callTool: gateService().callTool }, env);
   assert.deepEqual(await authority.review.approve(approveInput), { optIn: "1" });
 });
+
+test("a raised HTTP timeout extends only the approval bound; lead commands keep theirs", async (t) => {
+  const slow = "setTimeout(() => console.log(JSON.stringify({ ok: true })), 900);\n";
+  const env = { ...fleetEnv, AIDLC_MCP_TIMEOUT_MS: "1000" };
+  const approving = await assemble(fixture(t, slow), { leadCommandTimeoutMs: 300, callTool: gateService().callTool }, env);
+  assert.deepEqual(await approving.authority.review.approve(approveInput), { ok: true });
+  const commanding = await assemble(fixture(t, slow), { leadCommandTimeoutMs: 300 }, env);
+  await assert.rejects(() => commanding.authority.review.feedback(feedback), /Lead command timed out after 300 ms and was killed/);
+});

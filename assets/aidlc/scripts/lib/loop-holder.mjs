@@ -14,10 +14,10 @@
 // Reclaims, heartbeats, and releases are serialized by `<path>.guard`.
 import { randomUUID } from "node:crypto";
 import {
-  closeSync, constants as fsConstants, copyFileSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync,
+  closeSync, constants as fsConstants, copyFileSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { writeAtomic } from "./fs-safe.mjs";
 import { HOLDER_ERROR_CODE, HOLDER_KIND, LEASE_STATE, LOOP_EVENT } from "./constants/index.mjs";
 
@@ -164,6 +164,18 @@ function guardLive(path, now) {
 /** Infix of the name a stale guard is moved to while it is being taken over. */
 const GUARD_MOVED_ASIDE_INFIX = ".stale.";
 
+/** Remove moved-aside guards a crashed contender left next to `guard`; anything older than the staleness bound is abandoned. */
+export function sweepMovedAsideGuards(guard, now = Date.now()) {
+  const prefix = `${basename(guard)}${GUARD_MOVED_ASIDE_INFIX}`;
+  let names;
+  try { names = readdirSync(dirname(guard)); } catch { return; }
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const path = join(dirname(guard), name);
+    try { if (now - lstatSync(path).mtimeMs >= GUARD_STALE_MS) unlinkSync(path); } catch { /* gone, or not ours to remove */ }
+  }
+}
+
 /** Take over a guard judged stale (`observed` is what `readGuard` saw). Returns true when this caller removed that exact guard.
  * The guard is renamed aside atomically and only then re-judged, so a guard a faster contender created in between is never
  * removed: it is put back (never over a newer one) and this caller loses. Mirrors `takeOverStaleLock` in core/lock.mjs. */
@@ -173,7 +185,8 @@ export function takeOverStaleGuard(guard, observed) {
   catch (error) { if (error?.code === "ENOENT") return false; throw error; }
   const moved = guardLive(aside, Date.now());
   const won = moved !== null && !moved.live && moved.token === observed.token;
-  if (!won) {
+  // Only a live guard is put back: a stale one of another owner is abandoned either way.
+  if (!won && moved?.live) {
     try { linkSync(aside, guard); }
     catch (error) {
       if (error?.code !== "EEXIST") { try { copyFileSync(aside, guard, fsConstants.COPYFILE_EXCL); } catch { /* a newer guard exists or copying is impossible */ } }
@@ -202,6 +215,7 @@ export function withHolderGuard(path, action, { waitMs = GUARD_WAIT_MS } = {}) {
       if (!observed) continue;
       if (!observed.live) {
         takeOverStaleGuard(guard, observed);
+        sweepMovedAsideGuards(guard);
         continue;
       }
       if (Date.now() >= deadline) throw new Error(`Timed out waiting for holder guard ${guard}; if no loop process is running, run: ${CLEAR_STALE_COMMAND}`);

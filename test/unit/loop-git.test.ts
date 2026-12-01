@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -326,16 +326,17 @@ test("worker commit succeeds without running project git hooks", async (t) => {
 
 test("git runs with a minimal environment", async (t) => {
   const { execGit, gitEnv } = await loadLocal();
-  const kept = { Path: "/bin", HOME: "/home/x", LC_ALL: "C", SSH_AUTH_SOCK: "/s", GIT_SSH_COMMAND: "ssh -v", GH_TOKEN: "t", GNUPGHOME: "/g" };
-  const dropped = {
-    GIT_DIR: "/elsewhere", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/hooks",
-    AIDLC_TEST_SECRET: "1", ANTHROPIC_API_KEY: "k", AIDLC_FLEET_TOKEN: "f"
+  const kept = {
+    Path: "/bin", HOME: "/home/x", LC_ALL: "C", SSH_AUTH_SOCK: "/s", GIT_SSH_COMMAND: "ssh -v", GH_TOKEN: "t", CI_JOB_TOKEN: "c",
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "url.https://x/.insteadOf", GIT_CONFIG_VALUE_0: "https://y/", UNRELATED: "1"
   };
+  const dropped = { GIT_DIR: "/elsewhere", git_work_tree: "/w", ANTHROPIC_API_KEY: "k", AIDLC_FLEET_TOKEN: "f", OPENAI_API_KEY: "o" };
   assert.deepEqual(gitEnv({ ...kept, ...dropped }), kept);
   const { parent } = fixture(t);
-  process.env.AIDLC_TEST_SECRET = "1";
-  t.after(() => { delete process.env.AIDLC_TEST_SECRET; });
-  const seen = execGit(parent, ["-c", "alias.leak=!echo \"[$AIDLC_TEST_SECRET]\"", "leak"], { encoding: "utf8" }).trim();
+  const prior = process.env.OPENCODE_API_KEY;
+  process.env.OPENCODE_API_KEY = "1";
+  t.after(() => { if (prior === undefined) delete process.env.OPENCODE_API_KEY; else process.env.OPENCODE_API_KEY = prior; });
+  const seen = execGit(parent, ["-c", "alias.leak=!echo \"[$OPENCODE_API_KEY]\"", "leak"], { encoding: "utf8" }).trim();
   assert.equal(seen, "[]");
 });
 
@@ -354,4 +355,21 @@ test("lead currentCommit fetches the integration branch once", { skip: process.p
   await createLeadGitHandoff({ root: lead, integrationBranch: "feature" }).currentCommit();
   const fetches = readFileSync(log, "utf8").split("\n").filter((line) => / fetch /.test(line));
   assert.equal(fetches.length, 1);
+});
+
+test("pushes keep the project's hooks, which is where Git LFS uploads its objects", async (t) => {
+  const { parent, worker } = fixture(t);
+  const { createLeadGitHandoff, createWorkerGitHandoff } = await load();
+  const marker = join(parent, "pre-push-ran");
+  const hook = join(worker, ".git", "hooks", "pre-push");
+  writeFileSync(hook, `#!/bin/sh\ntouch "${marker}"\nexit 0\n`);
+  chmodSync(hook, 0o755);
+  const leadHandoff = createLeadGitHandoff({ root: join(parent, "lead"), integrationBranch: "feature" });
+  const workerHandoff = createWorkerGitHandoff({ root: worker, worktreesRoot: join(parent, "worktrees") });
+  const artifact = await leadHandoff.prepare({ taskId: "task-p", item: { id: "T1", ownedPaths: ["a.txt"], agent: "codex" } });
+  const job = { ...artifact, taskId: "task-p", itemId: "T1", assignmentId: "job-p" };
+  const workspace = await workerHandoff.prepare(job);
+  writeFileSync(join(workspace.root, "a.txt"), "worker\n");
+  await workerHandoff.finish({ job, workspace, result: { resultText: "Done\nAI-DLC-COMMIT: docs(ui): add proposal\nAI-DLC-ITEM-COMPLETE\n" } });
+  assert.equal(existsSync(marker), true);
 });

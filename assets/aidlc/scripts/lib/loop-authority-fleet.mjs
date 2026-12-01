@@ -162,7 +162,7 @@ export async function assembleFleetAuthority({
     const claim = await repository.claimLead({ taskId, leaseMs: LEAD_CLAIM_LEASE_MS });
     const childEnv = { ...leadEnv, [ENV.AIDLC_FLEET_LEAD_EPOCH]: String(claim.epoch), [ENV.AIDLC_FLEET_LEAD_OWNER_TOKEN]: repository.leadOwnerToken() };
     try {
-      const options = { cwd: root, encoding: "utf8", env: childEnv, timeout: approveTimeoutMs, killSignal: "SIGKILL", maxBuffer: LEAD_COMMAND_MAX_BUFFER };
+      const options = { cwd: root, encoding: "utf8", env: childEnv, timeout: leadCommandTimeoutMs, killSignal: "SIGKILL", maxBuffer: LEAD_COMMAND_MAX_BUFFER };
       const { stdout } = await execLead(process.execPath, [remoteState, ...args], options);
       return JSON.parse(stdout);
     } catch (error) {
@@ -223,7 +223,7 @@ export async function assembleFleetAuthority({
     const args = [remoteState, "gate", "approve", taskId, "--snapshot", snapshot.id, "--source", source];
     try {
       const childEnv = { ...leadEnv, [ENV.AIDLC_FLEET_REVIEWER_TOKEN]: reviewerToken };
-      return JSON.parse(execFileSync(process.execPath, args, { cwd: root, ...EXEC_OPTIONS, env: childEnv, timeout: leadCommandTimeoutMs, killSignal: "SIGKILL" }));
+      return JSON.parse(execFileSync(process.execPath, args, { cwd: root, ...EXEC_OPTIONS, env: childEnv, timeout: approveTimeoutMs, killSignal: "SIGKILL" }));
     } catch (error) {
       if (error?.code === TIMED_OUT_CODE) throw new Error(leadCommandTimeoutMessage(["gate", "approve", taskId], approveTimeoutMs));
       throw stateError(error);

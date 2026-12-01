@@ -1,6 +1,6 @@
 /** Git access of the local worker batch: run git in a checkout, list changed paths, and require a clean integration checkout. */
 import { execFileSync } from "node:child_process";
-import { COMMAND_TIMEOUT_MS } from "./constants/index.mjs";
+import { COMMAND_TIMEOUT_MS, ENV } from "./constants/index.mjs";
 
 /** Workflow state and assignment records are lead-owned; their updates must not block integrating code-only commits. */
 const WORKFLOW_DATA_PREFIX = ".agents/data/";
@@ -10,44 +10,36 @@ const PORCELAIN_PREFIX_LENGTH = 3;
 /** Git config that disables every project hook: the loop commits and merges on an agent's behalf, never running repository code. */
 export const GIT_NO_HOOKS_ARGS = Object.freeze(["-c", "core.hooksPath=/dev/null"]);
 /**
- * Parent environment variables git may need, lower-cased because Windows names are case-insensitive (`Path`):
- * search path, identity, locale, temp dirs, transport, and what credential helpers and commit signing read.
+ * Secrets of the workflow and of the agent providers: git never needs them, so its credential helpers, filters and
+ * aliases never see them. Everything else passes, because credential helpers, proxies, signing and CI token
+ * injection (`GIT_CONFIG_COUNT`, `CI_JOB_TOKEN`, ...) are driven by environment variables that cannot be listed.
  */
-const GIT_ENV_ALLOWLIST = new Set([
-  "path", "pathext", "home", "user", "logname", "lang", "language", "tmpdir", "temp", "tmp", "ld_library_path",
-  "systemroot", "windir", "comspec", "userprofile", "homedrive", "homepath", "appdata", "localappdata", "programdata",
-  "xdg_config_home", "xdg_cache_home", "xdg_data_home", "xdg_runtime_dir", "dbus_session_bus_address", "display", "wayland_display",
-  "ssh_auth_sock", "ssh_askpass", "gnupghome", "gpg_tty", "krb5ccname", "ssl_cert_file", "ssl_cert_dir",
-  "gh_token", "github_token", "gh_enterprise_token", "gh_host", "gh_config_dir",
-  "http_proxy", "https_proxy", "all_proxy", "no_proxy",
-]);
-/** Variable families passed by prefix: locale, git's own settings, and the credential helpers of Git Credential Manager and AWS. */
-const GIT_ENV_PREFIXES = Object.freeze(["lc_", "git_", "gcm_", "aws_"]);
-/** `GIT_*` variables that point git at another repository or inject configuration; never passed. */
+const GIT_ENV_SECRETS = new Set([
+  ENV.AIDLC_FLEET_TOKEN, ENV.AIDLC_FLEET_REVIEWER_TOKEN, ENV.AIDLC_FLEET_LEAD_OWNER_TOKEN, ENV.AIDLC_MCP_TOKEN,
+  ENV.MCP_FLEET_LEAD_TOKEN, ENV.MCP_FLEET_REVIEWER_TOKEN, ENV.MCP_FLEET_WORKER_TOKENS, ENV.MCP_STATE_AUTH_TOKEN, ENV.MCP_STATE_POSTGRES_URL,
+  ENV.ANTHROPIC_API_KEY, ENV.OPENAI_API_KEY, ENV.OPENCODE_API_KEY, ENV.JIRA_TOKEN, ENV.TRELLO_KEY, ENV.TRELLO_TOKEN,
+].map((name) => name.toLowerCase()));
+/** Variables that point git at another repository than the checkout it is run in; never passed. Names are lower-cased. */
 const GIT_ENV_REDIRECTING = new Set([
-  "git_dir", "git_work_tree", "git_index_file", "git_object_directory", "git_alternate_object_directories", "git_common_dir",
-  "git_namespace", "git_config_count", "git_config_parameters",
+  "git_dir", "git_work_tree", "git_index_file", "git_object_directory", "git_alternate_object_directories", "git_common_dir", "git_namespace",
 ]);
-const GIT_ENV_REDIRECTING_PREFIXES = Object.freeze(["git_config_key_", "git_config_value_"]);
 
-const gitEnvAllowed = (name) => {
-  const key = name.toLowerCase();
-  if (GIT_ENV_REDIRECTING.has(key) || GIT_ENV_REDIRECTING_PREFIXES.some((prefix) => key.startsWith(prefix))) return false;
-  return GIT_ENV_ALLOWLIST.has(key) || GIT_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
-};
-
-/** The minimal environment git runs with: the allowed variables of `parent`; provider keys and workflow tokens are dropped. */
+/** The environment git runs with: `parent` without the workflow and provider secrets and the repository-redirecting variables. */
 export function gitEnv(parent = process.env) {
   const env = {};
   for (const [name, value] of Object.entries(parent)) {
-    if (value !== undefined && gitEnvAllowed(name)) env[name] = value;
+    const key = name.toLowerCase();
+    if (value !== undefined && !GIT_ENV_SECRETS.has(key) && !GIT_ENV_REDIRECTING.has(key)) env[name] = value;
   }
   return env;
 }
 
-/** Run git (hooks disabled, minimal environment) in `root` with child-process `options`; returns what `execFileSync` returns. */
-export function execGit(root, args, options = {}) {
-  return execFileSync("git", [...GIT_NO_HOOKS_ARGS, ...args], { cwd: root, timeout: COMMAND_TIMEOUT_MS, ...options, env: gitEnv() });
+/**
+ * Run git (secrets withheld, hooks disabled) in `root` with child-process `options`; returns what `execFileSync` returns.
+ * `hooks: true` leaves the project's hooks enabled: pushes need it, because Git LFS uploads its objects from `pre-push`.
+ */
+export function execGit(root, args, { hooks = false, ...options } = {}) {
+  return execFileSync("git", [...(hooks ? [] : GIT_NO_HOOKS_ARGS), ...args], { cwd: root, timeout: COMMAND_TIMEOUT_MS, ...options, env: gitEnv() });
 }
 
 /** Run git in `root` and return stdout. */

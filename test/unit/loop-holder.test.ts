@@ -280,3 +280,20 @@ test("guard: two contenders racing for one stale guard, exactly one wins and nev
   assert.equal(JSON.parse(readFileSync(guard, "utf8")).token, "fresh");
   assert.deepEqual(readdirSync(dir), ["t1.lease.guard"]);
 }));
+
+test("moved-aside guards a crashed contender left behind are swept once they are stale", async (t) => {
+  const { sweepMovedAsideGuards } = await load();
+  const { mkdtempSync, rmSync, writeFileSync, existsSync, utimesSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "aidlc-guard-sweep-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const guard = join(dir, "daemon.json.guard");
+  const old = `${guard}.stale.123.old`, fresh = `${guard}.stale.123.fresh`, other = join(dir, "other.guard.stale.1.x");
+  for (const path of [old, fresh, other]) writeFileSync(path, "{}");
+  const past = new Date(Date.now() - 60000);
+  utimesSync(old, past, past);
+  utimesSync(other, past, past);
+  sweepMovedAsideGuards(guard);
+  assert.deepEqual([existsSync(old), existsSync(fresh), existsSync(other)], [false, true, true]);
+});

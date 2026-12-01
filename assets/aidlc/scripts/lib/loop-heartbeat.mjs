@@ -3,6 +3,8 @@ import { isTransportError } from "./mcp-client.mjs";
 
 /** Consecutive transient renewal failures tolerated before the turn is aborted. */
 export const HEARTBEAT_MAX_TRANSIENT_FAILURES = 3;
+/** Intervals the lease must still cover after a failed renewal: the wait for the next attempt plus that attempt's own duration. */
+const HEARTBEAT_ATTEMPT_INTERVALS = 2;
 
 /**
  * Whether a renewal failure is only a transport problem (connection failure, timeout, cut body).
@@ -24,7 +26,9 @@ export function startHeartbeat(renew, intervalMs, {
   let consecutive = 0;
   let lastRenewedAt = now();
   let pending = Promise.resolve();
-  const leaseNearlyExpired = () => Number.isFinite(leaseMs) && leaseMs - (now() - lastRenewedAt) < intervalMs;
+  // A transient failure is tolerated only while the lease, counted from when the last successful renewal was SENT, still
+  // covers the next attempt and its own duration (two intervals). Without a known lease nothing is tolerated, as before.
+  const leaseCoversAnotherAttempt = () => Number.isFinite(leaseMs) && leaseMs - (now() - lastRenewedAt) > HEARTBEAT_ATTEMPT_INTERVALS * intervalMs;
   const abort = (error) => {
     failure = error;
     onFailure?.(error);
@@ -33,13 +37,15 @@ export function startHeartbeat(renew, intervalMs, {
   const tick = async () => {
     // After an abort the lease is still renewed while the work winds down, as before; further failures change nothing.
     if (failure) { try { await renew(); } catch { /* already aborted */ } return; }
+    const sentAt = now();
     try {
       await renew();
       consecutive = 0;
-      lastRenewedAt = now();
+      lastRenewedAt = sentAt;
     } catch (error) {
       consecutive += 1;
-      if (!isTransientRenewalFailure(error) || consecutive >= HEARTBEAT_MAX_TRANSIENT_FAILURES || leaseNearlyExpired()) abort(error);
+      const tolerated = isTransientRenewalFailure(error) && consecutive < HEARTBEAT_MAX_TRANSIENT_FAILURES && leaseCoversAnotherAttempt();
+      if (!tolerated) abort(error);
     }
   };
   const timer = setIntervalFn(() => {

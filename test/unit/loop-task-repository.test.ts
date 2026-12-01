@@ -85,7 +85,9 @@ test("the local repository lists, reads and sets status through one data layer",
     const done = await repository.completeItem({ taskId: "build-active", itemId: "T2" });
     assert.equal(done.ok, true);
     assert.equal((await repository.readTask({ taskId: "build-active" })).task.tasks.find((item: any) => item.id === "T2").status, "done");
-    await repository.setStatus({ taskId: "clarify-active", status: "paused" }).catch((error: Error) => assert.match(error.message, /\S/));
+    // The lifecycle rule surfaces unchanged: a plain status change cannot pause an active task.
+    await assert.rejects(() => repository.setStatus({ taskId: "clarify-active", status: "paused" }), /Pausing an active task requires --mode audited/);
+    assert.equal((await repository.readTask({ taskId: "clarify-active" })).task.status, "active");
     assert.deepEqual(listTakenTaskIds(root).sort(), FIXTURES.map((task) => task.id).sort());
     assert.equal(listCanonicalTasks(root).length, FIXTURES.length);
   } finally { rmSync(root, { recursive: true, force: true }); }
