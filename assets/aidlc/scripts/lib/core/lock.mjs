@@ -3,7 +3,8 @@
  */
 import { randomUUID } from "node:crypto";
 import {
-  closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync
+  closeSync, constants, copyFileSync, existsSync, linkSync, mkdirSync, openSync,
+  readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync
 } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -36,6 +37,8 @@ export const pidScope = () => {
   }
 };
 
+const stringOrAbsent = (value) => typeof value === "string" ? value : NO_LOCK_HOST;
+
 const sleep = (milliseconds) => {
   if (milliseconds > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 };
@@ -43,14 +46,10 @@ const sleep = (milliseconds) => {
 const lockRecord = (path) => {
   try {
     const value = JSON.parse(readFileSync(path, "utf8"));
-    return typeof value.token === "string"
-      && Number.isInteger(value.pid)
-      && value.pid > 0
-      && Number.isFinite(value.createdAt)
-      && (value.host === NO_LOCK_HOST || typeof value.host === "string")
-      && (value.scope === undefined || typeof value.scope === "string")
-      ? value
-      : undefined;
+    const readable = typeof value.token === "string" && Number.isInteger(value.pid) && value.pid > 0 && Number.isFinite(value.createdAt);
+    if (!readable) return undefined;
+    // `host` and `scope` only ever shorten the wait: a value of another type counts as absent, so the age rule still applies.
+    return { ...value, host: stringOrAbsent(value.host), scope: stringOrAbsent(value.scope) };
   } catch {
     return undefined; /* intentional: unreadable record is treated as absent */
   }
@@ -111,8 +110,16 @@ export const takeOverStaleLock = (path, stale) => {
   if (!won) {
     try {
       linkSync(aside, path);
-    } catch {
-      /* intentional: a newer lock already exists; never clobber it */
+    } catch (error) {
+      // EEXIST: a newer lock already exists and must not be clobbered. Anything else means this filesystem has no
+      // hard links: put the lock back with an exclusive copy, which also refuses to overwrite.
+      if (error?.code !== "EEXIST") {
+        try {
+          copyFileSync(aside, path, constants.COPYFILE_EXCL);
+        } catch {
+          /* intentional: a newer lock exists, or the copy is impossible; the moved file is removed below */
+        }
+      }
     }
   }
   try {

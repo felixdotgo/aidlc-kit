@@ -13,7 +13,8 @@ const MCP_TIMEOUT_MAX_MS = 600000;
 export const ALLOW_INSECURE_HTTP_ENV = "AIDLC_FLEET_ALLOW_INSECURE_HTTP";
 const ALLOW_INSECURE_HTTP_VALUE = "1";
 const HTTP_PROTOCOL = "http:";
-const LOOPBACK_HOST_NAMES = Object.freeze(["localhost", "[::1]"]);
+/** Host names that reach this machine only; `URL` writes the IPv4-mapped loopback address as `[::ffff:7f00:1]`. */
+const LOOPBACK_HOST_NAMES = Object.freeze(["localhost", "localhost.", "[::1]", "0.0.0.0", "[::ffff:7f00:1]"]);
 const LOOPBACK_IPV4_PATTERN = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
 /** Largest response body read from the service: far above a full state document (a few KB per task), far below memory risk. */

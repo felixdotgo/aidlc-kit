@@ -334,7 +334,7 @@ test("fleet token is refused over plain http to a remote host and nothing is sen
 
 test("loopback http hosts keep working and the opt-out variable allows other http hosts", async () => {
   await withInsecureEnv(undefined, async () => {
-    for (const host of ["localhost", "127.0.0.1", "127.8.9.10", "[::1]"]) {
+    for (const host of ["localhost", "localhost.", "127.0.0.1", "127.8.9.10", "[::1]", "0.0.0.0", "[::ffff:127.0.0.1]"]) {
       const { seen, fetchImpl } = answering();
       await callRemoteTool({ url: `http://${host}:8080/mcp`, token: "secret" }, "state_get", {}, fetchImpl);
       assert.equal(seen.length, 1, host);

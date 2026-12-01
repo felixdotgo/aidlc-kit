@@ -19,8 +19,6 @@ interface Manifest {
 }
 
 const MANIFEST_SCRIPT = "scripts/core-manifest.mjs";
-const SYNC_SCRIPT = "scripts/sync-core.mjs";
-const SYNC_MESSAGE = "synced lifecycle core\n";
 const EXIT_OK = 0;
 const SERVICE_SRC = "services/aidlc-coordination/src";
 const LIB = "assets/aidlc/scripts/lib";
@@ -60,17 +58,20 @@ test("the repository root is resolved from the script, not the working directory
   assert.equal(manifest.REPO_ROOT, repoPath("."));
 });
 
-test("sync-core run from another directory succeeds and leaves the copies unchanged", () => {
-  const targets = manifest.CORE_COPIES.map((entry) => repoPath(entry.to));
-  const before = targets.map(fingerprint);
-  const elsewhere = mkdtempSync(join(tmpdir(), "aidlc-sync-core-"));
+test("the copy works from another working directory and reproduces every source in the target", () => {
+  // The copy goes to a temporary target: copying into the repository while other test files read it would race.
+  const elsewhere = mkdtempSync(join(tmpdir(), "aidlc-sync-core-cwd-"));
+  const target = mkdtempSync(join(tmpdir(), "aidlc-sync-core-target-"));
+  const script = `import { copyCore } from ${JSON.stringify(pathToFileURL(repoPath(MANIFEST_SCRIPT)).href)}; copyCore(${JSON.stringify(target)});`;
   try {
-    const result = spawnSync(process.execPath, [repoPath(SYNC_SCRIPT)], { cwd: elsewhere, encoding: "utf8" });
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: elsewhere, encoding: "utf8" });
     assert.equal(result.status, EXIT_OK, result.stderr);
-    assert.equal(result.stdout, SYNC_MESSAGE);
-    assert.deepEqual(readdirSync(elsewhere), []);
+    assert.deepEqual(readdirSync(elsewhere), [], "nothing is written relative to the working directory");
+    for (const entry of manifest.CORE_COPIES) {
+      assert.deepEqual(fingerprint(join(target, entry.to)).map((line) => line.replace(target, "")), fingerprint(repoPath(entry.from)).map((line) => line.replace(repoPath(entry.from), `/${entry.to}`)), entry.to);
+    }
   } finally {
     rmSync(elsewhere, { recursive: true, force: true });
+    rmSync(target, { recursive: true, force: true });
   }
-  assert.deepEqual(targets.map(fingerprint), before);
 });

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { effectiveClaimState } from "./claims.mjs";
 import { writeAtomic } from "./fs-safe.mjs";
 import { acquireStateLock, loadState, loadTask } from "./store.mjs";
@@ -7,6 +8,9 @@ import { acquireHolder, describeHolder } from "./loop-holder.mjs";
 import { resolveTaskRuntimeRead, taskRuntimePath } from "./task-runtime.mjs";
 import { migrateTaskRuntime } from "./task-runtime-migrate.mjs";
 import { CLAIM_EFFECTIVE_STATE, CLAIM_LEASE_MS, CLAIM_STATUS, CLAIM_STATUSES, HOLDER_KIND, ID_PATTERN, ITEM_STATUS, PHASE, TASK_STATUS } from "./constants/index.mjs";
+
+/** Directory every installed project has; its absence means the root is wrong. */
+const PROJECT_MARKER_DIR = ".agents";
 
 const ASSIGNMENT_FILE_MODE = 0o600;
 const states = new Set(CLAIM_STATUSES);
@@ -111,6 +115,8 @@ function notLeased(taskId, assignmentId, item, suffix = "") {
 
 /** The canonical task as `state.mjs task show` reports it, read in-process under the state lock the CLI read takes. */
 function canonical(root, taskId) {
+  // Taking the lock creates the state directory, so a wrong root is refused first, with the message the CLI gives for it.
+  if (!existsSync(join(root, PROJECT_MARKER_DIR))) throw new Error(`Explicit project root must contain ${PROJECT_MARKER_DIR}: ${root}`);
   const release = acquireStateLock(root);
   let task;
   try {

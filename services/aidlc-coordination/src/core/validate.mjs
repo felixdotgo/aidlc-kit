@@ -21,10 +21,6 @@ const PATH_SEPARATOR = process.platform === "win32" ? "\\" : "/";
 const TASK_ARTIFACT_ROOT_SEGMENTS = [".agents", "data", "tasks"];
 
 const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-/** A string with at least one character. Whitespace-only text stays valid, as it was when these fields were only checked for truthiness. */
-const nonEmptyString = (value) => typeof value === "string" && value !== "";
-/** True for a value that is present but not a string. A missing or null field stays valid: older or hand-edited state may lack it. */
-const presentNonString = (value) => value !== undefined && value !== null && typeof value !== "string";
 
 /** Validate one lesson record of task `taskId`. */
 export const validateLesson = (taskId, lesson) => {
@@ -54,11 +50,7 @@ const assertTaskIdentity = (id, task) => {
     || !Array.isArray(task.evidence)
     || (task.lessons !== undefined && !Array.isArray(task.lessons));
   if (invalidCollections) throw new Error(`Invalid task collections: ${id}`);
-  // Later code calls string methods on these fields (trim, localeCompare), so a present value of another type must stop here.
-  const invalidFields = !nonEmptyString(task.title)
-    || presentNonString(task.createdAt)
-    || presentNonString(task.updatedAt)
-    || presentNonString(task.branch)
+  const invalidFields = !task.title
     || !TASK_TYPES.includes(task.type)
     || !TASK_STATUSES.includes(task.status)
     || (task.phase === PHASE.DONE) !== (task.status === TASK_STATUS.DONE);
@@ -70,8 +62,8 @@ const assertTaskIdentity = (id, task) => {
 };
 
 const invalidDecision = (item) => {
-  return !nonEmptyString(item.id)
-    || !nonEmptyString(item.label)
+  return !item.id
+    || !item.label
     || !DECISION_STATUSES.includes(item.status)
     || (item.status === DECISION_STATUS.CHANGED && !item.resolution);
 };
@@ -89,7 +81,7 @@ const invalidEvidence = (item) => {
 const assertTaskWork = (id, task) => {
   if (task.decisions.some(invalidDecision)) throw new Error(`Invalid decisions: ${id}`);
   if (task.featureId !== undefined && !ID_PATTERN.test(task.featureId)) throw new Error(`Invalid feature id: ${id}`);
-  if (task.tasks.some((item) => !nonEmptyString(item.id) || !nonEmptyString(item.label) || !ITEM_STATUSES.includes(item.status))) {
+  if (task.tasks.some((item) => !item.id || !item.label || !ITEM_STATUSES.includes(item.status))) {
     throw new Error(`Invalid execution tasks: ${id}`);
   }
   readyTaskItems(task);
@@ -163,11 +155,8 @@ const unsafeArtifactPath = (path) => {
 };
 
 const assertTaskArtifacts = (id, task) => {
-  const recorded = task.artifacts !== undefined && task.artifacts !== null;
-  if (recorded && !isPlainObject(task.artifacts)) throw new Error(`Invalid artifact path for ${id}: ${String(task.artifacts)}`);
   for (const path of Object.values(task.artifacts ?? {})) {
-    if (path === undefined || path === null || path === "") continue;
-    if (typeof path !== "string" || unsafeArtifactPath(path)) throw new Error(`Invalid artifact path for ${id}: ${String(path)}`);
+    if (path && unsafeArtifactPath(path)) throw new Error(`Invalid artifact path for ${id}: ${path}`);
   }
 };
 

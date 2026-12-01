@@ -123,3 +123,19 @@ test("stdin options are rejected where they make no sense, with the existing mes
     assert.match(errorOf(cli("state.mjs", approve)).message, /--source is required$/, "the option is still required when no stdin flag is given");
   });
 });
+
+test("assignment claim from a directory that is not a project says so and creates nothing", async () => {
+  const { existsSync, readdirSync } = await import("node:fs");
+  const notProject = mkdtempSync(join(tmpdir(), "aidlc-not-a-project-"));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith(ENV_PREFIX_TO_DROP)));
+  try {
+    for (const root of [notProject, join(notProject, "missing")]) {
+      const result = spawnSync(process.execPath, [join(SCRIPTS, "assignment.mjs"), "claim", TASK_ID, "A", "--worker", "w1", "--paths", "src/a", "--root", root], { cwd: notProject, encoding: "utf8", env });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Explicit project root must contain \.agents: /);
+      assert.doesNotMatch(result.stderr, /Unknown canonical task/);
+    }
+    assert.deepEqual(readdirSync(notProject), [], "no stray .agents directory is left behind");
+    assert.equal(existsSync(join(notProject, "missing")), false);
+  } finally { rmSync(notProject, { recursive: true, force: true }); }
+});

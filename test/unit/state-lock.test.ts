@@ -66,6 +66,18 @@ test("the same hostname alone does not prove a pid is dead: another pid namespac
   });
 });
 
+test("a lock record with an unexpected host or scope type still expires by age", async () => {
+  await withRoot(async (root, lockPath) => {
+    for (const extra of [{ host: null, scope: null }, { host: 5 }, { scope: {} }]) {
+      writeLock(lockPath, { token: "odd", pid: await deadPid(), createdAt: Date.now(), ...extra });
+      assert.throws(() => acquireStateLock(root, { timeoutMs: SHORT_TIMEOUT_MS }), /Timed out waiting for AI-DLC state lock after 300ms/);
+      writeLock(lockPath, { token: "odd", pid: await deadPid(), createdAt: Date.now() - OLD_AGE_MS, ...extra });
+      acquireStateLock(root, { timeoutMs: SHORT_TIMEOUT_MS })();
+      assert.equal(existsSync(lockPath), false, JSON.stringify(extra));
+    }
+  });
+});
+
 test("a dead-looking pid from another host is not taken before the age limit", async () => {
   await withRoot(async (root, lockPath) => {
     writeLock(lockPath, { token: "far", pid: await deadPid(), createdAt: Date.now(), host: `${hostname()}-other` });

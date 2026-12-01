@@ -372,26 +372,32 @@ test("setDecision keeps the id an agent wrote", () => {
   validateState(state);
 });
 
-test("validateState rejects a non-string where later code calls string methods, and accepts what it always accepted", () => {
-  const broken = (mutate: (task: any) => void): WorkflowState => {
+test("validateState keeps accepting every loosely typed record it accepted before", () => {
+  // State written by hand, by an older writer or by an agent in native-mutation mode can hold these values. A record
+  // that loaded before must keep loading: one rejected task would stop every command for every task.
+  const loose = (mutate: (task: any) => void): WorkflowState => {
     const state = emptyState();
     mutate(created(state, "t1"));
     return state;
   };
-  assert.throws(() => validateState(broken((task) => { task.title = 7; })), /Invalid task fields: t1/);
-  assert.throws(() => validateState(broken((task) => { task.updatedAt = 7; })), /Invalid task fields: t1/);
-  assert.throws(() => validateState(broken((task) => { task.createdAt = {}; })), /Invalid task fields: t1/);
-  assert.throws(() => validateState(broken((task) => { task.branch = {}; })), /Invalid task fields: t1/);
-  assert.throws(() => validateState(broken((task) => { task.artifacts = { intent: 7 }; })), /Invalid artifact path for t1/);
-  assert.throws(() => validateState(broken((task) => { task.artifacts = []; })), /Invalid artifact path for t1/);
-  assert.throws(() => validateState(broken((task) => { task.tasks.push({ id: 7, label: "x", status: "todo" }); })), /Invalid execution tasks: t1/);
-  assert.throws(() => validateState(broken((task) => { task.decisions.push({ id: "D1", label: 7, status: "approved" }); })), /Invalid decisions: t1/);
-  // Still valid, as before these checks existed:
-  validateState(broken((task) => { delete task.branch; task.artifacts = {}; }));
-  validateState(broken((task) => { task.artifacts = null; }));
-  validateState(broken((task) => { task.tasks.push({ id: "T1", label: " ", status: "todo" }); task.decisions.push({ id: "D1", label: " ", status: "approved" }); }));
-  validateState(broken((task) => { task.title = " "; }));
-  validateState(broken((task) => { delete task.createdAt; task.updatedAt = null; task.branch = null; }));
+  const variants: Array<[string, (task: any) => void]> = [
+    ["numeric title", (task) => { task.title = 123; }],
+    ["array title", (task) => { task.title = ["a"]; }],
+    ["numeric createdAt", (task) => { task.createdAt = 1700000000000; }],
+    ["missing timestamps and branch", (task) => { delete task.createdAt; task.updatedAt = null; task.branch = null; }],
+    ["numeric branch", (task) => { task.branch = 7; }],
+    ["artifacts as an array", (task) => { task.artifacts = []; }],
+    ["artifacts null", (task) => { task.artifacts = null; }],
+    ["artifact path false", (task) => { task.artifacts = { intent: false }; }],
+    ["numeric item id and label", (task) => { task.tasks.push({ id: 1, label: 1, status: "todo" }); }],
+    ["numeric decision id and label", (task) => { task.decisions.push({ id: 1, label: 2, status: "approved" }); }],
+    ["whitespace-only labels", (task) => { task.tasks.push({ id: "T1", label: " ", status: "todo" }); task.title = " "; }],
+  ];
+  for (const [name, mutate] of variants) assert.doesNotThrow(() => validateState(loose(mutate)), name);
+  // What was rejected before is still rejected, with the same message.
+  assert.throws(() => validateState(loose((task) => { task.title = ""; })), /Invalid task fields: t1/);
+  assert.throws(() => validateState(loose((task) => { task.tasks.push({ id: "", label: "x", status: "todo" }); })), /Invalid execution tasks: t1/);
+  assert.throws(() => validateState(loose((task) => { task.artifacts = { intent: "../outside.md" }; })), /Invalid artifact path for t1/);
 });
 
 // --- Follow-up commands are safe to run in a shell ---------------------------------------------------------------
