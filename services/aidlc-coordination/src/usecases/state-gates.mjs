@@ -53,7 +53,7 @@ export const putGateSnapshot = async (tx, input) => {
 
 /** Shared script of approve and reject; `spec.decide` produces the mutation and `spec.finish` records the checkpoint outcome. */
 const decideGate = async (tx, input, spec) => {
-  const { workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, clientProjectRoot, principal } = input;
+  const { workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, clientProjectRoot, principal, audit } = input;
   const fleet = await tx.lockFleetIfPresent(workspace);
   await ensureWorkspace(tx, workspace);
   const row = await tx.lockWorkspace(workspace);
@@ -67,7 +67,7 @@ const decideGate = async (tx, input, spec) => {
   assertCheckpointAllowsDecision(fleet?.supervisors?.[taskId], checkpointRow, gateSnapshotId, spec.decision);
   const next = spec.decide(current, gateSnapshot);
   const mutation = stateMutationResponse(workspace, current, next, resolve(clientProjectRoot));
-  return recordMutation(tx, { workspace, idempotencyKey, next, mutation, event: spec.event, afterSave: spec.finish });
+  return recordMutation(tx, { workspace, idempotencyKey, next, mutation, event: spec.event, afterSave: spec.finish, audit });
 };
 
 /** Approve a review snapshot and mark its checkpoint approved. */
@@ -78,7 +78,7 @@ export const approveGate = (tx, input) => {
     operation: STATE_OPERATION.GATE_APPROVE,
     payload: { expectedRevision, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit },
     decision: GATE_DECISION.APPROVE,
-    decide: (current, gateSnapshot) => approveSnapshot(current, gateSnapshot, taskId, source, integrationCommit),
+    decide: (current, gateSnapshot) => approveSnapshot(current, gateSnapshot, taskId, source, integrationCommit, undefined, input.principal),
     finish: (revision) => tx.markCheckpointApproved(workspace, taskId, gateSnapshotId, revision),
     event: { type: STATE_COMMAND.GATE_APPROVE, taskId, snapshotId: gateSnapshotId, integrationCommit: integrationCommit ?? null },
   });

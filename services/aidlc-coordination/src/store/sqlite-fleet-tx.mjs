@@ -2,10 +2,12 @@
  * SQLite implementation of the FleetTx port (see tx.mjs): the SQL of the fleet tables, nothing else.
  */
 import { encode, parse, sqliteNowMs } from "./db-helpers.mjs";
-import { fleetView, gitOperationFromRow, sqliteHasPendingGitOperation } from "./fleet-tables.mjs";
+import { fleetEventValues, fleetView, gitOperationFromRow, sqliteHasPendingGitOperation } from "./fleet-tables.mjs";
 import { sqliteConsumeCheckpoint, sqliteGateCheckpointRow, sqliteGateSnapshotRow, sqliteStateRevisionRow } from "./state-tables.mjs";
 
 const GIT_OPERATION_COMPLETE_SQL = "UPDATE fleet_git_operations SET status='complete' WHERE workspace=? AND operation_id=? AND status='pending'";
+const APPEND_FLEET_EVENT_SQL =
+  "INSERT INTO fleet_events (workspace, tool, operation, principal, request_id, task_id, job_id, revision, recorded_at) VALUES (?,?,?,?,?,?,?,?,?)";
 const SELECT_GIT_OPERATION_SQL = "SELECT * FROM fleet_git_operations WHERE workspace=? AND operation_id=?";
 
 const readGitOperation = async (db, workspace, operationId) => gitOperationFromRow(db.prepare(SELECT_GIT_OPERATION_SQL).get(workspace, operationId));
@@ -30,6 +32,9 @@ export const createSqliteFleetTx = (db) => {
     },
     putIdempotent: async (workspace, key, entry) => {
       db.prepare("INSERT INTO fleet_idempotency VALUES (?,?,?)").run(workspace, key, encode(entry));
+    },
+    appendFleetEvent: async (event) => {
+      db.prepare(APPEND_FLEET_EVENT_SQL).run(...fleetEventValues(event));
     },
     hasPendingGitOperation: async (workspace, taskId) => sqliteHasPendingGitOperation(db, workspace, taskId),
     readCanonicalState: async (workspace) => {

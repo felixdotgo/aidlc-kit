@@ -40,8 +40,8 @@ export class StateRepository {
     return this.read((tx) => stateEventsSince(tx, { workspace, cursor }));
   }
 
-  async apply(workspace, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, principal) {
-    const input = { workspace, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, principal };
+  async apply(workspace, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, principal, audit) {
+    const input = { workspace, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, principal, audit };
     return committedWrite(this, workspace, (tx) => applyState(tx, input));
   }
 
@@ -82,13 +82,13 @@ export class StateRepository {
     return this.read((tx) => gateCheckpoint(tx, { workspace, taskId }));
   }
 
-  async approveGate(workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit, principal) {
-    const input = { workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit, principal };
+  async approveGate(workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit, principal, audit) {
+    const input = { workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit, principal, audit };
     return committedWrite(this, workspace, (tx) => approveGate(tx, input));
   }
 
-  async rejectGate(workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, feedback, clientProjectRoot, principal) {
-    const input = { workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, feedback, clientProjectRoot, principal };
+  async rejectGate(workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, feedback, clientProjectRoot, principal, audit) {
+    const input = { workspace, expectedRevision, idempotencyKey, taskId, gateSnapshotId, feedback, clientProjectRoot, principal, audit };
     return committedWrite(this, workspace, (tx) => rejectGate(tx, input));
   }
 }
@@ -110,14 +110,14 @@ export class FleetRepository {
     return this.read((tx) => getFleet(tx, { workspace }));
   }
 
-  async apply(workspace, expectedRevision, idempotencyKey, actor, role, command) {
-    const input = { workspace, expectedRevision, idempotencyKey, actor, role, command };
+  async apply(workspace, expectedRevision, idempotencyKey, actor, role, command, audit) {
+    const input = { workspace, expectedRevision, idempotencyKey, actor, role, command, audit };
     return committedWrite(this, workspace, (tx) => applyFleet(tx, input));
   }
 
   /** Validate a feature DAG against the canonical tasks and apply it, in one transaction. */
-  async applyFeature(workspace, expectedRevision, idempotencyKey, actor, feature) {
-    const input = { workspace, expectedRevision, idempotencyKey, actor, feature };
+  async applyFeature(workspace, expectedRevision, idempotencyKey, actor, feature, audit) {
+    const input = { workspace, expectedRevision, idempotencyKey, actor, feature, audit };
     return committedWrite(this, workspace, (tx) => applyFeature(tx, input));
   }
 
@@ -127,8 +127,8 @@ export class FleetRepository {
   }
 
   /** Lead-only job reconciliation: the canonical item check and the fleet write share one transaction. */
-  async reconcileJob(workspace, expectedRevision, idempotencyKey, actor, jobId, leadEpoch, ownerToken, state) {
-    const input = { workspace, expectedRevision, idempotencyKey, actor, jobId, leadEpoch, ownerToken, state };
+  async reconcileJob(workspace, expectedRevision, idempotencyKey, actor, jobId, leadEpoch, ownerToken, state, audit) {
+    const input = { workspace, expectedRevision, idempotencyKey, actor, jobId, leadEpoch, ownerToken, state, audit };
     return committedWrite(this, workspace, (tx) => reconcileJob(tx, input));
   }
 

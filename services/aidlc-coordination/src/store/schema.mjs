@@ -3,6 +3,30 @@
  * Statements are executed in order by the adapters; the SQL text is the single source of truth.
  */
 
+/** Audit additions (migration 2), SQLite dialect: the fleet mutation log. The audit columns of state_events are in AUDIT_SQLITE_COLUMN_MIGRATIONS. */
+export const AUDIT_SQLITE_DDL = Object.freeze([
+  "CREATE TABLE IF NOT EXISTS fleet_events (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, tool TEXT NOT NULL, " +
+    "operation TEXT NOT NULL, principal TEXT NOT NULL, request_id TEXT, task_id TEXT, job_id TEXT, revision INTEGER NOT NULL, " +
+    "recorded_at TEXT NOT NULL);",
+  "CREATE INDEX IF NOT EXISTS fleet_events_workspace ON fleet_events (workspace, id);",
+]);
+
+/** Nullable audit columns added to state_events by migration 2; each is added only when missing. */
+export const AUDIT_SQLITE_COLUMN_MIGRATIONS = Object.freeze([
+  Object.freeze({ table: "state_events", column: "principal", ddl: "ALTER TABLE state_events ADD COLUMN principal TEXT" }),
+  Object.freeze({ table: "state_events", column: "request_id", ddl: "ALTER TABLE state_events ADD COLUMN request_id TEXT" }),
+]);
+
+/** Audit additions (migration 2), PostgreSQL dialect: the same columns and table. */
+export const AUDIT_POSTGRES_DDL = Object.freeze([
+  "ALTER TABLE state_events ADD COLUMN IF NOT EXISTS principal TEXT",
+  "ALTER TABLE state_events ADD COLUMN IF NOT EXISTS request_id TEXT",
+  "CREATE TABLE IF NOT EXISTS fleet_events (id BIGSERIAL PRIMARY KEY, workspace TEXT NOT NULL, tool TEXT NOT NULL, " +
+    "operation TEXT NOT NULL, principal TEXT NOT NULL, request_id TEXT, task_id TEXT, job_id TEXT, revision BIGINT NOT NULL, " +
+    "recorded_at TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS fleet_events_workspace ON fleet_events (workspace, id)",
+]);
+
 /** Canonical lifecycle state tables, SQLite dialect. */
 export const STATE_SQLITE_DDL = Object.freeze([
   "CREATE TABLE IF NOT EXISTS state_workspaces (workspace TEXT PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT " +

@@ -38,13 +38,13 @@ export const checkRequestFingerprint = async (tx, workspace, key, principal, ope
 
 /**
  * Persist a committed mutation: new workspace value, optional checkpoint outcome, event and idempotent response.
- * `afterSave` runs between the workspace write and the event append.
+ * `afterSave` runs between the workspace write and the event append. `audit` ({ principal, requestId }) is stored with the event.
  */
-export const recordMutation = async (tx, { workspace, idempotencyKey, next, mutation, event, afterSave }) => {
+export const recordMutation = async (tx, { workspace, idempotencyKey, next, mutation, event, afterSave, audit }) => {
   const { revision, updatedAt, response } = mutation;
   await tx.saveWorkspace(workspace, { revision, state: next.state, index: next.index, updatedAt });
   if (afterSave) await afterSave(revision);
-  await tx.appendEvent(workspace, revision, idempotencyKey, event, updatedAt);
+  await tx.appendEvent(workspace, revision, idempotencyKey, event, updatedAt, audit);
   await tx.putIdempotent(workspace, idempotencyKey, response);
   return response;
 };

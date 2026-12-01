@@ -12,6 +12,19 @@ export const fleetView = (row) => ({
   updatedAt: row.updated_at,
 });
 
+/** Column values of one fleet_events row, in the order of the INSERT of both dialects; absent ids are stored as NULL. */
+export const fleetEventValues = (event) => [
+  event.workspace,
+  event.tool,
+  event.operation,
+  event.principal,
+  event.requestId ?? null,
+  event.taskId ?? null,
+  event.jobId ?? null,
+  event.revision,
+  event.recordedAt,
+];
+
 /** Map a fleet_git_operations row to its camelCase record; falsy rows pass through. */
 export const gitOperationFromRow = (row) =>
   row && {

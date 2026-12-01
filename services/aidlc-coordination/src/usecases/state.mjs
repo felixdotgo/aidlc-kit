@@ -47,7 +47,7 @@ export const gateCheckpoint = (tx, { workspace, taskId }) => tx.readGateCheckpoi
 
 /** Compare-and-swap one state command with idempotent replay, lead fencing and checkpoint consumption. */
 export const applyState = async (tx, input) => {
-  const { workspace, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, principal } = input;
+  const { workspace, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, principal, audit } = input;
   assertApplyPreconditions(expectedRevision, idempotencyKey, clientProjectRoot);
   const actionRoot = resolve(clientProjectRoot);
   const fenced = leadEpoch !== undefined;
@@ -75,5 +75,5 @@ export const applyState = async (tx, input) => {
     const checkpointId = (await tx.readFleet(workspace))?.leads?.[command.taskId]?.checkpointSnapshotId;
     if (checkpointId) await tx.consumeCheckpoint(workspace, command.taskId, checkpointId, CHECKPOINT_CHANGED_MESSAGE);
   };
-  return recordMutation(tx, { workspace, idempotencyKey, next, mutation, event: command, afterSave });
+  return recordMutation(tx, { workspace, idempotencyKey, next, mutation, event: command, afterSave, audit });
 };

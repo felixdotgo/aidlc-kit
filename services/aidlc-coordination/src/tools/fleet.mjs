@@ -120,9 +120,9 @@ const fleetMutation = ({ name, role, schema, type }) => ({
   inputSchema: z.object({ ...precondition, ...schema }),
   roles: [role],
   handler:
-    ({ fleet, identity }) =>
+    ({ fleet, identity, audit }) =>
     async ({ workspace: id, expectedRevision, idempotencyKey, ...args }) =>
-      fleet.apply(id, expectedRevision, idempotencyKey, identity.id, role, { type, ...args }),
+      fleet.apply(id, expectedRevision, idempotencyKey, identity.id, role, { type, ...args }, audit),
 });
 
 const FLEET_TOOLS = [
@@ -159,9 +159,9 @@ const FLEET_TOOLS = [
     inputSchema: z.object({ ...precondition, feature: z.unknown() }),
     roles: [LOOP_ROLE.LEAD],
     handler:
-      ({ fleet, identity }) =>
+      ({ fleet, identity, audit }) =>
       async ({ workspace: id, expectedRevision, idempotencyKey, feature }) =>
-        fleet.applyFeature(id, expectedRevision, idempotencyKey, identity.id, feature),
+        fleet.applyFeature(id, expectedRevision, idempotencyKey, identity.id, feature, audit),
   },
   {
     name: MCP_TOOL.FEATURE_READY,
@@ -186,9 +186,9 @@ const FLEET_TOOLS = [
     }),
     roles: [LOOP_ROLE.LEAD],
     handler:
-      ({ fleet, identity }) =>
+      ({ fleet, identity, audit }) =>
       async ({ workspace: id, expectedRevision, idempotencyKey, jobId, leadEpoch, ownerToken, state }) =>
-        fleet.reconcileJob(id, expectedRevision, idempotencyKey, identity.id, jobId, leadEpoch, ownerToken, state),
+        fleet.reconcileJob(id, expectedRevision, idempotencyKey, identity.id, jobId, leadEpoch, ownerToken, state, audit),
   },
 ];
 

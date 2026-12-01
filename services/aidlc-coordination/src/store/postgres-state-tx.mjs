@@ -11,6 +11,8 @@ import {
   postgresReadFleetForUpdateIfPresent,
 } from "./fleet-tables.mjs";
 
+const APPEND_EVENT_SQL =
+  "INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at, principal, request_id) VALUES ($1, $2, $3, $4, $5, $6, $7)";
 const SELECT_WORKSPACE = "SELECT workspace, revision, state, task_index, updated_at FROM state_workspaces WHERE workspace = $1";
 const GATE_INBOX_SQL =
   'SELECT id,task_id AS "taskId",gate,state_revision AS "stateRevision",task_digest AS "taskDigest",integration_commit AS "integrationCommit",' +
@@ -74,14 +76,8 @@ export const createPostgresStateTx = (client) => ({
       workspace,
     ]);
   },
-  appendEvent: async (workspace, revision, key, command, recordedAt) => {
-    await client.query("INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at) VALUES ($1, $2, $3, $4, $5)", [
-      workspace,
-      revision,
-      key,
-      command,
-      recordedAt,
-    ]);
+  appendEvent: async (workspace, revision, key, command, recordedAt, audit) => {
+    await client.query(APPEND_EVENT_SQL, [workspace, revision, key, command, recordedAt, audit?.principal ?? null, audit?.requestId ?? null]);
   },
   listEvents: async (workspace, cursor) =>
     (

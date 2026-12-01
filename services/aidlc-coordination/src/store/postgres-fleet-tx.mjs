@@ -3,7 +3,7 @@
  * Lease time comes from the database clock; rows that a script updates are locked with FOR UPDATE.
  */
 import { postgresNowMs } from "./db-helpers.mjs";
-import { fleetView, gitOperationFromRow, postgresHasPendingGitOperation } from "./fleet-tables.mjs";
+import { fleetEventValues, fleetView, gitOperationFromRow, postgresHasPendingGitOperation } from "./fleet-tables.mjs";
 import {
   postgresConsumeCheckpoint,
   postgresGateCheckpointRowForUpdate,
@@ -13,6 +13,9 @@ import {
   postgresStateRevisionRowForUpdate,
 } from "./state-tables.mjs";
 
+const APPEND_FLEET_EVENT_SQL =
+  "INSERT INTO fleet_events (workspace, tool, operation, principal, request_id, task_id, job_id, revision, recorded_at) " +
+  "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)";
 const SELECT_GIT_OPERATION_SQL = "SELECT * FROM fleet_git_operations WHERE workspace=$1 AND operation_id=$2";
 const GIT_OPERATION_COMPLETE_SQL = "UPDATE fleet_git_operations SET status='complete' WHERE workspace=$1 AND operation_id=$2 AND status='pending'";
 
@@ -36,6 +39,9 @@ export const createPostgresFleetTx = (client) => {
       (await client.query("SELECT response FROM fleet_idempotency WHERE workspace=$1 AND idempotency_key=$2", [workspace, key])).rows[0]?.response,
     putIdempotent: async (workspace, key, entry) => {
       await client.query("INSERT INTO fleet_idempotency VALUES ($1,$2,$3)", [workspace, key, entry]);
+    },
+    appendFleetEvent: async (event) => {
+      await client.query(APPEND_FLEET_EVENT_SQL, fleetEventValues(event));
     },
     hasPendingGitOperation: (workspace, taskId) => postgresHasPendingGitOperation(client, workspace, taskId),
     readCanonicalState: async (workspace) => {

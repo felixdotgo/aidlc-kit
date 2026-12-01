@@ -33,6 +33,19 @@ const GIT_CALLBACK_INCOMPLETE_MESSAGE = "Git callback did not complete operation
 
 const ensureFleet = (tx, workspace) => tx.ensureFleet(workspace, { fleet: initialFleet(), updatedAt: new Date().toISOString() });
 
+/** The audit-log record of one committed fleet command: which tool and command, who, under which request, and the ids it names. */
+const fleetAuditEvent = (workspace, command, audit, revision, time) => ({
+  workspace,
+  tool: audit.tool,
+  operation: command.type,
+  principal: audit.principal,
+  requestId: audit.requestId,
+  taskId: command.taskId,
+  jobId: command.jobId,
+  revision,
+  recordedAt: new Date(time).toISOString(),
+});
+
 /** Public fleet view of a workspace. */
 export const getFleet = async (tx, { workspace }) => {
   if (!isId(workspace)) throw new Error(INVALID_WORKSPACE_MESSAGE);
@@ -49,7 +62,7 @@ const verifySupervisedResume = async (tx, workspace, command) => {
 };
 
 /** Compare-and-swap one fleet command with idempotent replay, lease fences and dispatch checkpoint consumption. */
-export const applyFleet = async (tx, { workspace, expectedRevision, idempotencyKey, actor, role, command }) => {
+export const applyFleet = async (tx, { workspace, expectedRevision, idempotencyKey, actor, role, command, audit }) => {
   validateMutation(workspace, expectedRevision, idempotencyKey, actor, role);
   const key = scopedKey(role, actor, idempotencyKey);
   await ensureFleet(tx, workspace);
@@ -70,6 +83,7 @@ export const applyFleet = async (tx, { workspace, expectedRevision, idempotencyK
   const response = fleetResponse(workspace, expectedRevision + 1, fleet);
   await tx.saveFleet(workspace, { revision: response.revision, fleet, updatedAt: response.updatedAt });
   await tx.putIdempotent(workspace, key, idempotencyEntry(role, actor, command, response));
+  if (audit) await tx.appendFleetEvent(fleetAuditEvent(workspace, command, audit, response.revision, time));
   return response;
 };
 

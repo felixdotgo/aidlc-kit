@@ -19,7 +19,7 @@ const canonicalSnapshot = async (tx, workspace) => {
 };
 
 /** Validate a feature DAG against the canonical task IDs, then compare-and-swap it into the fleet record. */
-export const applyFeature = async (tx, { workspace, expectedRevision, idempotencyKey, actor, feature }) => {
+export const applyFeature = async (tx, { workspace, expectedRevision, idempotencyKey, actor, feature, audit }) => {
   validateCanonicalFeature(feature, (await canonicalSnapshot(tx, workspace)).state);
   return applyFleet(tx, {
     workspace,
@@ -28,6 +28,7 @@ export const applyFeature = async (tx, { workspace, expectedRevision, idempotenc
     actor,
     role: LOOP_ROLE.LEAD,
     command: { type: FLEET_COMMAND.FEATURE_APPLY, feature },
+    audit,
   });
 };
 
@@ -52,7 +53,7 @@ const assertItemDone = async (tx, workspace, jobId) => {
 };
 
 /** Lead-only job reconciliation: integrating a job first checks the canonical item state, then the command is applied. */
-export const reconcileJob = async (tx, { workspace, expectedRevision, idempotencyKey, actor, jobId, leadEpoch, ownerToken, state }) => {
+export const reconcileJob = async (tx, { workspace, expectedRevision, idempotencyKey, actor, jobId, leadEpoch, ownerToken, state, audit }) => {
   if (state === JOB_STATUS.INTEGRATED) await assertItemDone(tx, workspace, jobId);
   return applyFleet(tx, {
     workspace,
@@ -61,5 +62,6 @@ export const reconcileJob = async (tx, { workspace, expectedRevision, idempotenc
     actor,
     role: LOOP_ROLE.LEAD,
     command: { type: FLEET_COMMAND.JOB_RECONCILE, jobId, leadEpoch, ownerToken, state },
+    audit,
   });
 };

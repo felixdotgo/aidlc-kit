@@ -29,7 +29,9 @@
  * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
  * @property {(workspace: string, key: string, response: object) => Promise<void>} putIdempotent
  * @property {(workspace: string, next: {revision: number, state: object, index: object, updatedAt: string}) => Promise<void>} saveWorkspace
- * @property {(workspace: string, revision: number, key: string, command: object, recordedAt: string) => Promise<void>} appendEvent
+ * @property {(workspace: string, revision: number, key: string, command: object, recordedAt: string,
+ *   audit?: {principal?: string, requestId?: string}) => Promise<void>} appendEvent
+ *   Audit columns (principal, request id) are stored next to the event and never returned by listEvents.
  * @property {(workspace: string, cursor: number) => Promise<Array<{id: number, revision: number, command: object, recordedAt: string}>>}
  *   listEvents At most 100 events after the cursor, ascending.
  * @property {(workspace: string, taskId: string) => Promise<object | undefined>} lockGateCheckpoint Checkpoint row (snake_case columns).
@@ -51,6 +53,8 @@
  * @property {(workspace: string) => Promise<object | undefined>} lockFleetView Fleet view, row-locked where supported; undefined when absent.
  * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
  * @property {(workspace: string, key: string, entry: object) => Promise<void>} putIdempotent
+ * @property {(event: {workspace: string, tool: string, operation: string, principal: string, requestId?: string, taskId?: string,
+ *   jobId?: string, revision: number, recordedAt: string}) => Promise<void>} appendFleetEvent Record one committed fleet mutation in the audit log.
  * @property {(workspace: string, taskId: string) => Promise<boolean>} hasPendingGitOperation
  * @property {(workspace: string) => Promise<{revision: number, state: object} | undefined>} readCanonicalState
  *   Revision and stored (not yet upgraded) state of the canonical workspace, without locking; undefined when it has no row yet.

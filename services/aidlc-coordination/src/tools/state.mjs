@@ -91,12 +91,12 @@ const STATE_TOOLS = [
     }),
     roles: [LOOP_ROLE.LEAD],
     handler:
-      ({ repository, identity }) =>
+      ({ repository, identity, audit }) =>
       async ({ workspace: id, expectedRevision, idempotencyKey, clientProjectRoot, command, leadEpoch, leadOwnerToken }) => {
         if (identity && (!Number.isInteger(leadEpoch) || !command.taskId || !FLEET_TASK_SCOPED_COMMANDS.includes(command.type))) {
           throw new Error(FLEET_LIFECYCLE_MUTATION_MESSAGE);
         }
-        return repository.apply(id, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, identity?.id);
+        return repository.apply(id, expectedRevision, idempotencyKey, command, clientProjectRoot, leadEpoch, leadOwnerToken, identity?.id, audit);
       },
   },
   {

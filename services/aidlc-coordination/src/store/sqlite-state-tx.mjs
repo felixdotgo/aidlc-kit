@@ -24,6 +24,9 @@ const MARK_APPROVED_SQL =
   "UPDATE state_gate_checkpoints SET status='approved',approval_revision=? WHERE workspace=? AND task_id=? AND snapshot_id=? AND status='pending'";
 const MARK_REJECTED_SQL = "UPDATE state_gate_checkpoints SET status='rejected' WHERE workspace=? AND task_id=? AND snapshot_id=? AND status='pending'";
 
+const APPEND_EVENT_SQL =
+  "INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at, principal, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)";
+
 const workspaceRow = (row) => ({
   workspace: row.workspace,
   revision: Number(row.revision),
@@ -75,14 +78,8 @@ export const createSqliteStateTx = (db) => {
         workspace,
       );
     },
-    appendEvent: async (workspace, revision, key, command, recordedAt) => {
-      db.prepare("INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at) VALUES (?, ?, ?, ?, ?)").run(
-        workspace,
-        revision,
-        key,
-        encode(command),
-        recordedAt,
-      );
+    appendEvent: async (workspace, revision, key, command, recordedAt, audit) => {
+      db.prepare(APPEND_EVENT_SQL).run(workspace, revision, key, encode(command), recordedAt, audit?.principal ?? null, audit?.requestId ?? null);
     },
     listEvents: async (workspace, cursor) =>
       db

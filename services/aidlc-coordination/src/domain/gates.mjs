@@ -36,8 +36,11 @@ export const validateGateSnapshot = (current, taskId, gate, reviewText, integrat
   )
     throw new Error("G2 review snapshot requires a 40-character integration commit SHA");
 };
-/** Record a human approval against an unchanged snapshot and advance the task; the timestamp is injectable. */
-export const approveSnapshot = (current, snapshot, taskId, source, integrationCommit, recordedAt = new Date().toISOString()) => {
+/**
+ * Record a human approval against an unchanged snapshot and advance the task; the timestamp is injectable.
+ * `approvedBy` is the authenticated principal that approved; it is stored in the evidence only when given.
+ */
+export const approveSnapshot = (current, snapshot, taskId, source, integrationCommit, recordedAt = new Date().toISOString(), approvedBy = undefined) => {
   if (typeof source !== "string" || !source.trim() || source.length > GATE_SOURCE_MAX_CHARS) throw new Error("explicit approval source is required");
   if (!snapshot || snapshot.task_id !== taskId || !current.state.tasks?.[taskId] || snapshot.task_digest !== taskDigest(current.state.tasks[taskId]))
     throw new Error("stale gate snapshot");
@@ -47,7 +50,9 @@ export const approveSnapshot = (current, snapshot, taskId, source, integrationCo
   if (!task || task.gate !== snapshot.gate || task.status !== TASK_STATUS.BLOCKED_ON_USER || nextAction(task).classification !== NEXT_ACTION.AWAIT_USER)
     throw new Error("gate is no longer ready");
   const state = structuredClone(current.state);
-  state.tasks[taskId].evidence.push({ kind: EVIDENCE_KIND.APPROVAL, gate: snapshot.gate, source, result: EVIDENCE_RESULT.PASS, recordedAt });
+  const approval = { kind: EVIDENCE_KIND.APPROVAL, gate: snapshot.gate, source, result: EVIDENCE_RESULT.PASS, recordedAt };
+  if (approvedBy) approval.approvedBy = approvedBy;
+  state.tasks[taskId].evidence.push(approval);
   const target = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP }[snapshot.gate];
   if (!target) throw new Error("invalid gate");
   transitionTask(state, taskId, target);

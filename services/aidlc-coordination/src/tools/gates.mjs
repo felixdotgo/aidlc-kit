@@ -74,9 +74,9 @@ const GATE_TOOLS = [
     }),
     roles: [LOOP_ROLE.REVIEWER],
     handler:
-      ({ repository, identity }) =>
+      ({ repository, identity, audit }) =>
       async ({ workspace: id, expectedRevision, idempotencyKey, taskId, snapshotId, source, clientProjectRoot, integrationCommit }) =>
-        repository.approveGate(id, expectedRevision, idempotencyKey, taskId, snapshotId, source, clientProjectRoot, integrationCommit, identity.id),
+        repository.approveGate(id, expectedRevision, idempotencyKey, taskId, snapshotId, source, clientProjectRoot, integrationCommit, identity.id, audit),
   },
   {
     name: MCP_TOOL.GATE_REJECT,
@@ -90,9 +90,9 @@ const GATE_TOOLS = [
     }),
     roles: [LOOP_ROLE.REVIEWER],
     handler:
-      ({ repository, identity }) =>
+      ({ repository, identity, audit }) =>
       async ({ workspace: id, expectedRevision, idempotencyKey, taskId, snapshotId, feedback, clientProjectRoot }) =>
-        repository.rejectGate(id, expectedRevision, idempotencyKey, taskId, snapshotId, feedback, clientProjectRoot, identity.id),
+        repository.rejectGate(id, expectedRevision, idempotencyKey, taskId, snapshotId, feedback, clientProjectRoot, identity.id, audit),
   },
 ];
 

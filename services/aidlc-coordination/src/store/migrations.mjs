@@ -4,6 +4,9 @@
  * `sqliteColumns` lists columns that older SQLite databases may lack; each is added only when missing.
  */
 import {
+  AUDIT_POSTGRES_DDL,
+  AUDIT_SQLITE_COLUMN_MIGRATIONS,
+  AUDIT_SQLITE_DDL,
   COORDINATION_POSTGRES_DDL,
   COORDINATION_SQLITE_DDL,
   FLEET_POSTGRES_DDL,
@@ -28,5 +31,13 @@ export const MIGRATIONS = Object.freeze([
     sqlite: Object.freeze([...STATE_SQLITE_DDL, ...FLEET_SQLITE_DDL, ...COORDINATION_SQLITE_DDL]),
     sqliteColumns: STATE_SQLITE_COLUMN_MIGRATIONS,
     postgres: Object.freeze([...STATE_POSTGRES_DDL, ...FLEET_POSTGRES_DDL, ...COORDINATION_POSTGRES_DDL]),
+  }),
+  // Additive only: nullable principal and request_id on state_events and the new fleet_events table; existing rows stay valid.
+  Object.freeze({
+    version: 2,
+    name: "audit-trail",
+    sqlite: AUDIT_SQLITE_DDL,
+    sqliteColumns: AUDIT_SQLITE_COLUMN_MIGRATIONS,
+    postgres: AUDIT_POSTGRES_DDL,
   }),
 ]);

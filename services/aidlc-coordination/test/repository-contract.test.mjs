@@ -56,6 +56,8 @@ const BACKENDS = [
           repos.board.db
             .prepare("INSERT INTO coordination_events (workspace, task_id, type, revision, actor, digest, recorded_at) VALUES (?,?,?,?,?,?,?)")
             .run(workspace, event.taskId, event.type, event.revision, event.actor, event.digest, "2026-01-01T00:00:00.000Z"),
+        ensureFleet: (ws) => repos.fleet.withTransaction((tx) => tx.ensureFleet(ws, { fleet: noClaim, updatedAt: new Date().toISOString() })),
+        rows: async (sql) => repos.state.db.prepare(sql).all(),
         setFleet: async (ws, value) => repos.fleet.db.prepare("UPDATE fleet_workspaces SET fleet=? WHERE workspace=?").run(JSON.stringify(value), ws),
         async close() {
           repos.state.close();
@@ -90,6 +92,8 @@ if (POSTGRES_URL) {
             event.digest,
             "2026-01-01T00:00:00.000Z",
           ]),
+        ensureFleet: (ws) => repos.fleet.withTransaction((tx) => tx.ensureFleet(ws, { fleet: noClaim, updatedAt: new Date().toISOString() })),
+        rows: async (sql) => (await repos.state.pool.query(sql)).rows,
         setFleet: (ws, value) => repos.fleet.pool.query("UPDATE fleet_workspaces SET fleet=$1 WHERE workspace=$2", [value, ws]),
         async close() {
           const tables = [
@@ -99,6 +103,7 @@ if (POSTGRES_URL) {
             ["state_idempotency", repos.state],
             ["state_request_fingerprints", repos.state],
             ["state_workspaces", repos.state],
+            ["fleet_events", repos.fleet],
             ["fleet_git_operations", repos.fleet],
             ["fleet_idempotency", repos.fleet],
             ["fleet_workspaces", repos.fleet],
@@ -220,10 +225,30 @@ scenario("fleet claim, heartbeat, job report, lease expiry and takeover", async 
   assert.equal(view.workspace, workspace);
 });
 
-scenario("fleet Git operation intents are durable, fenced and completed by the callback", async ({ fleet, workspace, setFleet }) => {
+scenario("audit: state events and fleet events record the principal and the request id on every backend", async ({ state, fleet, workspace, rows }) => {
+  await state.apply(workspace, 0, "a1", upsert("T1", { status: "active" }), ROOT, undefined, undefined, "lead", { principal: "lead", requestId: "req-state" });
+  await state.apply(workspace, 1, "a2", upsert("T2", { status: "active" }), ROOT);
+  const claim = { type: "supervisor_claim", taskId: "T1", leaseMs: 60000, ownerToken: "s".repeat(64) };
+  const audit = { tool: "supervisor_claim", principal: "lead", requestId: "req-fleet" };
+  await fleet.apply(workspace, 0, "f1", "lead", "lead", claim, audit);
+  await fleet.apply(workspace, 0, "f1", "lead", "lead", claim, { ...audit, requestId: "req-replay" });
+  assert.deepEqual(await rows(`SELECT principal, request_id FROM state_events WHERE workspace = '${workspace}' ORDER BY id`), [
+    { principal: "lead", request_id: "req-state" },
+    { principal: null, request_id: null },
+  ]);
+  assert.deepEqual(await rows(`SELECT tool, operation, principal, request_id, task_id, job_id FROM fleet_events WHERE workspace = '${workspace}'`), [
+    { tool: "supervisor_claim", operation: "supervisor_claim", principal: "lead", request_id: "req-fleet", task_id: "T1", job_id: null },
+  ]);
+  assert.deepEqual((await state.eventsSince(workspace, 0)).map((event) => Object.keys(event)), [
+    ["cursor", "revision", "command", "recordedAt"],
+    ["cursor", "revision", "command", "recordedAt"],
+  ]);
+});
+
+scenario("fleet Git operation intents are durable, fenced and completed by the callback", async ({ fleet, workspace, setFleet, ensureFleet }) => {
   const supervisorToken = "s".repeat(64);
   const leadToken = "l".repeat(64);
-  await fleet.get(workspace);
+  await ensureFleet(workspace);
   let record = { schemaVersion: 1, features: {}, leads: {}, supervisors: {}, jobs: {} };
   record = applyFleetCommand(record, { type: "supervisor_claim", taskId: "T1", leaseMs: 60000, ownerToken: supervisorToken }, "lead", "lead");
   const run = { type: "run_claim", taskId: "T1", leaseMs: 60000, ownerToken: leadToken, supervisorEpoch: 1, supervisorOwnerToken: supervisorToken };
@@ -357,9 +382,9 @@ scenario("gate snapshot, approve and reject treat an invalid expectedRevision as
   }
 });
 
-scenario("an expired lead lease is refused and a live one accepted by fence and lease checks, without faking the clock", async ({ state, fleet, workspace, setFleet }) => {
+scenario("an expired lead lease is refused and a live one accepted by fence and lease checks, without faking the clock", async ({ state, fleet, workspace, setFleet, ensureFleet }) => {
   const HOUR_MS = 3600000;
-  await fleet.get(workspace);
+  await ensureFleet(workspace);
   const claimed = applyFleetCommand({ schemaVersion: 1, features: {}, leads: {}, supervisors: {}, jobs: {} }, { type: "run_claim", taskId: "T1", leaseMs: 60000 }, "lead", "lead");
   const withExpiry = (offsetMs) => ({ ...claimed, leads: { T1: { ...claimed.leads.T1, expiresAt: new Date(Date.now() + offsetMs).toISOString() } } });
   await setFleet(workspace, withExpiry(HOUR_MS));
@@ -647,10 +672,10 @@ sweep("fleet.reconcileJob", async ({ state, fleet, workspace }) => {
 });
 
 /** Fleet record with a supervisor-bound lead on T1, written through the harness; returns the lead fence. */
-const seedSupervisedLead = async ({ fleet, workspace, setFleet }) => {
+const seedSupervisedLead = async ({ workspace, setFleet, ensureFleet }) => {
   const supervisorToken = "s".repeat(64);
   const leadToken = "l".repeat(64);
-  await fleet.get(workspace);
+  await ensureFleet(workspace);
   let record = applyFleetCommand(noClaim, { type: "supervisor_claim", taskId: "T1", leaseMs: 60000, ownerToken: supervisorToken }, "lead", "lead");
   record = applyFleetCommand(
     record,

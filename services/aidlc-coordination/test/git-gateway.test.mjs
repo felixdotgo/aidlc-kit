@@ -62,7 +62,7 @@ test("SQLite authority holds its real lease while gateway updates the Git ref", 
   const {SqliteFleetRepository,applyFleetCommand}=await import("../src/fleet.mjs");
   const authority=await migrated(new SqliteFleetRepository(":memory:"));
   t.after(()=>authority.close());
-  await authority.get("w");
+  await authority.withTransaction((tx)=>tx.ensureFleet("w",{fleet:{schemaVersion:1,features:{},leads:{},supervisors:{},jobs:{}},updatedAt:new Date().toISOString()}));
   const supervisorToken="s".repeat(64);
   let fleet={schemaVersion:1,features:{},leads:{},jobs:{}};
   fleet=applyFleetCommand(fleet,{type:"supervisor_claim",taskId:"t",leaseMs:60000,ownerToken:supervisorToken},"lead","lead");
