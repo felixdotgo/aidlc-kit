@@ -110,9 +110,8 @@ export async function runLoopDaemon({
   } finally { releaseLock(); }
 }
 
-/** Run results that leave the task actionable without progress; retried with backoff like errors.
- * A paused run is included: a human-paused task is never listed as actionable, so this only slows down tasks that stayed active. */
-const RETRY_STATUSES = new Set([LOOP_RUN_STATE.BLOCKED, LOOP_RESULT_STATUS.RECONCILE, LOOP_RUN_STATE.PAUSED]);
+/** Run results that leave the task actionable without progress; retried with backoff like errors. */
+const RETRY_STATUSES = new Set([LOOP_RUN_STATE.BLOCKED, LOOP_RESULT_STATUS.RECONCILE]);
 
 /** Poll/run loop over an authority's `listActionable` and `turn`. Exported for tests (inject `now`). */
 export async function daemonLoop({ poll, signal, cancelSignal, onEvent, now = Date.now, turn, listActionable }) {
