@@ -114,6 +114,13 @@ const FLEET_MUTATIONS = [
   },
 ];
 
+/** The lease renewal tools and the one loop role that may call each (a tool of another role is refused when it runs). */
+export const HEARTBEAT_TOOL_ROLES = Object.freeze(
+  Object.fromEntries(
+    FLEET_MUTATIONS.filter(({ name }) => [MCP_TOOL.SUPERVISOR_HEARTBEAT, MCP_TOOL.RUN_HEARTBEAT, MCP_TOOL.JOB_HEARTBEAT].includes(name)).map(({ name, role }) => [name, role]),
+  ),
+);
+
 /** One lease or job mutation tool: a fenced fleet command applied under the credential's identity and role. */
 const fleetMutation = ({ name, role, schema, type }) => ({
   name,

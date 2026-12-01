@@ -8,11 +8,12 @@ import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { createMcpExpressApp } from "@modelcontextprotocol/express";
 import { createChangeNotifier } from "./change-notifier.mjs";
 import { SINGLE_TOKEN_PRINCIPAL, allowedWorkspacesOf } from "./access.mjs";
-import { MCP_TOOL, MIN_FLEET_TOKEN_LENGTH, WAIT_SCOPE } from "./constants/index.mjs";
+import { MIN_FLEET_TOKEN_LENGTH, WAIT_SCOPE } from "./constants/index.mjs";
 import { RateLimitedError } from "./errors.mjs";
 import { METRICS_CONTENT_TYPE, OUTCOME_RATE_LIMITED, ROLE_SINGLE, createMetrics } from "./metrics.mjs";
 import { DEFAULT_MAX_CONCURRENT_WAITS, DEFAULT_RATE_LIMIT_PER_MINUTE, createConcurrencyGate, createRateLimiter } from "./rate-limit.mjs";
 import { LOG_LEVEL_ERROR, writeStderrLine } from "./stderr-log.mjs";
+import { HEARTBEAT_TOOL_ROLES } from "./tools/fleet.mjs";
 import { failure, internalErrorMessage } from "./tools/support.mjs";
 
 const LOG_EVENT_NOT_READY = "not_ready";
@@ -64,8 +65,8 @@ const BODY_PARSER_ERROR_TYPE = Object.freeze({
   ENCODING_UNSUPPORTED: "encoding.unsupported",
   CHARSET_UNSUPPORTED: "charset.unsupported",
 });
-/** Lease renewals are never refused by the request rate limit: a refused renewal would end the holder's lease. */
-const RATE_LIMIT_EXEMPT_TOOLS = Object.freeze([MCP_TOOL.SUPERVISOR_HEARTBEAT, MCP_TOOL.RUN_HEARTBEAT, MCP_TOOL.JOB_HEARTBEAT]);
+/** Lease renewals draw from their own bucket, this many times the size of the request bucket, so a refused renewal never ends a lease. */
+const HEARTBEAT_BUCKET_FACTOR = 10;
 
 const equalToken = (left, right) => {
   const a = Buffer.from(left);
@@ -92,12 +93,16 @@ export const hostnameOf = (value) => {
   return lower.split(HOST_PORT_SEPARATOR)[0];
 };
 
+/** Whether a `Host` value is malformed: a bracketed IPv6 address without its closing bracket. */
+const hasUnclosedBracket = (value) => value.startsWith(IPV6_START) && !value.includes(IPV6_END);
+
 const hasPort = (value) => (value.startsWith(IPV6_START) ? value.includes(`${IPV6_END}${HOST_PORT_SEPARATOR}`) : value.includes(HOST_PORT_SEPARATOR));
 
 /** Whether the `Host` header value is one of the allowed `host[:port]` entries (an entry without a port allows any port). */
 const hostAllowed = (hostHeader, allowedHosts) => {
   if (typeof hostHeader !== "string" || hostHeader === "") return false;
   const lower = hostHeader.toLowerCase();
+  if (hasUnclosedBracket(lower)) return false;
   return allowedHosts.some((entry) => (hasPort(entry) ? entry === lower : entry === hostnameOf(lower)));
 };
 
@@ -124,10 +129,17 @@ const singleToolCallOf = (body) => {
   return !Array.isArray(body) && calls.length === 1 && calls[0].id !== undefined ? calls[0] : undefined;
 };
 
-/** Whether every message of a body is a call of an exempt tool (a body without tool calls is not exempt). */
-const isRateLimitExempt = (body) => {
-  const calls = toolCallsOf(body);
-  return calls.length > 0 && calls.every((message) => RATE_LIMIT_EXEMPT_TOOLS.includes(message.params?.name));
+/** How many tokens a body costs: one per JSON-RPC message, so a batch cannot hide many calls behind one request. */
+const requestCost = (body) => (Array.isArray(body) ? Math.max(1, body.length) : 1);
+
+/**
+ * Whether a body is a lease renewal the caller may make: exactly one `tools/call` (never a batch) of a heartbeat tool that is
+ * registered for the caller's mode and role. An unknown tool, a fleet tool in single-token mode and a tool of another role are charged.
+ */
+const isHeartbeatCall = (body, fleetPrincipal) => {
+  if (Array.isArray(body) || !fleetPrincipal) return false;
+  const name = body?.method === TOOL_CALL_METHOD ? body.params?.name : undefined;
+  return typeof name === "string" && Object.hasOwn(HEARTBEAT_TOOL_ROLES, name) && HEARTBEAT_TOOL_ROLES[name] === fleetPrincipal.role;
 };
 
 /** The status, JSON-RPC code and message of a failure raised before a tool ran, when its text is safe to show; else undefined. */
@@ -182,10 +194,9 @@ const rateLimitedResponse = (req, res, retryAfterMs) => {
   return res.status(HTTP_STATUS.TOO_MANY_REQUESTS).json(rpcError(JSON_RPC_ERROR.SERVER, new RateLimitedError(retryAfterMs).message));
 };
 
-/** Charge one request to the authenticated principal; /healthz and /readyz are registered before it and never reach it. */
-const rateLimit = (limiter, log, metrics) => (req, res, next) => {
-  if (isRateLimitExempt(req.body)) return next();
-  const verdict = limiter.take(req.principalId);
+/** Charge a request to the authenticated principal (one token per JSON-RPC message; lease renewals to their own larger bucket); /healthz and /readyz are registered before it and never reach it. */
+const rateLimit = (limiter, heartbeatLimiter, log, metrics) => (req, res, next) => {
+  const verdict = isHeartbeatCall(req.body, req.fleetPrincipal) ? heartbeatLimiter.take(req.principalId) : limiter.take(req.principalId, requestCost(req.body));
   if (verdict.allowed) return next();
   const role = req.fleetPrincipal?.role ?? ROLE_SINGLE;
   for (const message of toolCallsOf(req.body)) metrics.recordToolCall({ tool: message.params?.name, role, outcome: OUTCOME_RATE_LIMITED });
@@ -246,6 +257,7 @@ export const createHttpApp = (config, { repository, coordination, fleet, notifie
   const log = config.log ?? writeStderrLine;
   const metrics = config.metrics ?? createMetrics();
   const limiter = createRateLimiter({ perMinute: rateLimitPerMinute, now });
+  const heartbeatLimiter = createRateLimiter({ perMinute: rateLimitPerMinute * HEARTBEAT_BUCKET_FACTOR, now });
   const waitGate = createConcurrencyGate({ max: maxConcurrentWaits });
   if (!workspaceAllowlist) log({ ts: new Date().toISOString(), level: LOG_LEVEL_WARN, event: LOG_EVENT_UNRESTRICTED, message: UNRESTRICTED_MESSAGE });
   if (!fleetEnabled && tokens.some((value) => value.length < MIN_FLEET_TOKEN_LENGTH)) {
@@ -295,7 +307,7 @@ export const createHttpApp = (config, { repository, coordination, fleet, notifie
     return res.status(HTTP_STATUS.UNAUTHORIZED).json({ error: "unauthorized" });
   });
   if (!metricsPublic) app.get(METRICS_PATH, serveMetrics);
-  app.post(MCP_PATH, rateLimit(limiter, log, metrics), async (req, res) => {
+  app.post(MCP_PATH, rateLimit(limiter, heartbeatLimiter, log, metrics), async (req, res) => {
     const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     // A client that disconnects ends its pending workspace_wait instead of holding it until waitMs.
     const disconnected = new AbortController();

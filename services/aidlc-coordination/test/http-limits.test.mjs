@@ -140,6 +140,17 @@ test("MCP_ALLOWED_HOSTS restricts the Host header to the listed host[:port] valu
   }
 });
 
+test("a bracketed IPv6 Host value without its closing bracket is refused, even when an entry would match the empty name", async () => {
+  const app = await startApp({ config: { allowedHosts: ["[::1]", "127.0.0.1"] } });
+  try {
+    assert.equal(await withHost(app, "[::1]:8787"), 200);
+    assert.equal(await withHost(app, "[::1"), 403);
+    assert.equal(await withHost(app, "[::1:8787"), 403);
+  } finally {
+    await app.stop();
+  }
+});
+
 test("hostnameOf strips the port and keeps IPv6 brackets", () => {
   assert.equal(hostnameOf("Example.COM:80"), "example.com");
   assert.equal(hostnameOf("[::1]:8787"), "[::1]");

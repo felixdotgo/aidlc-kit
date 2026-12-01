@@ -20,6 +20,17 @@ test("the defaults are 600 requests a minute and 16 concurrent waits", () => {
   assert.equal(DEFAULT_MAX_CONCURRENT_WAITS, 16);
 });
 
+test("a cost of several tokens is spent at once, and a cost above the whole bucket is never allowed", () => {
+  const time = clock();
+  const limiter = createRateLimiter({ perMinute: 60, now: time.now });
+  assert.equal(limiter.take("a", 50).allowed, true);
+  const refused = limiter.take("a", 20);
+  assert.equal(refused.allowed, false);
+  assert.equal(refused.retryAfterMs, 10000);
+  assert.equal(limiter.take("b", 61).allowed, false);
+  assert.equal(limiter.take("b", 60).allowed, true);
+});
+
 test("the token bucket allows a full burst, refuses the next request with a wait time and refills with the clock", () => {
   const time = clock();
   const limiter = createRateLimiter({ perMinute: 60, now: time.now });
@@ -227,6 +238,72 @@ test("lease renewals are never refused by the request rate limit", async () => {
     assert.equal((await app.call(FLEET_TOKENS.lead, "fleet_get", { workspace: "w" })).value.code, "RATE_LIMITED");
     const renewal = await app.call(FLEET_TOKENS.lead, "supervisor_heartbeat", { workspace: "w", expectedRevision: 0, idempotencyKey: "h" });
     assert.notEqual(renewal.value?.code, "RATE_LIMITED");
+  } finally {
+    await app.stop();
+  }
+});
+
+const toolCall = (name, args = {}, id = 1) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+const postBody = (app, token, body) =>
+  fetch(app.url, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+const HEARTBEAT_ARGS = { workspace: "w", expectedRevision: 0, idempotencyKey: "hb" };
+
+test("a JSON-RPC batch is charged one token per message", async () => {
+  const app = await startApp({ config: { rateLimitPerMinute: 5, now: clock().now } });
+  try {
+    const batch = (size) => Array.from({ length: size }, (_, index) => toolCall("service_info", {}, index + 1));
+    assert.equal((await postBody(app, SINGLE_TOKEN, batch(4))).status, 200, "four messages cost four of five tokens");
+    assert.equal((await postBody(app, SINGLE_TOKEN, batch(2))).status, 429, "two more do not fit");
+    assert.equal((await postBody(app, SINGLE_TOKEN, toolCall("service_info"))).status, 200, "one token is left");
+    assert.equal((await app.call(SINGLE_TOKEN, "service_info", {})).value.code, "RATE_LIMITED", "and then the bucket is empty");
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a heartbeat batch, an unknown tool and a heartbeat tool of another role are charged; a single registered heartbeat is not", async () => {
+  const time = clock();
+  const app = await startApp({ fleetMode: true, config: { rateLimitPerMinute: 2, now: time.now } });
+  try {
+    const lead = FLEET_TOKENS.lead;
+    const heartbeat = (id) => toolCall("supervisor_heartbeat", HEARTBEAT_ARGS, id);
+    assert.equal((await postBody(app, lead, [heartbeat(1), heartbeat(2), heartbeat(3)])).status, 429, "a batch of heartbeats costs three tokens of two");
+    assert.equal((await postBody(app, lead, toolCall("not_a_tool"))).status, 200);
+    assert.equal((await postBody(app, lead, toolCall("not_a_tool"))).status, 200);
+    const refusedUnknown = await app.call(lead, "not_a_tool", {});
+    assert.equal(refusedUnknown.value?.code, "RATE_LIMITED", "an unknown tool name is charged");
+    const worker = FLEET_TOKENS.w1;
+    await postBody(app, worker, toolCall("fleet_get", { workspace: "w" }));
+    await postBody(app, worker, toolCall("fleet_get", { workspace: "w" }));
+    const lease = await app.call(worker, "supervisor_heartbeat", HEARTBEAT_ARGS);
+    assert.equal(lease.value.code, "RATE_LIMITED", "a lead-only heartbeat called by a worker is charged");
+    const single = await startApp({ config: { rateLimitPerMinute: 1, now: time.now } });
+    try {
+      await single.call(SINGLE_TOKEN, "service_info", {});
+      assert.equal((await single.call(SINGLE_TOKEN, "supervisor_heartbeat", HEARTBEAT_ARGS)).value.code, "RATE_LIMITED", "single-token mode has no heartbeat tool: charged");
+    } finally {
+      await single.stop();
+    }
+  } finally {
+    await app.stop();
+  }
+});
+
+test("registered heartbeats draw from their own bucket of ten times the rate, so a flood of them is still bounded", async () => {
+  const app = await startApp({ fleetMode: true, config: { rateLimitPerMinute: 2, now: clock().now } });
+  try {
+    const lead = FLEET_TOKENS.lead;
+    await app.call(lead, "fleet_get", { workspace: "w" });
+    await app.call(lead, "fleet_get", { workspace: "w" });
+    assert.equal((await app.call(lead, "fleet_get", { workspace: "w" })).value.code, "RATE_LIMITED", "the request bucket is empty");
+    const codes = [];
+    for (let index = 0; index < 20; index += 1) codes.push((await app.call(lead, "supervisor_heartbeat", HEARTBEAT_ARGS)).value?.code);
+    assert.equal(codes.filter((code) => code === "RATE_LIMITED").length, 0, "the first twenty (ten times two) are admitted");
+    assert.equal((await app.call(lead, "supervisor_heartbeat", HEARTBEAT_ARGS)).value.code, "RATE_LIMITED", "the twenty-first is refused");
   } finally {
     await app.stop();
   }

@@ -15,24 +15,27 @@ export const WAIT_RETRY_AFTER_MS = 1000;
 
 /**
  * A token bucket per key. The bucket holds up to `perMinute` tokens and refills at `perMinute` tokens per minute; it starts full.
- * `take(key)` spends one token: `{ allowed: true }`, or `{ allowed: false, retryAfterMs }` when the bucket is empty.
+ * `take(key, cost)` spends `cost` tokens (default 1): `{ allowed: true }`, or `{ allowed: false, retryAfterMs }` when the bucket holds
+ * fewer; a cost above the whole bucket is never allowed.
  */
 export const createRateLimiter = ({ perMinute = DEFAULT_RATE_LIMIT_PER_MINUTE, now = Date.now } = {}) => {
   const buckets = new Map();
   const refillPerMs = perMinute / MS_PER_MINUTE;
-  const take = (key) => {
+  const take = (key, cost = 1) => {
     if (perMinute <= 0) return { allowed: true };
+    const price = Math.max(1, cost);
+    if (price > perMinute) return { allowed: false, retryAfterMs: MS_PER_MINUTE };
     const time = now();
     const bucket = buckets.get(key) ?? { tokens: perMinute, updatedAt: time };
     const elapsed = Math.max(0, time - bucket.updatedAt);
     bucket.tokens = Math.min(perMinute, bucket.tokens + elapsed * refillPerMs);
     bucket.updatedAt = time;
     buckets.set(key, bucket);
-    if (bucket.tokens >= 1) {
-      bucket.tokens -= 1;
+    if (bucket.tokens >= price) {
+      bucket.tokens -= price;
       return { allowed: true };
     }
-    return { allowed: false, retryAfterMs: Math.max(MIN_RETRY_AFTER_MS, Math.ceil((1 - bucket.tokens) / refillPerMs)) };
+    return { allowed: false, retryAfterMs: Math.max(MIN_RETRY_AFTER_MS, Math.ceil((price - bucket.tokens) / refillPerMs)) };
   };
   return { take };
 };
