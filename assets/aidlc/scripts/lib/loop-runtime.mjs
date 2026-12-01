@@ -223,6 +223,8 @@ const TURN_LIMIT_REASON = "turn limit reached";
 const TOKEN_BUDGET_REASON = "token budget reached";
 /** Agent turns one lead turn accounts for in the run usage. */
 const LEAD_TURN_COUNT = 1;
+/** Within one lead turn the in-turn checkpoint is written at most this often; the end-of-turn checkpoint is always written. */
+export const LEAD_CHECKPOINT_DEBOUNCE_MS = 10000;
 
 /** Persist the run record with a fresh `updatedAt`. */
 function saveRecord(root, record) {
@@ -360,8 +362,9 @@ function leadEventEmitter(taskId, action, onEvent) {
 
 /** Run the agent driver for one lead turn, recording the session id it ran under and the turn's usage; throws when no session id was captured. */
 async function driveLeadTurn(ctx, { driver, prompt, limits, cancelSignal, env, leadEvent }) {
-  const { root, taskId, record } = ctx;
+  const { root, taskId, record, now } = ctx;
   let observedId = record.sessionId;
+  let lastCheckpointAt = null;
   const adoptSession = (id) => {
     observedId = id;
     record.sessionId = id;
@@ -381,7 +384,8 @@ async function driveLeadTurn(ctx, { driver, prompt, limits, cancelSignal, env, l
     },
     onEvent: (event) => {
       leadEvent(event);
-      if (event?.type === LOOP_EVENT.LIFECYCLE_COMMAND) {
+      if (event?.type === LOOP_EVENT.LIFECYCLE_COMMAND && (lastCheckpointAt === null || now() - lastCheckpointAt >= LEAD_CHECKPOINT_DEBOUNCE_MS)) {
+        lastCheckpointAt = now();
         const observed = readCanonical(root, taskId);
         const signal = fingerprint(root, observed.task, observed.action);
         record.checkpoint = checkpoint(observed.task, observed.action, signal.tree, record.iteration);
@@ -564,11 +568,12 @@ export async function runLoop({
   signal: stopSignal,
   cancelSignal,
   env,
+  now = Date.now,
 }) {
   const stopState = () => ({ stopping: Boolean(stopSignal?.aborted || cancelSignal?.aborted), cancelled: Boolean(cancelSignal?.aborted) });
   const root = validateRoot(rootInput);
   const { record, limits } = openRunRecord({ root, taskId, agent, mode, limitInput, preflight, onEvent });
-  const ctx = { root, taskId, record, onEvent };
+  const ctx = { root, taskId, record, onEvent, now };
   const held = acquireRunLease(root, taskId, record, onEvent);
   try {
     let current = readCanonical(root, taskId);
