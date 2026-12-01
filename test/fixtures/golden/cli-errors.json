@@ -42,7 +42,7 @@
   "status-wait-before-gate-check-passes": {
     "status": 1,
     "stdout": "",
-    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Gate is not ready: ARTIFACT_MISSING: .agents/data/tasks/golden-task/intent.md does not exist\"}}\n"
+    "stderr": "{\"ok\":false,\"error\":{\"message\":\"Gate is not ready: ARTIFACT_MISSING: .agents/data/tasks/<STAMP>-golden-task/intent.md does not exist\"}}\n"
   },
   "approve-without-wait": {
     "status": 1,
@@ -76,7 +76,7 @@
   },
   "gate-check-missing-intent": {
     "status": 1,
-    "stdout": "ERROR ARTIFACT_MISSING: .agents/data/tasks/golden-task/intent.md does not exist\n",
+    "stdout": "ERROR ARTIFACT_MISSING: .agents/data/tasks/<STAMP>-golden-task/intent.md does not exist\n",
     "stderr": ""
   },
   "gate-view-unknown-task": {

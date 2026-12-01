@@ -14,6 +14,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { applyPlan, planInit } from "../../src/installer.js";
 import type { InitOptions } from "../../src/model.js";
+import { taskDirPath } from "../../src/task-dir.js";
 import { repoPath } from "./guard-support.js";
 
 const GOLDEN_DIR = "test/fixtures/golden";
@@ -22,6 +23,9 @@ const UPDATE_ENABLED = "1";
 const ROOT_PLACEHOLDER = "<ROOT>";
 const TIMESTAMP_PLACEHOLDER = "<TIMESTAMP>";
 const TIMESTAMP_PATTERN = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g;
+const STAMP_PLACEHOLDER = "<STAMP>";
+/** The `YYYYMMDD-HHmm-` prefix a new task's directory carries (local time of the machine), masked like the root and timestamps. */
+const DIR_STAMP_PATTERN = /(tasks\/)\d{8}-\d{4}-/g;
 const SYNTHETIC_ROOT = "/golden/root";
 const TASK_ID = "golden-task";
 const STAMP = "2026-01-01T00:00:00.000Z";
@@ -154,7 +158,7 @@ const cleanEnv = (): NodeJS.ProcessEnv =>
 /** Install the workflow into a fresh directory and return a runner whose output has the root and timestamps masked. */
 const withInstalledWorkflow = (body: (cli: (script: string, args: string[]) => CliResult, root: string) => void): void => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aidlc-golden-")));
-  const mask = (text: string): string => text.replaceAll(root, ROOT_PLACEHOLDER).replace(TIMESTAMP_PATTERN, TIMESTAMP_PLACEHOLDER);
+  const mask = (text: string): string => text.replaceAll(root, ROOT_PLACEHOLDER).replace(TIMESTAMP_PATTERN, TIMESTAMP_PLACEHOLDER).replace(DIR_STAMP_PATTERN, `$1${STAMP_PLACEHOLDER}-`);
   try {
     applyPlan(root, planInit(initOptions(root)));
     body((script, args) => {
@@ -184,7 +188,8 @@ test("golden: task create response, phase packets, gate view and continuation gu
     }
     expectGolden("task-next-continuation-required.json", toJson(cli("task-next.mjs", [TASK_ID, "--require-stop"])));
 
-    const taskDir = join(root, ".agents/data/tasks", TASK_ID);
+    // The agent writes the artifact where task state says it lives; the folder name carries a time stamp.
+    const taskDir = taskDirPath(root, TASK_ID);
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "intent.md"), INTENT);
     expectGolden("gate-check-g0.txt", succeed(cli("gate-check.mjs", [TASK_ID, "--gate", "G0_confirm"])).stdout);

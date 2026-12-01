@@ -4,9 +4,9 @@
 > **Status:** `blocked_on_user` · **Risk:** `normal` · **Areas:** `root`
 
 ### Review artifacts
-- **intent:** [\.agents/data/tasks/golden-task/intent\.md](.agents/data/tasks/golden-task/intent.md)
-- **design:** [\.agents/data/tasks/golden-task/design\.md](.agents/data/tasks/golden-task/design.md)
-- **workplan:** [\.agents/data/tasks/golden-task/workplan\.md](.agents/data/tasks/golden-task/workplan.md)
+- **intent:** [\.agents/data/tasks/<STAMP>-golden-task/intent\.md](.agents/data/tasks/<STAMP>-golden-task/intent.md)
+- **design:** [\.agents/data/tasks/<STAMP>-golden-task/design\.md](.agents/data/tasks/<STAMP>-golden-task/design.md)
+- **workplan:** [\.agents/data/tasks/<STAMP>-golden-task/workplan\.md](.agents/data/tasks/<STAMP>-golden-task/workplan.md)
 
 **Decisions:** none  
 **Execution:** none
