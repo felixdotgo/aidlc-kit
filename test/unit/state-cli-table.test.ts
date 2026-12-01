@@ -127,15 +127,31 @@ test("stdin options are rejected where they make no sense, with the existing mes
 test("assignment claim from a directory that is not a project says so and creates nothing", async () => {
   const { existsSync, readdirSync } = await import("node:fs");
   const notProject = mkdtempSync(join(tmpdir(), "aidlc-not-a-project-"));
+  const nested = join(notProject, "nested");
+  mkdirSync(join(nested, ".agents"), { recursive: true }); // a directory with its own .agents but no installed workflow
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith(ENV_PREFIX_TO_DROP)));
   try {
-    for (const root of [notProject, join(notProject, "missing")]) {
-      const result = spawnSync(process.execPath, [join(SCRIPTS, "assignment.mjs"), "claim", TASK_ID, "A", "--worker", "w1", "--paths", "src/a", "--root", root], { cwd: notProject, encoding: "utf8", env });
+    for (const action of ["claim", "reconcile"]) for (const root of [notProject, join(notProject, "missing"), nested]) {
+      const args = action === "claim" ? ["claim", TASK_ID, "A", "--worker", "w1", "--paths", "src/a"] : ["reconcile", TASK_ID];
+      const result = spawnSync(process.execPath, [join(SCRIPTS, "assignment.mjs"), ...args, "--root", root], { cwd: notProject, encoding: "utf8", env });
       assert.equal(result.status, 1);
-      assert.match(result.stderr, /Explicit project root must contain \.agents: /);
+      assert.match(result.stderr, /Not an AI-DLC project root \(no \.agents\/aidlc\): .*; run from the project root or pass --root/);
       assert.doesNotMatch(result.stderr, /Unknown canonical task/);
     }
-    assert.deepEqual(readdirSync(notProject), [], "no stray .agents directory is left behind");
+    assert.deepEqual(readdirSync(notProject), ["nested"], "nothing is created in a directory that is not a project");
+    assert.deepEqual(readdirSync(join(nested, ".agents")), [], "no state directory appears under a foreign .agents");
     assert.equal(existsSync(join(notProject, "missing")), false);
   } finally { rmSync(notProject, { recursive: true, force: true }); }
+});
+
+test("gate present gives the gate code only to the gate's own refusal, never to a programming error", async () => {
+  const { saveState } = await import(pathToFileURL(join(SCRIPTS, "lib/store.mjs")).href) as { saveState: (root: string, state: unknown) => unknown };
+  withProject((cli, root) => {
+    assert.equal(cli("state.mjs", ["task", "create", TASK_ID, "--title", "Demo"]).status, 0);
+    const state = { schemaVersion: 4, archive: {}, tasks: { [TASK_ID]: { ...taskOf(cli), title: 123 } } };
+    saveState(root, state); // loosely typed state, as a hand edit or an older writer may leave it
+    const result = cli("state.mjs", ["gate", "present", TASK_ID]);
+    assert.notEqual(result.status, 0);
+    assert.equal(errorOf(result).code, undefined, "an internal error is not reported as a gate that is not ready");
+  });
 });

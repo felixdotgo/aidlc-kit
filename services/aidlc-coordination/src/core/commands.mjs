@@ -86,10 +86,16 @@ const COMMAND_SHAPE = Object.freeze({
 export const commandDescriptor = (op, taskId, args = {}) => ({ op, taskId, args });
 
 /**
- * A value made only of these characters is one shell word as written and needs no quoting. Letters, marks and digits
- * of any script are included: they are never special to a shell, so an id such as `Sửa` or `数据库` stays as written.
+ * What makes a value unsafe as a bare shell word: nothing in it at all, whitespace or a control character, a character
+ * the shell acts on anywhere in a word, a brace list (`{a,b}`, `{1..3}`), or a leading `#` (comment) or `~` (home
+ * directory). Everything else is written exactly as given, in any script and with any other punctuation, so a
+ * command that was already correct keeps its text.
  */
-const SHELL_SAFE_VALUE = /^[\p{L}\p{M}\p{N}._/:=@,+-]+$/u;
+const SHELL_ACTIVE_CHARACTER = /[\s\u0000-\u001f\u007f|&;<>()$`\\"'*?[\]]/u;
+const SHELL_BRACE_LIST = /\{[^{}]*(?:,|\.\.)[^{}]*\}/;
+const SHELL_ACTIVE_FIRST_CHARACTER = /^[#~]/;
+const needsQuoting = (word) => word === "" || SHELL_ACTIVE_CHARACTER.test(word) || SHELL_BRACE_LIST.test(word) || SHELL_ACTIVE_FIRST_CHARACTER.test(word);
+
 /**
  * Characters a POSIX shell still expands inside double quotes once `JSON.stringify` has escaped `"` and `\`.
  * A backslash is deliberately absent, so a Windows path keeps the double-quoted form it always had, and so is `!`,
@@ -107,12 +113,12 @@ const ITEM_ARGUMENT = "itemId";
 const singleQuoted = (value) => `${SINGLE_QUOTE}${value.replaceAll(SINGLE_QUOTE, ESCAPED_SINGLE_QUOTE)}${SINGLE_QUOTE}`;
 
 /**
- * One shell word for `value`. A value of safe characters is written as is, so ordinary commands are unchanged;
- * anything else is single-quoted, which stops the shell from interpreting it (`;`, `$()`, backticks, spaces).
+ * One shell word for `value`. A value the shell would pass through untouched is written as is, so commands that
+ * already worked are unchanged; anything else is single-quoted, which stops the shell from interpreting it.
  */
 const shellWord = (value, { placeholderAllowed = true } = {}) => {
   const word = String(value);
-  if (SHELL_SAFE_VALUE.test(word) || (placeholderAllowed && PLACEHOLDER_VALUES.has(word))) return word;
+  if (!needsQuoting(word) || (placeholderAllowed && PLACEHOLDER_VALUES.has(word))) return word;
   return singleQuoted(word);
 };
 

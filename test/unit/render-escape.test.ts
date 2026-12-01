@@ -92,3 +92,8 @@ test("a decision and an item with newlines stay on one line each", () => {
   assert.ok(lines.includes("- [ ] d1 — a - [x] fake — b ## Fake"));
   assert.ok(lines.includes("- [x] i1 — x - [x] fake"));
 });
+
+test("a tab inside free text is kept: it cannot start a new line", () => {
+  const task = { ...ordinaryTask(), title: "Demo\ttask" };
+  assert.ok(render.renderWorkplan(task).includes("Demo\ttask"));
+});

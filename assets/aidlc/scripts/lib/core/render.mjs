@@ -24,7 +24,7 @@ const COMBINED_CONFIRMATION_META = Object.freeze({
 const COMBINED_CONFIRMATION_GATES = Object.freeze([GATE.G0_CONFIRM, GATE.G1_REVIEW]);
 
 /** Line terminators and control characters that would let a free-text value start a new markdown line. */
-const LINE_BREAK_RUN = /[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g;
+const LINE_BREAK_RUN = /[\u0000-\u0008\u000a-\u001f\u007f\u0085\u2028\u2029]+/g;
 
 /**
  * Free text interpolated into a workplan line: every run of line breaks/control characters becomes one space so the value

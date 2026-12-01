@@ -415,8 +415,13 @@ test("formatCommand leaves ordinary values unquoted and quotes anything a shell 
   assert.match(contextCommand("$(touch pwned)"), / --item '\$\(touch pwned\)' /);
   assert.match(contextCommand("it's"), / --item 'it'\\''s' /);
   assert.match(contextCommand("Sửa lỗi"), / --item 'Sửa lỗi' /, "a non-ASCII id with a space is one quoted word");
-  for (const id of ["Sửa", "Sữa", "数据库", "Đặt", "thiết-kế_2", "a/b"]) {
-    assert.match(contextCommand(id), new RegExp(` --item ${id} `), `${id} is written exactly as before: letters of any script need no quotes`);
+  // Written exactly as before: none of these is touched by a shell, so the command text does not change.
+  for (const id of ["Sửa", "Sữa", "数据库", "Đặt", "thiết-kế_2", "a/b", "item#1", "a%b", "a~b", "a^b", "a!b", "a{b}", "a·b", "a—b", "🙂", "v1.2+rc=3,x@y:z"]) {
+    assert.ok(contextCommand(id).includes(` --item ${id} --root `), `${id} stays unquoted`);
+  }
+  // Quoted, because a shell would act on them: comment, home directory, brace list, glob, redirection, empty word.
+  for (const id of ["#1", "~user", "a{b,c}", "x{1..3}", "a*b", "a?b", "a[b]", "a>b", "a\\b", 'a"b', "a\tb"]) {
+    assert.ok(contextCommand(id).includes(` --item '${id}' --root `), `${id} is quoted`);
   }
   assert.match(contextCommand(COMMAND_PLACEHOLDER.REASON), / --item '<reason>' /, "an item id is data, never a placeholder");
 
@@ -458,7 +463,8 @@ test("a hostile item id or project root never executes when the follow-up comman
   const sandbox = mkdtempSync(join(tmpdir(), "aidlc-shell-word-"));
   try {
     const marker = join(sandbox, "pwned");
-    const hostileIds = [`x; touch ${marker}`, `$(touch ${marker})`, `\`touch ${marker}\``, `a' ; touch ${marker} ; '`, `x\ntouch ${marker}`, `x && touch ${marker}`, `x | touch ${marker}`, "Sửa lỗi", "Sửa", "数据库"];
+    const hostileIds = [`x; touch ${marker}`, `$(touch ${marker})`, `\`touch ${marker}\``, `a' ; touch ${marker} ; '`, `x\ntouch ${marker}`, `x && touch ${marker}`, `x | touch ${marker}`, "Sửa lỗi", "Sửa", "数据库",
+      "item#1", "a%b", "a~b", "a^b", "a!b", "a{b}", "🙂", "#1", "~user", "a{b,c}", "x{1..3}", "a*b", "a?b", "a[b]", "a>b"];
     const roots = [join(sandbox, "pro$(touch pwned)`touch pwned`ject"), join(sandbox, 'pro"ject \\ with spaces')];
     for (const root of roots) for (const itemId of hostileIds) {
       // Run the exact command string through a shell with `node` replaced by a function that prints its arguments.

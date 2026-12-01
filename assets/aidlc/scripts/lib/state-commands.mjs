@@ -463,7 +463,9 @@ const presentGateCommand = ({ root, state, store, id, now, persist }) => {
     try {
       setTaskStatus(state, id, { status: TASK_STATUS.BLOCKED_ON_USER, root }, now());
     } catch (error) {
-      throw new LifecycleError(LIFECYCLE_ERROR_CODE.GATE_NOT_READY, error instanceof Error ? error.message : String(error), { cause: error });
+      // Only the gate's own refusal gets the code; a programming error (TypeError and the like) must surface as itself.
+      if (!(error instanceof Error) || error.name !== PLAIN_ERROR_NAME) throw error;
+      throw new LifecycleError(LIFECYCLE_ERROR_CODE.GATE_NOT_READY, error.message, { cause: error });
     }
   }
   persist([task]);
@@ -471,6 +473,9 @@ const presentGateCommand = ({ root, state, store, id, now, persist }) => {
   if (store.warnings.length) console.error(JSON.stringify({ warnings: store.warnings }));
   console.log(formatGateView(task, checkGate(root, state, id, task.gate), OUTPUT_FORMAT.MARKDOWN).trimEnd());
 };
+
+/** `name` of an expected failure raised with `new Error(...)`, as opposed to TypeError, RangeError and other programming errors. */
+const PLAIN_ERROR_NAME = "Error";
 
 /** Action name of `gate present`; it is deliberately absent from `USAGE`, whose text agents already rely on. */
 const GATE_PRESENT_ACTION = "present";
