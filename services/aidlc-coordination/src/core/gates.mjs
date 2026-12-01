@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  ARTIFACTS, ARTIFACT, CLOSED_TASK_STATUSES, DECISION_STATUS, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE,
+  ARTIFACTS, ARTIFACT, CLOSED_TASK_STATUSES, DECISION_STATUS, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_RESULT, GATE, GATE_TARGET,
   HANDOFF_KINDS, ITEM_STATUS, PHASE, PHASES, SETTLED_ITEM_STATUSES, SMALL_CHANGE_COMBINED_SOURCE_SUFFIX, TASK_STATUS
 } from "../constants/index.mjs";
 import { assertNoSymlinkPath } from "../fs-safe.mjs";
@@ -26,13 +26,6 @@ const DESIGN_HEADINGS = Object.freeze([
 ]);
 /** Artifacts the Approve plan check adds to Confirm requirements for a small-track task (intent is checked by G0 already). */
 const PLAN_ARTIFACTS = Object.freeze(ARTIFACTS.filter((name) => name !== ARTIFACT.INTENT));
-/** Phase a gate approval advances the task to. */
-const GATE_TARGET = Object.freeze({
-  [GATE.G0_CONFIRM]: PHASE.PLAN,
-  [GATE.G1_REVIEW]: PHASE.BUILD,
-  [GATE.G2_CODEREVIEW]: PHASE.WRAP
-});
-
 const errorDiagnostic = (code, message) => ({ level: DIAGNOSTIC_LEVEL.ERROR, code, message });
 const isError = (item) => item.level === DIAGNOSTIC_LEVEL.ERROR;
 

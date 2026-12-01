@@ -2,7 +2,9 @@
  * Responsibility: presentation of lifecycle state: the generated workplan markdown, gate views (JSON/markdown/plain) and diagnostics text.
  */
 import { join, resolve } from "node:path";
-import { DECISION_STATUS, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, GATE, ITEM_STATUS, OUTPUT_FORMAT, TASK_TRACK } from "../constants/index.mjs";
+import {
+  DECISION_STATUS, DIAGNOSTIC_CODE, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, GATE, GATE_META, ITEM_STATUS, OUTPUT_FORMAT, TASK_TRACK
+} from "../constants/index.mjs";
 import { assertNoSymlinkPath, writeProjection } from "../fs-safe.mjs";
 import { loadState } from "./persist.mjs";
 
@@ -11,23 +13,6 @@ const GATE_VIEW_SCHEMA_VERSION = 1;
 /** Number of most recent verification/review evidence entries shown in a gate view. */
 const GATE_VIEW_EVIDENCE_LIMIT = 5;
 const GATE_VIEW_EVIDENCE_KINDS = Object.freeze([EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT, EVIDENCE_KIND.REVIEW]);
-const GATE_META = Object.freeze({
-  [GATE.G0_CONFIRM]: {
-    icon: "🟢",
-    title: "Review step · Confirm requirements",
-    action: "Reply `ok` to confirm requirements, or state changes."
-  },
-  [GATE.G1_REVIEW]: {
-    icon: "🔵",
-    title: "Review step · Approve plan",
-    action: "Reply `approve` to approve the plan and start implementation, or state decision changes."
-  },
-  [GATE.G2_CODEREVIEW]: {
-    icon: "🟣",
-    title: "Review step · Review implementation",
-    action: "Approve the implementation to complete the task, or point out what to fix."
-  }
-});
 /** Confirm requirements of a small-track task: one human confirmation also approves the plan. */
 const COMBINED_CONFIRMATION_META = Object.freeze({
   icon: "🟢",

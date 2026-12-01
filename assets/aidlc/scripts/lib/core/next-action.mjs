@@ -7,7 +7,7 @@ import {
   TASK_STATUS
 } from "../constants/index.mjs";
 import { COMMAND_PLACEHOLDER, LIFECYCLE_COMMAND, commandDescriptor, formatCommand } from "./commands.mjs";
-import { hasReview, hasVerification, repairBounds } from "./evidence.mjs";
+import { VERIFY_FAILURE_LIMIT, hasReview, hasVerification, repairBounds } from "./evidence.mjs";
 import { readyTaskItems } from "./items.mjs";
 import { isLegacyG2Wait } from "./migrate.mjs";
 
@@ -82,7 +82,7 @@ const repairExhaustedAction = (task, context) => {
   if (!bounds.verifyExhausted && !bounds.reviewExhausted) return undefined;
   const kind = bounds.reviewExhausted ? HANDOFF_KIND.REVIEW_EXHAUSTED : HANDOFF_KIND.REPAIR_EXHAUSTED;
   const exhaustion = bounds.verifyExhausted
-    ? `3+ failed verify cycles in: ${bounds.exhaustedAreas.join(", ")}`
+    ? `${VERIFY_FAILURE_LIMIT}+ failed verify cycles in: ${bounds.exhaustedAreas.join(", ")}`
     : `${bounds.reviewFailures} failed review passes`;
   return {
     classification: NEXT_ACTION.BLOCKED,

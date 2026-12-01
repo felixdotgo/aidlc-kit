@@ -2,7 +2,7 @@
  * Responsibility: the agentic memory registry (validation, load/save, selection by phase and area, promotion and retirement).
  */
 import { existsSync } from "node:fs";
-import { ID_PATTERN, PHASE } from "../constants/index.mjs";
+import { ID_PATTERN, PHASE, PHASES } from "../constants/index.mjs";
 import { assertNoSymlinkPath, writeProjection } from "../fs-safe.mjs";
 import { MEMORY_REGISTRY_REL, memoryRegistryPath } from "./paths.mjs";
 import { loadState, loadTask } from "./persist.mjs";
@@ -14,7 +14,7 @@ const MEMORY_PRIORITY_MAX = 100;
 /** Agentic memory registry schema version. */
 const MEMORY_SCHEMA_VERSION = 1;
 const MEMORY_REGISTRY_LABEL = "Agentic memory registry";
-const memoryPhases = [PHASE.CLARIFY, PHASE.PLAN, PHASE.BUILD, PHASE.WRAP, MEMORY_WILDCARD];
+const memoryPhases = [...PHASES.filter((phase) => phase !== PHASE.DONE), MEMORY_WILDCARD];
 
 /** An empty registry document. */
 export const emptyMemoryRegistry = () => ({ schemaVersion: MEMORY_SCHEMA_VERSION, entries: [], retired: [] });

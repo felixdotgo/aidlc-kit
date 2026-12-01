@@ -21,14 +21,61 @@ export const GATE = Object.freeze(/** @type {const} */ ({
 }));
 export const GATES = Object.freeze(Object.values(GATE));
 
-/** The gate guarding each phase. */
-export const PHASE_GATE = Object.freeze(/** @type {const} */ ({
-  [PHASE.CLARIFY]: GATE.G0_CONFIRM,
-  [PHASE.PLAN]: GATE.G1_REVIEW,
-  [PHASE.BUILD]: GATE.G2_CODEREVIEW,
-  [PHASE.WRAP]: GATE.NONE,
-  [PHASE.DONE]: GATE.NONE,
+/**
+ * The phase table: for each phase, the gate guarding it, the phase that follows it (the phase a passing approval of its gate
+ * moves the task to, or simply the next phase for a gateless one; null for the last phase), and the human-facing metadata of
+ * its gate (null for a gateless phase). Every other phase/gate lookup is derived from this table.
+ */
+export const PHASE_SPEC = Object.freeze(/** @type {const} */ ({
+  [PHASE.CLARIFY]: {
+    gate: GATE.G0_CONFIRM,
+    next: PHASE.PLAN,
+    gateMeta: {
+      icon: "🟢",
+      title: "Review step · Confirm requirements",
+      action: "Reply `ok` to confirm requirements, or state changes."
+    }
+  },
+  [PHASE.PLAN]: {
+    gate: GATE.G1_REVIEW,
+    next: PHASE.BUILD,
+    gateMeta: {
+      icon: "🔵",
+      title: "Review step · Approve plan",
+      action: "Reply `approve` to approve the plan and start implementation, or state decision changes."
+    }
+  },
+  [PHASE.BUILD]: {
+    gate: GATE.G2_CODEREVIEW,
+    next: PHASE.WRAP,
+    gateMeta: {
+      icon: "🟣",
+      title: "Review step · Review implementation",
+      action: "Approve the implementation to complete the task, or point out what to fix."
+    }
+  },
+  [PHASE.WRAP]: { gate: GATE.NONE, next: PHASE.DONE, gateMeta: null },
+  [PHASE.DONE]: { gate: GATE.NONE, next: null, gateMeta: null },
 }));
+
+/** Derivations over a phase table (parameterised so a table variant derives the same way). */
+export const phaseGateMap = (spec) => Object.freeze(Object.fromEntries(Object.entries(spec).map(([phase, entry]) => [phase, entry.gate])));
+const gatedEntries = (spec) => Object.values(spec).filter((entry) => entry.gate !== GATE.NONE);
+/** The phase a passing approval of each gate moves the task to. */
+export const gateTargetMap = (spec) => Object.freeze(Object.fromEntries(gatedEntries(spec).map((entry) => [entry.gate, entry.next])));
+/** The human-facing metadata (icon, title, action) of each gate. */
+export const gateMetaMap = (spec) => Object.freeze(Object.fromEntries(gatedEntries(spec).map((entry) => [entry.gate, entry.gateMeta])));
+/** The gate whose approval moves a task into `phase`, or undefined when no gate leads there. */
+export const gateBefore = (spec, phase) => gatedEntries(spec).find((entry) => entry.next === phase)?.gate;
+
+/** The gate guarding each phase. */
+export const PHASE_GATE = phaseGateMap(PHASE_SPEC);
+/** The phase a passing approval of each gate moves the task to. */
+export const GATE_TARGET = gateTargetMap(PHASE_SPEC);
+/** The human-facing metadata of each gate. */
+export const GATE_META = gateMetaMap(PHASE_SPEC);
+/** The gate whose approval starts the build; its latest pass bounds the current build's evidence. */
+export const BUILD_START_GATE = gateBefore(PHASE_SPEC, PHASE.BUILD);
 
 /** Task statuses. */
 export const TASK_STATUS = Object.freeze(/** @type {const} */ ({

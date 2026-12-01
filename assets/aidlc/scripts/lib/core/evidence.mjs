@@ -1,12 +1,12 @@
 /**
  * Responsibility: read-only predicates over a task's evidence log (approvals, current-build verification and review, repair bounds).
  */
-import { EVIDENCE_KIND, EVIDENCE_RESULT, GATE, VERIFICATION_EVIDENCE_KINDS } from "../constants/index.mjs";
+import { BUILD_START_GATE, EVIDENCE_KIND, EVIDENCE_RESULT, VERIFICATION_EVIDENCE_KINDS } from "../constants/index.mjs";
 
 /** Area bucket for verification failures that name no area. */
 const UNSCOPED_AREA = "unscoped";
 /** Failed verification cycles in one area that exhaust the repair bound. */
-const VERIFY_FAILURE_LIMIT = 3;
+export const VERIFY_FAILURE_LIMIT = 3;
 /** Failed review passes that exhaust the repair bound. */
 const REVIEW_FAILURE_LIMIT = 2;
 
@@ -27,7 +27,7 @@ export const buildBoundary = (task) => {
   let boundary;
   for (let index = 0; index < task.evidence.length; index += 1) {
     const item = task.evidence[index];
-    if (item.kind === EVIDENCE_KIND.APPROVAL && item.gate === GATE.G1_REVIEW && item.result === EVIDENCE_RESULT.PASS) {
+    if (item.kind === EVIDENCE_KIND.APPROVAL && item.gate === BUILD_START_GATE && item.result === EVIDENCE_RESULT.PASS) {
       boundary = index;
     }
   }
