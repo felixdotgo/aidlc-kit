@@ -58,7 +58,7 @@ node .agents/aidlc/scripts/gate-view.mjs <task-id>
 
 `task next` is the authoritative next instruction; `gate-view` renders the review packet for every gate.
 
-Each task owns `.agents/data/tasks/<task-id>/`: review artifacts (`intent.md`, `design.md`, `workplan.md`) at its root, operational files (assignment claims, event history, loop run record, intake, worker logs) under `runtime/`, which is never committed. Layout and the migration from older versions: [Architecture](./architecture.md#loop-runtime).
+Each task owns one directory under `.agents/data/tasks/`. A task created locally gets `.agents/data/tasks/<YYYYMMDD-HHmm>-<task-id>/` (local time of its `createdAt`, so the folders sort by creation time); a task created before this naming, a task made by loop intake, and every task created through the coordination service (fleet) keep `.agents/data/tasks/<task-id>/`. Existing folders are never renamed. The artifact paths in task state (`task show`, `gate-view`) are the source of truth: take them from there, never build them from the task id. The directory holds review artifacts (`intent.md`, `design.md`, `workplan.md`) at its root, operational files (assignment claims, event history, loop run record, intake, worker logs) under `runtime/`, which is never committed. Layout and the migration from older versions: [Architecture](./architecture.md#loop-runtime).
 
 ### Script contract in brief
 
