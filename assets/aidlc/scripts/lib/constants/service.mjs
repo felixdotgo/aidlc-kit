@@ -39,6 +39,7 @@ export const MCP_TOOL = Object.freeze(/** @type {const} */ ({
   GATE_APPROVE: "gate_approve",
   GATE_REJECT: "gate_reject",
   WORKSPACE_WAIT: "workspace_wait",
+  SERVICE_INFO: "service_info",
 }));
 export const MCP_TOOLS = Object.freeze(Object.values(MCP_TOOL));
 

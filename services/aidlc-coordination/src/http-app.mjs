@@ -10,6 +10,7 @@ import { createChangeNotifier } from "./change-notifier.mjs";
 import { SINGLE_TOKEN_PRINCIPAL, allowedWorkspacesOf } from "./access.mjs";
 import { MCP_TOOL, MIN_FLEET_TOKEN_LENGTH, WAIT_SCOPE } from "./constants/index.mjs";
 import { RateLimitedError } from "./errors.mjs";
+import { METRICS_CONTENT_TYPE, OUTCOME_RATE_LIMITED, ROLE_SINGLE, createMetrics } from "./metrics.mjs";
 import { DEFAULT_MAX_CONCURRENT_WAITS, DEFAULT_RATE_LIMIT_PER_MINUTE, createConcurrencyGate, createRateLimiter } from "./rate-limit.mjs";
 import { LOG_LEVEL_ERROR, writeStderrLine } from "./stderr-log.mjs";
 import { failure, internalErrorMessage } from "./tools/support.mjs";
@@ -30,6 +31,8 @@ const REQUEST_ID_HEADER = "x-request-id";
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const BEARER_PREFIX = "Bearer ";
 const MCP_PATH = "/mcp";
+const METRICS_PATH = "/metrics";
+const CONTENT_TYPE_HEADER = "Content-Type";
 const LOG_STACK_MAX_CHARS = 4000;
 const RETRY_AFTER_HEADER = "Retry-After";
 const ALLOW_HEADER = "Allow";
@@ -146,10 +149,11 @@ const preToolFailure = (error) => {
 };
 
 /** One structured access-log entry per finished request, through the injected `log`. */
-const accessLog = (log) => (req, res, next) => {
+const accessLog = (log, metrics) => (req, res, next) => {
   const started = Date.now();
   req.requestId = requestIdOf(req) ?? randomUUID();
   res.on("finish", () => {
+    metrics.recordHttpRequest(res.statusCode);
     const entry = { ts: new Date().toISOString(), level: LOG_LEVEL_INFO, event: LOG_EVENT_REQUEST, method: req.method, path: req.path, status: res.statusCode };
     const tool = toolNamesOf(req.body);
     if (tool) entry.tool = tool;
@@ -179,10 +183,12 @@ const rateLimitedResponse = (req, res, retryAfterMs) => {
 };
 
 /** Charge one request to the authenticated principal; /healthz and /readyz are registered before it and never reach it. */
-const rateLimit = (limiter, log) => (req, res, next) => {
+const rateLimit = (limiter, log, metrics) => (req, res, next) => {
   if (isRateLimitExempt(req.body)) return next();
   const verdict = limiter.take(req.principalId);
   if (verdict.allowed) return next();
+  const role = req.fleetPrincipal?.role ?? ROLE_SINGLE;
+  for (const message of toolCallsOf(req.body)) metrics.recordToolCall({ tool: message.params?.name, role, outcome: OUTCOME_RATE_LIMITED });
   log({
     ts: new Date().toISOString(),
     level: LOG_LEVEL_WARN,
@@ -223,19 +229,22 @@ const mcpErrorHandler = (log) => (error, req, res, next) => {
 /**
  * Build the express app: access log, public health check, host check, bearer authentication, request limits and the MCP endpoint.
  * `config` is { host, fleetEnabled, token, tokens, fleetCredentials, providers, version, log, workspaceAllowlist, allowedHosts,
- * rateLimitPerMinute, maxConcurrentWaits, now }; `tokens` (default `[token]`) are the accepted shared tokens and a fleet credential
- * may carry `tokens` too; `allowedHosts` limits the `Host` header (unset: the SDK's localhost check only); the two limits default to
+ * rateLimitPerMinute, maxConcurrentWaits, metricsPublic, metrics, now }; `tokens` (default `[token]`) are the accepted shared tokens and a
+ * fleet credential may carry `tokens` too; `allowedHosts` limits the `Host` header (unset: the SDK's localhost check only); the two limits default to
  * 600 requests a minute and 16 concurrent waits per principal (0 disables each) and `now` is the limiter's clock. Repositories are
  * injected, and so may be the change `notifier` (main.mjs passes one so that shutdown can release pending waits). The state and
  * fleet repositories report their committed writes to it. `buildServer(repository, coordination, fleet, principal, options)` makes
  * the MCP server of one request. Nothing is opened or listened on. /healthz is liveness (no database); /readyz pings every
- * configured repository.
+ * configured repository. /metrics (Prometheus text) needs the same bearer authentication as /mcp unless `metricsPublic` is set; it is never
+ * rate limited, and `metrics` (default: a new registry) is the registry it renders.
  */
 export const createHttpApp = (config, { repository, coordination, fleet, notifier = createChangeNotifier() }, buildServer) => {
   const { host, fleetEnabled, token, fleetCredentials = [], providers, version, workspaceAllowlist = null, allowedHosts = null } = config;
+  const { metricsPublic = false } = config;
   const { rateLimitPerMinute = DEFAULT_RATE_LIMIT_PER_MINUTE, maxConcurrentWaits = DEFAULT_MAX_CONCURRENT_WAITS, now = Date.now } = config;
   const tokens = config.tokens ?? (token ? [token] : []);
   const log = config.log ?? writeStderrLine;
+  const metrics = config.metrics ?? createMetrics();
   const limiter = createRateLimiter({ perMinute: rateLimitPerMinute, now });
   const waitGate = createConcurrencyGate({ max: maxConcurrentWaits });
   if (!workspaceAllowlist) log({ ts: new Date().toISOString(), level: LOG_LEVEL_WARN, event: LOG_EVENT_UNRESTRICTED, message: UNRESTRICTED_MESSAGE });
@@ -253,7 +262,7 @@ export const createHttpApp = (config, { repository, coordination, fleet, notifie
   };
   const hostEntries = allowedHosts?.map((entry) => entry.toLowerCase()) ?? null;
   const app = createMcpExpressApp({ host, jsonLimit: JSON_BODY_LIMIT, ...(hostEntries ? { allowedHosts: hostEntries.map(hostnameOf) } : {}) });
-  app.use(accessLog(log));
+  app.use(accessLog(log, metrics));
   if (hostEntries) app.use(hostCheck(hostEntries));
   app.get("/healthz", (req, res) => res.status(HTTP_STATUS.OK).json({ ok: true }));
   app.get("/readyz", async (req, res) => {
@@ -265,6 +274,12 @@ export const createHttpApp = (config, { repository, coordination, fleet, notifie
       res.status(503).json({ ready: false });
     }
   });
+  const serveMetrics = (req, res) => {
+    res.statusCode = HTTP_STATUS.OK;
+    res.setHeader(CONTENT_TYPE_HEADER, METRICS_CONTENT_TYPE);
+    res.end(metrics.render());
+  };
+  if (metricsPublic) app.get(METRICS_PATH, serveMetrics);
   app.use((req, res, next) => {
     if (fleetEnabled) {
       const principal = principalFor(req.headers.authorization ?? "");
@@ -279,13 +294,15 @@ export const createHttpApp = (config, { repository, coordination, fleet, notifie
     }
     return res.status(HTTP_STATUS.UNAUTHORIZED).json({ error: "unauthorized" });
   });
-  app.post(MCP_PATH, rateLimit(limiter, log), async (req, res) => {
+  if (!metricsPublic) app.get(METRICS_PATH, serveMetrics);
+  app.post(MCP_PATH, rateLimit(limiter, log, metrics), async (req, res) => {
     const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     // A client that disconnects ends its pending workspace_wait instead of holding it until waitMs.
     const disconnected = new AbortController();
     const allowedWorkspaces = allowedWorkspacesOf(workspaceAllowlist, req.principalId);
     const access = { principal: req.principalId, allowedWorkspaces, waitGate };
-    const options = { providers, version, requestId: req.requestId, access, log, notifier, signal: disconnected.signal };
+    const limits = { rateLimitPerMinute, maxConcurrentWaits };
+    const options = { providers, version, requestId: req.requestId, access, log, notifier, signal: disconnected.signal, limits, metrics };
     const server = buildServer(repository, coordination, fleet, req.fleetPrincipal ?? null, options);
     // The server and its transport belong to this request alone: release both once the response has ended or the client is gone.
     res.once("close", () => {

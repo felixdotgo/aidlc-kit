@@ -44,9 +44,9 @@ test("importing server.mjs and creating an app opens no port and no database", (
 test("buildServer registers the anonymous tool set and adds fleet tools only for an identity", () => {
   const anonymous = Object.keys(buildServer(fakeRepository, fakeCoordination, null, null)._registeredTools);
   const lead = Object.keys(buildServer(fakeRepository, fakeCoordination, fakeFleet, { id: "lead", role: "lead" })._registeredTools);
-  assert.equal(anonymous.length, 12);
+  assert.equal(anonymous.length, 13);
   assert.deepEqual(lead.slice(0, anonymous.length), anonymous);
-  assert.equal(lead.length, 35);
+  assert.equal(lead.length, 36);
   assert.ok(lead.includes("gate_approve"));
   assert.ok(!anonymous.includes("fleet_get"));
 });

@@ -2,6 +2,15 @@
   "single": {
     "tools": [
       {
+        "name": "service_info",
+        "description": "Read the contract and service versions, the mode and the caller's role, the applied schema version and the request limits.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {}
+        }
+      },
+      {
         "name": "state_get",
         "description": "Pull the current workflow state and derived index for a workspace.",
         "inputSchema": {
@@ -887,6 +896,15 @@
   },
   "fleet": {
     "tools": [
+      {
+        "name": "service_info",
+        "description": "Read the contract and service versions, the mode and the caller's role, the applied schema version and the request limits.",
+        "inputSchema": {
+          "type": "object",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {}
+        }
+      },
       {
         "name": "state_get",
         "description": "Pull the current workflow state and derived index for a workspace.",

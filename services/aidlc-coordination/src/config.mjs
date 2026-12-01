@@ -24,6 +24,7 @@ const REVIEWER_NAMES_MESSAGE = `${ENV_REVIEWER_TOKENS} names must be valid ids`;
 const ENV_ALLOWED_HOSTS = "MCP_ALLOWED_HOSTS";
 const ENV_RATE_LIMIT = "MCP_RATE_LIMIT_PER_MINUTE";
 const ENV_MAX_WAITS = "MCP_MAX_CONCURRENT_WAITS";
+const ENV_METRICS_PUBLIC = "MCP_METRICS_PUBLIC";
 const MAX_RATE_LIMIT_PER_MINUTE = 1000000;
 const ENV_IDEMPOTENCY_TTL_DAYS = "MCP_IDEMPOTENCY_TTL_DAYS";
 const MAX_CONCURRENT_WAITS = 100000;
@@ -67,6 +68,8 @@ const portSchema = z
   .refine((value) => value <= MAX_PORT, `${ENV.MCP_STATE_PORT} must be an integer between 0 and ${MAX_PORT}`);
 const migrateSchema = z.enum([FLAG_ENABLED, FLAG_DISABLED], { error: `${ENV.MCP_STATE_MIGRATE_ON_START} must be ${FLAG_DISABLED} or ${FLAG_ENABLED}` });
 
+const metricsPublicSchema = z.enum([FLAG_ENABLED, FLAG_DISABLED], { error: `${ENV_METRICS_PUBLIC} must be ${FLAG_DISABLED} or ${FLAG_ENABLED}` });
+
 const settingsSchema = z.object({
   database: databaseSchema.default(DATABASE_BACKEND.SQLITE),
   sqlitePath: z.string().default(DEFAULT_SQLITE_PATH),
@@ -83,6 +86,7 @@ const settingsSchema = z.object({
   fleetReviewerTokens: optionalText,
   workspaceAllowlist: optionalText,
   allowedHosts: optionalText,
+  metricsPublic: metricsPublicSchema.default(FLAG_DISABLED),
   rateLimitPerMinute: limitSchema(ENV_RATE_LIMIT, MAX_RATE_LIMIT_PER_MINUTE).default(DEFAULT_RATE_LIMIT_PER_MINUTE),
   maxConcurrentWaits: limitSchema(ENV_MAX_WAITS, MAX_CONCURRENT_WAITS).default(DEFAULT_MAX_CONCURRENT_WAITS),
   idempotencyTtlDays: limitSchema(ENV_IDEMPOTENCY_TTL_DAYS, MAX_IDEMPOTENCY_TTL_DAYS).default(DEFAULT_IDEMPOTENCY_TTL_DAYS),
@@ -116,6 +120,7 @@ const pickSettings = (env) => {
     fleetReviewerTokens: read(ENV_REVIEWER_TOKENS),
     workspaceAllowlist: read(ENV_WORKSPACE_ALLOWLIST),
     allowedHosts: read(ENV_ALLOWED_HOSTS),
+    metricsPublic: read(ENV_METRICS_PUBLIC),
     rateLimitPerMinute: read(ENV_RATE_LIMIT),
     maxConcurrentWaits: read(ENV_MAX_WAITS),
     idempotencyTtlDays: read(ENV_IDEMPOTENCY_TTL_DAYS),
@@ -305,6 +310,7 @@ export const loadConfig = (env) => {
     fleetEnabled,
     fleetCredentials: Object.freeze(fleet.credentials.map((entry) => Object.freeze({ ...entry, tokens: Object.freeze(entry.tokens) }))),
     allowedHosts: hosts.hosts,
+    metricsPublic: settings.metricsPublic === FLAG_ENABLED,
     rateLimitPerMinute: settings.rateLimitPerMinute,
     maxConcurrentWaits: settings.maxConcurrentWaits,
     idempotencyTtlDays: settings.idempotencyTtlDays,
