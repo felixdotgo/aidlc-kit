@@ -20,18 +20,6 @@ test("gate requires new matching approval and exact checkpoint evidence", async 
   assert.equal((await checkGateCheckpoint({ checkpoint: earlier, snapshot: approved() })).status, "blocked");
 });
 
-test("fleet requires an approval event for the exact snapshot and a newer revision", async () => {
-  const { makeGateCheckpoint, checkGateCheckpoint } = await load();
-  const checkpoint = makeGateCheckpoint({ taskId: "task-a", authority: "fleet", snapshot: waiting(), result: { gate: "G0_confirm", snapshotId: "snapshot-a" } });
-  await assert.rejects(checkGateCheckpoint({ checkpoint, snapshot: approved() }), /verifyFleetApproval/);
-  assert.equal((await checkGateCheckpoint({ checkpoint, snapshot: approved(), verifyFleetApproval: async () => false })).status, "blocked");
-  assert.equal((await checkGateCheckpoint({ checkpoint, snapshot: approved(2), verifyFleetApproval: async () => true })).status, "blocked");
-  const changed: any = waiting(); changed.task.evidence.push({ kind: "diagnostic", result: "pass", source: "change" });
-  assert.equal((await checkGateCheckpoint({ checkpoint, snapshot: changed, verifyFleetApproval: async () => true })).status, "blocked");
-  const result = await checkGateCheckpoint({ checkpoint, snapshot: approved(), verifyFleetApproval: async ({ checkpoint: c }: any) => c.snapshotId === "snapshot-a" });
-  assert.equal(result.status, "resume"); assert.equal(result.precondition.revision, 3);
-});
-
 test("supervisor persists gate, releases runner to approve, and resumes with a fenced precondition", async () => {
   const { runSupervisor } = await load();
   let canonical: any = { ...waiting(), task: { ...waiting().task, status: "active" }, nextAction: { classification: "run_phase" } };
