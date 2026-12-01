@@ -221,6 +221,16 @@ Migration 3 (`idempotency-binding-and-retention`) is additive: it adds the nulla
 - Entry point `node src/main.mjs` (`node src/server.mjs` still starts the service by delegating to it). `HEALTHCHECK` against `/healthz` on `MCP_STATE_PORT`; the compose `aidlc-coordination` and `fleet-coordination` services define matching healthchecks. `.dockerignore` keeps `node_modules`, tests, `.env*`, and database files out of the build context.
 - `compose.yaml` services: `aidlc-coordination` (SQLite), `postgres` (profiles `postgres` and `fleet`), and under the `fleet` profile `migrate-fleet` and `fleet-coordination`. `migrate` and `migrate-fleet` run `node src/migrate.mjs` once and the app waits for them.
 
+## Upgrading
+
+Read this before you start a new service version on a database that an older version has used.
+
+- **Migrations 2 to 4 are applied automatically at start-up** (audit trail columns and tables, idempotency binding and retention, event cursor indexes), unless `MCP_STATE_MIGRATE_ON_START=0`: then the service refuses to start while the database is behind, and you run `npm run migrate` yourself first.
+- **SQLite: do not run an older service version on a database after migration 3.** It is not supported: the older code does not know the principal, payload digest and `created_at` columns, so what it writes is not bound to a caller, never expires and is replayed differently, and a SQLite file has a single writer lock, so old and new processes cannot share it in a rolling upgrade anyway. Stop every old process (and any old `migrate` job) before you start the new one, and to roll the code back restore the database backup you took before the upgrade; rolling the code back alone leaves a database the older version must not write to.
+- **PostgreSQL: old and new versions can run side by side during a rolling upgrade**, but the migration takes exclusive locks and rewrites the idempotency rows (seconds on large tables; migration 4 builds two indexes with plain `CREATE INDEX`, which blocks writes to `state_events` and `coordination_events` while it builds). Run `npm run migrate` in a quiet window, before you roll out the new version, rather than letting the first new instance migrate at start-up. The migration sets a 10 second `lock_timeout` inside its transaction: when a long-running transaction holds a conflicting lock it fails fast with `migration could not take its database locks within 10 s ...`, changes nothing, and you retry later; it never queues behind that transaction and blocks every reader behind itself.
+- **Idempotency keys written by the new version cannot be replayed through an old one.** A key stored with a principal and payload digest is only understood by the new code; a client that retries a request across the upgrade should expect the old version to treat the key as new, which the revision check (`expectedRevision`) still guards.
+- Take a backup (SQLite: copy the database file while the service is stopped; PostgreSQL: `pg_dump`) before every upgrade that applies a migration.
+
 ## Related
 
 - [Loop setup runbook](./loop-runbook.md#fleet-multi-machine) — step-by-step fleet loop setup.
