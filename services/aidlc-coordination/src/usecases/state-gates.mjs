@@ -80,7 +80,7 @@ export const approveGate = (tx, input) => {
     operation: STATE_OPERATION.GATE_APPROVE,
     payload: { expectedRevision, taskId, gateSnapshotId, source, clientProjectRoot, integrationCommit },
     decision: GATE_DECISION.APPROVE,
-    decide: (current, gateSnapshot) => approveSnapshot(current, gateSnapshot, taskId, source, integrationCommit, undefined, input.principal),
+    decide: (current, gateSnapshot) => approveSnapshot(current, gateSnapshot, taskId, source, integrationCommit),
     finish: (revision) => tx.markCheckpointApproved(workspace, taskId, gateSnapshotId, revision),
     event: { type: STATE_COMMAND.GATE_APPROVE, taskId, snapshotId: gateSnapshotId, integrationCommit: integrationCommit ?? null },
   });

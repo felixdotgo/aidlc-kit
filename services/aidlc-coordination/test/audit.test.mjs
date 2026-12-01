@@ -70,7 +70,7 @@ test("rows written before the audit columns existed are still read", async () =>
 
 // ---- E: approval evidence ------------------------------------------------------------------------------------------------
 
-test("gate approval evidence records the authenticated principal that approved", async () => {
+test("a gate approval leaves the evidence entry as it always was and records the approver only in the audit trail", async () => {
   const app = await startApp({ fleetMode: true });
   try {
     const [L, R] = [FLEET_TOKENS.lead, FLEET_TOKENS.qa];
@@ -85,7 +85,7 @@ test("gate approval evidence records the authenticated principal that approved",
     const state = await app.call(L, "state_get", { workspace: "w" });
     const approval = state.value.state.tasks.T1.evidence.find((item) => item.kind === "approval");
     assert.equal(approval.source, "ok");
-    assert.equal(approval.approvedBy, "qa");
+    assert.deepEqual(Object.keys(approval).sort(), ["gate", "kind", "recordedAt", "result", "source"], "no approvedBy in the task state");
     assert.equal(app.db.prepare("SELECT principal FROM state_events WHERE revision = 2").get().principal, "qa");
   } finally {
     await app.stop();

@@ -37,9 +37,8 @@ export const validateGateSnapshot = (current, taskId, gate, reviewText, integrat
 };
 /**
  * Record a human approval against an unchanged snapshot and advance the task; the timestamp is injectable.
- * `approvedBy` is the authenticated principal that approved; it is stored in the evidence only when given.
  */
-export const approveSnapshot = (current, snapshot, taskId, source, integrationCommit, recordedAt = new Date().toISOString(), approvedBy = undefined) => {
+export const approveSnapshot = (current, snapshot, taskId, source, integrationCommit, recordedAt = new Date().toISOString()) => {
   if (typeof source !== "string" || !source.trim() || source.length > GATE_SOURCE_MAX_CHARS) throw new ValidationError("explicit approval source is required");
   if (!snapshot || snapshot.task_id !== taskId || !current.state.tasks?.[taskId] || snapshot.task_digest !== taskDigest(current.state.tasks[taskId]))
     throw new ValidationError("stale gate snapshot");
@@ -50,7 +49,6 @@ export const approveSnapshot = (current, snapshot, taskId, source, integrationCo
     throw new ValidationError("gate is no longer ready");
   const state = structuredClone(current.state);
   const approval = { kind: EVIDENCE_KIND.APPROVAL, gate: snapshot.gate, source, result: EVIDENCE_RESULT.PASS, recordedAt };
-  if (approvedBy) approval.approvedBy = approvedBy;
   state.tasks[taskId].evidence.push(approval);
   const target = { [GATE.G0_CONFIRM]: PHASE.PLAN, [GATE.G1_REVIEW]: PHASE.BUILD, [GATE.G2_CODEREVIEW]: PHASE.WRAP }[snapshot.gate];
   if (!target) throw new ValidationError("invalid gate");
