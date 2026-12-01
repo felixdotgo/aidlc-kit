@@ -102,9 +102,9 @@ export async function reconcileFleetJobs({ repository, taskId, leadEpoch, snapsh
   return { jobs, pending };
 }
 
-/** Run `work(signal)` while renewing a fleet lease; a failed renewal fails the run. */
-function withHeartbeat(renew, intervalMs, work) {
-  return runWithHeartbeat(renew, intervalMs, work, (failure) => new Error(`Fleet lease renewal failed: ${explainFleetConflict(failure.message)}`));
+/** Run `work(signal)` while renewing a fleet lease every `limits.heartbeatMs`; an authoritative or repeated renewal failure fails the run. */
+function withHeartbeat(renew, limits, work) {
+  return runWithHeartbeat(renew, limits.heartbeatMs, work, (failure) => new Error(`Fleet lease renewal failed: ${explainFleetConflict(failure.message)}`), { leaseMs: limits.leaseMs });
 }
 
 /** Validate the configured worker tag map (`{ workerId: tags }`) against the worker IDs. */
@@ -157,7 +157,7 @@ export async function runFleetCoordinator({ repository, taskId, ownerId = random
   const startedAt = Date.now();
   const readySeen = new Map();
   try {
-    return await withHeartbeat(() => renewLead({ taskId, ownerId, epoch, leaseMs: limits.leaseMs }), limits.heartbeatMs, async (leaseSignal) => {
+    return await withHeartbeat(() => renewLead({ taskId, ownerId, epoch, leaseMs: limits.leaseMs }), limits, async (leaseSignal) => {
       const leaseLost = anySignal(leaseSignal, supervisorSignal);
       const signal = anySignal(leaseLost, cancelSignal);
       const stopping = () => Boolean(stopSignal?.aborted || cancelSignal?.aborted);
@@ -292,7 +292,7 @@ export async function runFleetWorker({ repository, workerId = randomUUID(), work
   let sessionId = job.sessionId ?? null;
   let turns = 0, stalls = 0;
   const report = async (outcome) => reportJob({ ...identity, report: outcome, idempotencyKey: key("job-report", job.assignmentId, job.attempt, job.epoch, outcome.status, outcome.commitSha ?? "") });
-  return withHeartbeat(() => renewJob({ ...identity, leaseMs: limits.leaseMs }), limits.heartbeatMs, async (signal) => {
+  return withHeartbeat(() => renewJob({ ...identity, leaseMs: limits.leaseMs }), limits, async (signal) => {
     const cancelled = async () => { await report({ status: JOB_STATUS.UNCERTAIN, reason: "worker turn cancelled", sessionId }); return { status: LOOP_RUN_STATE.STOPPED, assignmentId: job.assignmentId }; };
     if (typeof driver !== "function" || typeof packet !== "function" || typeof handoff?.prepare !== "function" || typeof handoff?.observe !== "function" || typeof handoff?.finish !== "function") throw new Error("Worker requires driver, packet, and Git handoff adapters");
     const workspace = await handoff.prepare(job);

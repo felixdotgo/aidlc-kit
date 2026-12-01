@@ -25,7 +25,7 @@ export async function runFleetSupervisor({ repository, taskId, limits: inputLimi
   if (!repository || typeof taskId !== "string" || !ID_PATTERN.test(taskId) || !Number.isSafeInteger(pollMs) || pollMs < 1 || pollMs > LOOP_POLL_MS.MAX) throw new Error("Invalid fleet supervisor configuration");
   for (const name of ["claimSupervisor", "renewSupervisor", "releaseSupervisor", "readGateCheckpoint", "readTask", "claimLead"]) if (typeof repository[name] !== "function") throw new Error(`Fleet supervisor requires ${name}`);
   await repository.claimSupervisor({ taskId, leaseMs: limits.leaseMs, idempotencyKey: randomUUID() });
-  const heartbeat = startHeartbeat(() => repository.renewSupervisor({ taskId, leaseMs: limits.leaseMs }), limits.heartbeatMs);
+  const heartbeat = startHeartbeat(() => repository.renewSupervisor({ taskId, leaseMs: limits.leaseMs }), limits.heartbeatMs, { leaseMs: limits.leaseMs });
   const combined = AbortSignal.any([signal, cancelSignal, heartbeat.signal].filter(Boolean));
   try {
     while (!combined.aborted) {
