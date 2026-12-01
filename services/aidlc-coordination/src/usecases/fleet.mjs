@@ -10,23 +10,24 @@ import {
   assertGitIntentMatches,
   assertGitLookup,
   assertGitOperationPending,
-  assertReplayMatches,
   blocksOnPendingGitOperation,
   dispatchCheckpointId,
   fleetResponse,
   fleetRevisionConflict,
   gitFence,
   gitIntent,
-  idempotencyEntry,
   initialFleet,
+  payloadDigest,
   pendingGitOperationConflict,
   publicFleet,
+  replayMismatchError,
   requiresResumeCheck,
   scopedKey,
   validateMutation,
   verifyReplayFence,
   verifyResume,
 } from "../domain/fleet-commands.mjs";
+import { findReplay, recordResult } from "./idempotency.mjs";
 
 const DISPATCH_CHECKPOINT_CHANGED_MESSAGE = "checkpoint changed before fenced dispatch";
 const INVALID_WORKSPACE_MESSAGE = "invalid workspace";
@@ -69,9 +70,10 @@ export const applyFleet = async (tx, { workspace, expectedRevision, idempotencyK
   await ensureFleet(tx, workspace);
   const current = await tx.lockFleetView(workspace);
   const time = await tx.now();
-  const cached = await tx.getIdempotent(workspace, key);
+  const principal = `${role}:${actor}`;
+  const digest = payloadDigest(role, actor, command);
+  const cached = await findReplay(tx, { workspace, key, principal, digest, mismatchError: replayMismatchError });
   if (cached) {
-    assertReplayMatches(cached, role, actor, command);
     verifyReplayFence(current.fleet, command, actor, role, time);
     return cached.response;
   }
@@ -83,7 +85,7 @@ export const applyFleet = async (tx, { workspace, expectedRevision, idempotencyK
   if (checkpointId) await tx.consumeDispatchCheckpoint(workspace, command.taskId, checkpointId, DISPATCH_CHECKPOINT_CHANGED_MESSAGE);
   const response = fleetResponse(workspace, expectedRevision + 1, fleet);
   await tx.saveFleet(workspace, { revision: response.revision, fleet, updatedAt: response.updatedAt });
-  await tx.putIdempotent(workspace, key, idempotencyEntry(role, actor, command, response));
+  await recordResult(tx, { workspace, key, principal, digest, response });
   if (audit) await tx.appendFleetEvent(fleetAuditEvent(workspace, command, audit, response.revision, time));
   return response;
 };

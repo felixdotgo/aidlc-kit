@@ -13,7 +13,7 @@ import {
   stateMutationResponse,
 } from "../domain/state-rules.mjs";
 import { taskDigest, verifyFence } from "../domain/gates.mjs";
-import { CHECKPOINT_CHANGED_MESSAGE, checkRequestFingerprint, ensureWorkspace, recordMutation, toCurrent } from "./state-common.mjs";
+import { CHECKPOINT_CHANGED_MESSAGE, ensureWorkspace, findStateReplay, recordMutation, requestBinding, toCurrent } from "./state-common.mjs";
 
 const PENDING_GIT_OPERATION_MESSAGE = "pending Git operation requires reconciliation";
 
@@ -60,9 +60,9 @@ export const applyState = async (tx, input) => {
   await ensureWorkspace(tx, workspace);
   const row = await tx.lockWorkspace(workspace);
   const operationPayload = { expectedRevision, command, clientProjectRoot, leadEpoch, leadOwnerToken };
-  await checkRequestFingerprint(tx, workspace, idempotencyKey, principal, STATE_OPERATION.APPLY, operationPayload);
-  const stored = await tx.getIdempotent(workspace, idempotencyKey);
-  if (stored) return stored;
+  const binding = requestBinding(principal, STATE_OPERATION.APPLY, operationPayload);
+  const stored = await findStateReplay(tx, workspace, idempotencyKey, binding);
+  if (stored) return stored.response;
   const current = toCurrent(row);
   if (current.revision !== expectedRevision) throw new RevisionConflict(current);
   const next = applyStateCommand(current, command);
@@ -76,5 +76,5 @@ export const applyState = async (tx, input) => {
     const checkpointId = (await tx.readFleet(workspace))?.leads?.[command.taskId]?.checkpointSnapshotId;
     if (checkpointId) await tx.consumeCheckpoint(workspace, command.taskId, checkpointId, CHECKPOINT_CHANGED_MESSAGE);
   };
-  return recordMutation(tx, { workspace, idempotencyKey, next, mutation, event: command, afterSave, audit });
+  return recordMutation(tx, { workspace, idempotencyKey, next, mutation, event: command, afterSave, audit, binding });
 };

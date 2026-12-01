@@ -1,7 +1,7 @@
 /**
  * Versioned schema migrations as data: an ordered list of `{ version, name, sqlite, postgres }`, applied once each by migration-runner.mjs.
  * Migration 1 is the schema of the first versioned release (CREATE TABLE IF NOT EXISTS), so an existing database is adopted unchanged.
- * `sqliteColumns` lists columns that older SQLite databases may lack; each is added only when missing.
+ * `sqliteColumns` lists columns that older SQLite databases may lack; each is added only when missing. `sqliteAfterColumns` runs after them.
  */
 import {
   AUDIT_POSTGRES_DDL,
@@ -10,6 +10,9 @@ import {
   COORDINATION_POSTGRES_DDL,
   COORDINATION_SQLITE_DDL,
   FLEET_POSTGRES_DDL,
+  IDEMPOTENCY_POSTGRES_DDL,
+  IDEMPOTENCY_SQLITE_AFTER_COLUMNS,
+  IDEMPOTENCY_SQLITE_COLUMN_MIGRATIONS,
   FLEET_SQLITE_DDL,
   STATE_POSTGRES_DDL,
   STATE_SQLITE_COLUMN_MIGRATIONS,
@@ -39,5 +42,15 @@ export const MIGRATIONS = Object.freeze([
     sqlite: AUDIT_SQLITE_DDL,
     sqliteColumns: AUDIT_SQLITE_COLUMN_MIGRATIONS,
     postgres: AUDIT_POSTGRES_DDL,
+  }),
+  // Additive only: nullable principal, payload_digest and created_at on the three idempotency tables; existing rows are stamped with the
+  // migration time, so retention never removes them earlier than the TTL after the upgrade.
+  Object.freeze({
+    version: 3,
+    name: "idempotency-binding-and-retention",
+    sqlite: Object.freeze([]),
+    sqliteColumns: IDEMPOTENCY_SQLITE_COLUMN_MIGRATIONS,
+    sqliteAfterColumns: IDEMPOTENCY_SQLITE_AFTER_COLUMNS,
+    postgres: IDEMPOTENCY_POSTGRES_DDL,
   }),
 ]);

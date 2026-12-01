@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { DATABASE_BACKEND, DATABASE_BACKENDS, DEFAULT_HOST, DEFAULT_MCP_PORT, ENV, LOOP_ROLE, MIN_FLEET_TOKEN_LENGTH, isId } from "./constants/index.mjs";
 import { SINGLE_TOKEN_PRINCIPAL } from "./access.mjs";
+import { DEFAULT_IDEMPOTENCY_TTL_DAYS, MAX_IDEMPOTENCY_TTL_DAYS } from "./domain/idempotency.mjs";
 import { DEFAULT_MAX_CONCURRENT_WAITS, DEFAULT_RATE_LIMIT_PER_MINUTE } from "./rate-limit.mjs";
 
 const FLAG_ENABLED = "1";
@@ -24,6 +25,7 @@ const ENV_ALLOWED_HOSTS = "MCP_ALLOWED_HOSTS";
 const ENV_RATE_LIMIT = "MCP_RATE_LIMIT_PER_MINUTE";
 const ENV_MAX_WAITS = "MCP_MAX_CONCURRENT_WAITS";
 const MAX_RATE_LIMIT_PER_MINUTE = 1000000;
+const ENV_IDEMPOTENCY_TTL_DAYS = "MCP_IDEMPOTENCY_TTL_DAYS";
 const MAX_CONCURRENT_WAITS = 100000;
 const TOKEN_LIST_START = "[";
 const HOST_LIST_SEPARATOR = ",";
@@ -74,6 +76,7 @@ const settingsSchema = z.object({
   allowedHosts: optionalText,
   rateLimitPerMinute: limitSchema(ENV_RATE_LIMIT, MAX_RATE_LIMIT_PER_MINUTE).default(DEFAULT_RATE_LIMIT_PER_MINUTE),
   maxConcurrentWaits: limitSchema(ENV_MAX_WAITS, MAX_CONCURRENT_WAITS).default(DEFAULT_MAX_CONCURRENT_WAITS),
+  idempotencyTtlDays: limitSchema(ENV_IDEMPOTENCY_TTL_DAYS, MAX_IDEMPOTENCY_TTL_DAYS).default(DEFAULT_IDEMPOTENCY_TTL_DAYS),
   jiraBaseUrl: optionalText,
   jiraToken: optionalText,
   trelloKey: optionalText,
@@ -102,6 +105,7 @@ const pickSettings = (env) => {
     allowedHosts: read(ENV_ALLOWED_HOSTS),
     rateLimitPerMinute: read(ENV_RATE_LIMIT),
     maxConcurrentWaits: read(ENV_MAX_WAITS),
+    idempotencyTtlDays: read(ENV_IDEMPOTENCY_TTL_DAYS),
     jiraBaseUrl: read(ENV.JIRA_BASE_URL),
     jiraToken: read(ENV.JIRA_TOKEN),
     trelloKey: read(ENV.TRELLO_KEY),
@@ -288,6 +292,7 @@ export const loadConfig = (env) => {
     allowedHosts: hosts.hosts,
     rateLimitPerMinute: settings.rateLimitPerMinute,
     maxConcurrentWaits: settings.maxConcurrentWaits,
+    idempotencyTtlDays: settings.idempotencyTtlDays,
     workspaceAllowlist: access.allowlist,
     providers: Object.freeze({
       jiraBaseUrl: settings.jiraBaseUrl,

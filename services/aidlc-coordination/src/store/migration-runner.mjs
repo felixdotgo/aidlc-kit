@@ -48,6 +48,7 @@ export const applySqliteMigrations = (db, migrations = MIGRATIONS) => {
     for (const migration of pendingMigrations(sqliteApplied(db), migrations)) {
       applySqliteSchema(db, migration.sqlite);
       ensureSqliteColumns(db, migration.sqliteColumns ?? []);
+      applySqliteSchema(db, migration.sqliteAfterColumns ?? []);
       db.prepare(insertSqlite).run(migration.version, migration.name, new Date().toISOString());
       applied.push(migration.version);
     }

@@ -10,9 +10,9 @@ import { createSqliteTransactionRunner } from "./sqlite-transaction.mjs";
 
 /** Fleet repository backed by SQLite. */
 export class SqliteFleetRepository extends FleetRepository {
-  constructor(filename) {
+  constructor(filename, options) {
     const db = openSqliteDatabase(filename);
-    super(createSqliteTransactionRunner(db, createSqliteFleetTx));
+    super(createSqliteTransactionRunner(db, createSqliteFleetTx), options);
     this.db = db;
   }
 

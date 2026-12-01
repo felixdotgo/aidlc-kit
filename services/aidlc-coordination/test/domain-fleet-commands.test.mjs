@@ -7,11 +7,10 @@ import {
   assertGitIntentMatches,
   assertGitLookup,
   assertGitOperationPending,
-  assertReplayMatches,
   dispatchCheckpointId,
   fleetResponse,
   fleetRevisionConflict,
-  idempotencyEntry,
+  replayMismatchError,
   initialFleet,
   requiresResumeCheck,
   scopedKey,
@@ -55,10 +54,7 @@ test("applyFleetCommand leases a run only to the lead and refuses a held claim u
 
 test("replay, response and conflict helpers use the public fleet view", () => {
   assert.equal(scopedKey("lead", "lead", "k"), "lead:lead:k");
-  const command = { type: "run_release", taskId: "T1", epoch: 1 };
-  const entry = idempotencyEntry("lead", "lead", command, { ok: true });
-  assert.doesNotThrow(() => assertReplayMatches(entry, "lead", "lead", command));
-  assert.throws(() => assertReplayMatches(entry, "lead", "lead", { ...command, epoch: 2 }), /idempotency payload mismatch/);
+  assert.match(replayMismatchError().message, /^idempotency payload mismatch$/);
   const fleet = { ...initialFleet(), leads: { T1: { ownerTokenHash: "secret", supervisorOwnerTokenHash: "secret2", epoch: 1 } } };
   const response = fleetResponse("w", 2, fleet, NOW);
   assert.equal(response.updatedAt, "2026-05-06T07:08:09.000Z");

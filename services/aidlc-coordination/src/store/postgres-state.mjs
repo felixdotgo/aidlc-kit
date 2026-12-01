@@ -11,10 +11,10 @@ import { createPostgresTransactionRunner } from "./postgres-transaction.mjs";
 
 /** Canonical lifecycle state repository backed by PostgreSQL. */
 export class PostgresStateRepository extends StateRepository {
-  constructor(connectionString) {
+  constructor(connectionString, options) {
     if (!connectionString) throw new Error("MCP_STATE_POSTGRES_URL is required for PostgreSQL");
     const pool = new pg.Pool({ connectionString });
-    super(createPostgresTransactionRunner(pool, createPostgresStateTx));
+    super(createPostgresTransactionRunner(pool, createPostgresStateTx), options);
     this.pool = pool;
   }
 

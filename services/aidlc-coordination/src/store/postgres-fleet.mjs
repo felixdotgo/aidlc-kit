@@ -11,10 +11,10 @@ import { createPostgresTransactionRunner } from "./postgres-transaction.mjs";
 
 /** Fleet repository backed by PostgreSQL. */
 export class PostgresFleetRepository extends FleetRepository {
-  constructor(connectionString) {
+  constructor(connectionString, options) {
     if (!connectionString) throw new Error("MCP_STATE_POSTGRES_URL is required");
     const pool = new pg.Pool({ connectionString });
-    super(createPostgresTransactionRunner(pool, createPostgresFleetTx));
+    super(createPostgresTransactionRunner(pool, createPostgresFleetTx), options);
     this.pool = pool;
   }
 

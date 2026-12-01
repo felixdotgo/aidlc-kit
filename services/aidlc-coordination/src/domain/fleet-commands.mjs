@@ -555,13 +555,8 @@ export const gitFence = (fleet, taskId, epoch, ownerToken, marginMs = GIT_FENCE_
 /** Idempotency key scoped to the caller's role and actor. */
 export const scopedKey = (role, actor, idempotencyKey) => `${role}:${actor}:${idempotencyKey}`;
 
-/** Reject a replayed key whose stored payload digest differs from the current command. */
-export const assertReplayMatches = (entry, role, actor, command) => {
-  if (entry.payloadDigest !== payloadDigest(role, actor, command)) throw new FleetConflict("idempotency payload mismatch");
-};
-
-/** Cached idempotency entry stored for a committed fleet mutation. */
-export const idempotencyEntry = (role, actor, command, response) => ({ payloadDigest: payloadDigest(role, actor, command), response });
+/** Error for a replayed key whose stored payload digest differs from the current command. */
+export const replayMismatchError = () => new FleetConflict("idempotency payload mismatch");
 
 /** True when a supervised run claim must be verified against canonical state and the gate checkpoint. */
 export const requiresResumeCheck = (fleet, command) => command.type === FLEET_COMMAND.RUN_CLAIM && Boolean(fleet.supervisors?.[command.taskId]);

@@ -10,7 +10,11 @@ import { applyFleet, getFleet, getGitOperation, prepareGitOperation, withGitFenc
 import { applyFeature, readFeatureReady, reconcileJob } from "./fleet-features.mjs";
 import { applyBoard, boardEventsSince, getBoard, getThread } from "./board.mjs";
 import { runRead } from "./read-transaction.mjs";
+import { withIdempotencyRetention } from "./idempotency.mjs";
 import { PAGE_LIMIT } from "../constants/index.mjs";
+
+/** Repository options: `idempotencyTtlDays` (0 disables the cleanup) and `now` (the clock that paces it); both optional. */
+const retentionOptions = (options = {}) => ({ ttlDays: options.idempotencyTtlDays, now: options.now });
 
 /** Run one write use case in a transaction and, only once it has committed, report the workspace to `facade.onCommit`. */
 const committedWrite = async (facade, workspace, useCase) => {
@@ -21,9 +25,9 @@ const committedWrite = async (facade, workspace, useCase) => {
 
 /** Canonical lifecycle state repository over any WithTransaction (see store/tx.mjs). */
 export class StateRepository {
-  constructor(withTransaction) {
-    this.withTransaction = withTransaction;
-    this.withReadTransaction = withTransaction.read ?? withTransaction;
+  constructor(withTransaction, options) {
+    this.withTransaction = withIdempotencyRetention(withTransaction, retentionOptions(options));
+    this.withReadTransaction = this.withTransaction.read;
     /** Called with the workspace after each committed write; set by the app, null when nobody listens. */
     this.onCommit = null;
   }
@@ -95,9 +99,9 @@ export class StateRepository {
 
 /** Fleet repository over any WithTransaction. */
 export class FleetRepository {
-  constructor(withTransaction) {
-    this.withTransaction = withTransaction;
-    this.withReadTransaction = withTransaction.read ?? withTransaction;
+  constructor(withTransaction, options) {
+    this.withTransaction = withIdempotencyRetention(withTransaction, retentionOptions(options));
+    this.withReadTransaction = this.withTransaction.read;
     /** Called with the workspace after each committed fleet write; set by the app, null when nobody listens. */
     this.onCommit = null;
   }
@@ -147,9 +151,9 @@ export class FleetRepository {
 
 /** Coordination board repository over any WithTransaction. */
 export class CoordinationRepository {
-  constructor(withTransaction) {
-    this.withTransaction = withTransaction;
-    this.withReadTransaction = withTransaction.read ?? withTransaction;
+  constructor(withTransaction, options) {
+    this.withTransaction = withIdempotencyRetention(withTransaction, retentionOptions(options));
+    this.withReadTransaction = this.withTransaction.read;
   }
 
   read(useCase) {

@@ -3,6 +3,13 @@
  */
 import { encode, parse } from "./db-helpers.mjs";
 
+const SELECT_IDEMPOTENT_SQL = "SELECT response, principal, payload_digest FROM coordination_idempotency WHERE workspace = ? AND idempotency_key = ?";
+const INSERT_IDEMPOTENT_SQL =
+  "INSERT INTO coordination_idempotency (workspace, idempotency_key, response, principal, payload_digest, created_at) VALUES (?, ?, ?, ?, ?, ?)";
+const PURGE_IDEMPOTENT_SQL =
+  "DELETE FROM coordination_idempotency WHERE (workspace, idempotency_key) IN " +
+  "(SELECT workspace, idempotency_key FROM coordination_idempotency WHERE created_at < ? ORDER BY created_at, workspace, idempotency_key LIMIT ?)";
+
 const boardRow = (workspace, row) => ({ workspace, revision: Number(row.revision), board: parse(row.board), updatedAt: row.updated_at });
 
 /** Build the BoardTx port over an open SQLite connection (inside a transaction opened by the runner). */
@@ -17,12 +24,13 @@ export const createSqliteBoardTx = (db) => {
     readBoard,
     lockBoard: readBoard,
     getIdempotent: async (workspace, key) => {
-      const cached = db.prepare("SELECT response FROM coordination_idempotency WHERE workspace = ? AND idempotency_key = ?").get(workspace, key);
-      return cached ? parse(cached.response) : undefined;
+      const row = db.prepare(SELECT_IDEMPOTENT_SQL).get(workspace, key);
+      return row && { response: parse(row.response), principal: row.principal, digest: row.payload_digest };
     },
-    putIdempotent: async (workspace, key, response) => {
-      db.prepare("INSERT INTO coordination_idempotency VALUES (?, ?, ?)").run(workspace, key, encode(response));
+    putIdempotent: async (workspace, key, entry) => {
+      db.prepare(INSERT_IDEMPOTENT_SQL).run(workspace, key, encode(entry.response), entry.principal, entry.digest, entry.createdAt);
     },
+    purgeIdempotent: async (cutoff, limit) => db.prepare(PURGE_IDEMPOTENT_SQL).run(cutoff, limit).changes,
     saveBoard: async (workspace, next) => {
       db.prepare("UPDATE coordination_workspaces SET revision = ?, board = ?, updated_at = ? WHERE workspace = ?").run(
         next.revision,

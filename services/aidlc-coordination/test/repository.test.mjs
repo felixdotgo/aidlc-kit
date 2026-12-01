@@ -17,7 +17,8 @@ test("coordination board uses isolated revisioned tasks, append-only comments, c
     assert.equal(initial.revision, 0); assert.deepEqual(initial.board.tasks, []);
     const created = await repository.apply("team", 0, "board-1", "human-a", "writer", { type: "upsert_task", task: { id: "K1", title: "Coordinate", status: "ready", assignees: ["agent-a"] } });
     assert.equal(created.revision, 1); assert.equal(created.board.tasks[0].status, "ready");
-    const retry = await repository.apply("team", 0, "board-1", "human-a", "writer", { type: "upsert_task", task: { id: "K1", title: "ignored", status: "done" } }); assert.equal(retry.revision, created.revision); assert.equal(retry.board.tasks[0].title, "Coordinate");
+    const retry = await repository.apply("team", 0, "board-1", "human-a", "writer", { type: "upsert_task", task: { id: "K1", title: "Coordinate", status: "ready", assignees: ["agent-a"] } }); assert.equal(retry.revision, created.revision); assert.equal(retry.board.tasks[0].title, "Coordinate");
+    await assert.rejects(() => repository.apply("team", 0, "board-1", "human-a", "writer", { type: "upsert_task", task: { id: "K1", title: "ignored", status: "done" } }), /Idempotency key was already used with a different request/);
     await assert.rejects(() => repository.apply("team", 0, "stale", "human-a", "writer", { type: "upsert_task", task: { id: "K2", title: "stale", status: "ready" } }), CoordinationConflict);
     const comment = await repository.apply("team", 1, "comment-1", "agent-a", "commenter", { type: "add_comment", taskId: "K1", authorType: "agent", intent: "status", body: "Starting bounded work." });
     assert.equal(comment.revision, 2); assert.equal((await repository.thread("team", "K1")).comments.length, 1);

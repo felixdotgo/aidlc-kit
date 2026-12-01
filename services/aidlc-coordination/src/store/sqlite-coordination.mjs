@@ -10,9 +10,9 @@ import { createSqliteTransactionRunner } from "./sqlite-transaction.mjs";
 
 /** Coordination board repository backed by SQLite. */
 export class SqliteCoordinationRepository extends CoordinationRepository {
-  constructor(filename) {
+  constructor(filename, options) {
     const db = openSqliteDatabase(filename);
-    super(createSqliteTransactionRunner(db, createSqliteBoardTx));
+    super(createSqliteTransactionRunner(db, createSqliteBoardTx), options);
     this.db = db;
   }
 

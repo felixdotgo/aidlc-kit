@@ -8,6 +8,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { MIGRATIONS } from "../src/store/migrations.mjs";
+import { payloadDigest } from "../src/domain/fleet-commands.mjs";
+import { PostgresCoordinationRepository, SqliteCoordinationRepository } from "../src/coordination.mjs";
+import { PostgresFleetRepository } from "../src/fleet.mjs";
 import { applyPostgresMigrations, applySqliteMigrations, pendingMigrations } from "../src/store/migration-runner.mjs";
 import {
   COORDINATION_POSTGRES_DDL,
@@ -25,6 +28,7 @@ import { SqliteFleetRepository } from "../src/fleet.mjs";
 import { runMainToExit, startService } from "./service-process.mjs";
 
 const POSTGRES_URL = process.env.TEST_POSTGRES_URL;
+const ALL_VERSIONS = MIGRATIONS.map((migration) => migration.version);
 const MIGRATE_CLI = fileURLToPath(new URL("../src/migrate.mjs", import.meta.url));
 const tempDb = () => {
   const dir = mkdtempSync(join(tmpdir(), "aidlc-mig-"));
@@ -41,15 +45,15 @@ test("the migration list is ordered, and migration 1 is exactly the original sch
 });
 
 test("pendingMigrations filters by applied versions", () => {
-  assert.deepEqual(pendingMigrations([]).map((migration) => migration.version), [1, 2]);
-  assert.deepEqual(pendingMigrations([1]).map((migration) => migration.version), [2]);
-  assert.deepEqual(pendingMigrations([1, 2]), []);
+  assert.deepEqual(pendingMigrations([]).map((migration) => migration.version), ALL_VERSIONS);
+  assert.deepEqual(pendingMigrations([1]).map((migration) => migration.version), ALL_VERSIONS.slice(1));
+  assert.deepEqual(pendingMigrations(ALL_VERSIONS), []);
 });
 
 test("a repository does not create its schema implicitly", async () => {
   const repo = new SqliteStateRepository(":memory:");
   try {
-    assert.deepEqual(repo.pendingMigrations(), [1, 2]);
+    assert.deepEqual(repo.pendingMigrations(), ALL_VERSIONS);
     await assert.rejects(() => repo.get("w"), /no such table/);
   } finally {
     repo.close();
@@ -59,12 +63,12 @@ test("a repository does not create its schema implicitly", async () => {
 test("sqlite migrate creates the schema, records the version and is idempotent", async () => {
   const repo = new SqliteStateRepository(":memory:");
   try {
-    assert.deepEqual(repo.migrate(), [1, 2]);
+    assert.deepEqual(repo.migrate(), ALL_VERSIONS);
     assert.deepEqual(repo.migrate(), []);
     assert.deepEqual(repo.pendingMigrations(), []);
     const rows = repo.db.prepare("SELECT version, name, applied_at FROM schema_migrations ORDER BY version").all();
-    assert.equal(rows.length, 2);
-    assert.deepEqual(rows.map((row) => [row.version, row.name]), [[1, "initial-schema"], [2, "audit-trail"]]);
+    assert.equal(rows.length, ALL_VERSIONS.length);
+    assert.deepEqual(rows.map((row) => [row.version, row.name]), [[1, "initial-schema"], [2, "audit-trail"], [3, "idempotency-binding-and-retention"]]);
     assert.ok(!Number.isNaN(Date.parse(rows[0].applied_at)));
     assert.equal((await repo.get("w")).revision, 0);
   } finally {
@@ -83,8 +87,8 @@ test("sqlite adopts a database created by the old code without changing its data
     legacy.close();
     const repo = new SqliteStateRepository(file);
     try {
-      assert.deepEqual(repo.pendingMigrations(), [1, 2]);
-      assert.deepEqual(repo.migrate(), [1, 2]);
+      assert.deepEqual(repo.pendingMigrations(), ALL_VERSIONS);
+      assert.deepEqual(repo.migrate(), ALL_VERSIONS);
       assert.deepEqual(repo.db.prepare("SELECT workspace, revision, state, task_index, updated_at FROM state_workspaces").all(), [
         { workspace: "old", revision: 3, state: '{"tasks":{}}', task_index: "{}", updated_at: "then" },
       ]);
@@ -105,8 +109,8 @@ test("two sqlite connections migrating the same file apply each migration once",
     const left = new SqliteStateRepository(file);
     const right = new SqliteFleetRepository(file);
     const applied = [left.migrate(), right.migrate()];
-    assert.deepEqual(applied, [[1, 2], []]);
-    assert.equal(left.db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get().n, 2);
+    assert.deepEqual(applied, [ALL_VERSIONS, []]);
+    assert.equal(left.db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get().n, ALL_VERSIONS.length);
     left.close();
     right.close();
   } finally {
@@ -118,7 +122,7 @@ test("npm run migrate (src/migrate.mjs) applies once and reports the versions on
   const { file, cleanup } = tempDb();
   try {
     const env = { MCP_STATE_DATABASE: "sqlite", MCP_STATE_SQLITE_PATH: file };
-    assert.deepEqual(JSON.parse(runCli(env)), { applied: [1, 2] });
+    assert.deepEqual(JSON.parse(runCli(env)), { applied: ALL_VERSIONS });
     assert.deepEqual(JSON.parse(runCli(env)), { applied: [] });
   } finally {
     cleanup();
@@ -154,7 +158,7 @@ test("src/migrate.mjs exits 0 with the environment of the compose migrate contai
     const env = { PATH: process.env.PATH, ...image, ...compose, MCP_STATE_SQLITE_PATH: file };
     assert.equal(env.MCP_STATE_AUTH_TOKEN, undefined);
     const stdout = execFileSync(process.execPath, [MIGRATE_CLI], { env, encoding: "utf8" });
-    assert.deepEqual(JSON.parse(stdout), { applied: [1, 2] });
+    assert.deepEqual(JSON.parse(stdout), { applied: ALL_VERSIONS });
   } finally {
     cleanup();
   }
@@ -187,7 +191,7 @@ test("MCP_STATE_MIGRATE_ON_START=0 refuses a database that is behind and starts 
   try {
     const failed = await runMainToExit(env);
     assert.equal(failed.code, 1);
-    assert.match(failed.stderr, /database schema is behind \(pending migrations: 1, 2\); run `npm run migrate`/);
+    assert.ok(failed.stderr.includes(`database schema is behind (pending migrations: ${ALL_VERSIONS.join(", ")}); run \`npm run migrate\``));
     runCli(env);
     const service = await startService(env);
     try {
@@ -204,7 +208,7 @@ test("the default start-up migrates an empty database", async () => {
   const service = await startService();
   try {
     assert.equal((await fetch(`http://127.0.0.1:${service.port}/readyz`)).status, 200);
-    assert.match(service.stderr(), /"event":"migrations_applied","versions":\[1,2\]/);
+    assert.ok(service.stderr().includes(`"event":"migrations_applied","versions":${JSON.stringify(ALL_VERSIONS)}`));
   } finally {
     await service.stop();
   }
@@ -228,11 +232,11 @@ test("postgres: concurrent migrations apply once under the advisory lock", { ski
   await withPostgresDatabase(async (url) => {
     const repos = [1, 2, 3, 4].map(() => new PostgresStateRepository(url));
     try {
-      assert.deepEqual(await repos[0].pendingMigrations(), [1, 2]);
+      assert.deepEqual(await repos[0].pendingMigrations(), ALL_VERSIONS);
       const results = await Promise.all(repos.map((repo) => repo.migrate()));
-      assert.equal(results.filter((applied) => applied.length === 2).length, 1);
+      assert.equal(results.filter((applied) => applied.length === ALL_VERSIONS.length).length, 1);
       assert.deepEqual(await repos[0].pendingMigrations(), []);
-      assert.equal(Number((await repos[0].pool.query("SELECT COUNT(*) AS n FROM schema_migrations")).rows[0].n), 2);
+      assert.equal(Number((await repos[0].pool.query("SELECT COUNT(*) AS n FROM schema_migrations")).rows[0].n), ALL_VERSIONS.length);
       assert.equal((await repos[0].get("w")).revision, 0);
     } finally {
       await Promise.all(repos.map((repo) => repo.close()));
@@ -248,8 +252,8 @@ test("postgres: a database created by the old code is adopted without changing i
     await legacy.end();
     const repo = new PostgresStateRepository(url);
     try {
-      assert.deepEqual(await repo.pendingMigrations(), [1, 2]);
-      assert.deepEqual(await repo.migrate(), [1, 2]);
+      assert.deepEqual(await repo.pendingMigrations(), ALL_VERSIONS);
+      assert.deepEqual(await repo.migrate(), ALL_VERSIONS);
       assert.deepEqual(await repo.migrate(), []);
       const rows = (await repo.pool.query("SELECT workspace, revision::int AS revision, updated_at FROM state_workspaces")).rows;
       assert.deepEqual(rows, [{ workspace: "old", revision: 3, updated_at: "then" }]);
@@ -291,8 +295,8 @@ test("sqlite: migration 2 upgrades a version 1 database additively and keeps its
     db.close();
     const repo = new SqliteStateRepository(file);
     try {
-      assert.deepEqual(repo.pendingMigrations(), [2]);
-      assert.deepEqual(repo.migrate(), [2]);
+      assert.deepEqual(repo.pendingMigrations(), ALL_VERSIONS.slice(1));
+      assert.deepEqual(repo.migrate(), ALL_VERSIONS.slice(1));
       assert.deepEqual(repo.db.prepare("SELECT workspace, revision, idempotency_key, command, recorded_at, principal, request_id FROM state_events").all(), [
         { workspace: "old", revision: 1, idempotency_key: "k1", command: OLD_EVENT_COMMAND, recorded_at: "then", principal: null, request_id: null },
       ]);
@@ -315,8 +319,8 @@ test("postgres: migration 2 upgrades a version 1 database additively and keeps i
     await pool.end();
     const repo = new PostgresStateRepository(url);
     try {
-      assert.deepEqual(await repo.pendingMigrations(), [2]);
-      assert.deepEqual(await repo.migrate(), [2]);
+      assert.deepEqual(await repo.pendingMigrations(), ALL_VERSIONS.slice(1));
+      assert.deepEqual(await repo.migrate(), ALL_VERSIONS.slice(1));
       assert.deepEqual(await repo.migrate(), []);
       const rows = (await repo.pool.query("SELECT workspace, revision::int AS revision, principal, request_id FROM state_events")).rows;
       assert.deepEqual(rows, [{ workspace: "old", revision: 1, principal: null, request_id: null }]);
@@ -325,6 +329,93 @@ test("postgres: migration 2 upgrades a version 1 database additively and keeps i
       assert.deepEqual(await repo.eventsSince("old", 0), OLD_EVENT_VIEW);
     } finally {
       await repo.close();
+    }
+  });
+});
+
+// Schema 2 databases with idempotency rows written by the previous release: three stores, old fleet entry shape, state fingerprints.
+const SCHEMA_2 = MIGRATIONS.slice(0, 2);
+const IDEMPOTENCY_TABLES = ["state_idempotency", "fleet_idempotency", "coordination_idempotency"];
+const NEW_IDEMPOTENCY_COLUMNS = ["principal", "payload_digest", "created_at"];
+const FLEET_COMMAND = { type: "feature_apply", feature: { id: "F1", integrationBranch: "feature/one", tasks: [{ id: "T1", dependsOn: [] }] } };
+const BOARD_COMMAND = { type: "upsert_task", task: { id: "K1", title: "K1", status: "ready", assignees: [] } };
+const OLD_STATE_RESPONSE = { revision: 1, old: "state" };
+const OLD_FLEET_RESPONSE = { workspace: "old", revision: 1, fleet: { schemaVersion: 1, features: {}, leads: {}, supervisors: {}, jobs: {} }, updatedAt: "then" };
+const OLD_BOARD_RESPONSE = { workspace: "old", revision: 1, old: "board" };
+const OLD_FLEET_ENTRY = { payloadDigest: payloadDigest("lead", "lead", FLEET_COMMAND), response: OLD_FLEET_RESPONSE };
+
+/** Seed one idempotency row per store with the schema 2 column list; `run(sql, params)` executes on the backend. */
+const seedSchema2Rows = async (run, placeholder) => {
+  const values = `(${placeholder(1)}, ${placeholder(2)}, ${placeholder(3)})`;
+  await run(`INSERT INTO state_idempotency (workspace, idempotency_key, response) VALUES ${values}`, ["old", "sk", JSON.stringify(OLD_STATE_RESPONSE)]);
+  await run(`INSERT INTO state_request_fingerprints (workspace, idempotency_key, digest) VALUES ${values}`, ["old", "sk", "old-digest"]);
+  await run(`INSERT INTO fleet_idempotency (workspace, idempotency_key, response) VALUES ${values}`, ["old", "lead:lead:fk", JSON.stringify(OLD_FLEET_ENTRY)]);
+  await run(`INSERT INTO coordination_idempotency (workspace, idempotency_key, response) VALUES ${values}`, ["old", "bk", JSON.stringify(OLD_BOARD_RESPONSE)]);
+};
+
+/** The assertions both backends share once their schema 2 database has been migrated to the latest version. */
+const assertUpgradedIdempotency = async ({ state, fleet, board, rows, before }) => {
+  for (const table of IDEMPOTENCY_TABLES) {
+    const [row] = await rows(`SELECT principal, payload_digest, created_at FROM ${table}`);
+    assert.equal(row.principal, null, table);
+    assert.equal(row.payload_digest, null, table);
+    assert.ok(Number(row.created_at) >= before, `${table} rows are stamped with the migration time, never older`);
+  }
+  assert.deepEqual(await state.apply("old", 0, "sk", { type: "ignored" }, "/workspace/project"), OLD_STATE_RESPONSE);
+  assert.deepEqual(await fleet.apply("old", 0, "fk", "lead", "lead", FLEET_COMMAND), OLD_FLEET_RESPONSE);
+  const otherFeature = { ...FLEET_COMMAND, feature: { ...FLEET_COMMAND.feature, id: "F2" } };
+  await assert.rejects(() => fleet.apply("old", 0, "fk", "lead", "lead", otherFeature), /idempotency payload mismatch/);
+  assert.deepEqual(JSON.parse(JSON.stringify(await board.apply("old", 0, "bk", "human", "writer", BOARD_COMMAND))), OLD_BOARD_RESPONSE);
+  assert.equal((await board.apply("old", 0, "new-key", "human", "writer", BOARD_COMMAND)).revision, 1);
+  const [stored] = await rows("SELECT principal, payload_digest, created_at FROM coordination_idempotency WHERE idempotency_key = 'new-key'");
+  assert.equal(stored.principal, "writer:human");
+  assert.match(stored.payload_digest, /^[0-9a-f]{64}$/);
+  assert.ok(Number(stored.created_at) >= before);
+  const otherTask = { ...BOARD_COMMAND, task: { ...BOARD_COMMAND.task, title: "other" } };
+  await assert.rejects(() => board.apply("old", 0, "new-key", "human", "writer", otherTask), /Idempotency key was already used with a different request/);
+};
+
+test("sqlite: migration 3 upgrades a schema 2 database with existing idempotency rows and keeps them replayable", async () => {
+  const { file, cleanup } = tempDb();
+  try {
+    const db = openSqliteDatabase(file);
+    assert.deepEqual(applySqliteMigrations(db, SCHEMA_2), [1, 2]);
+    await seedSchema2Rows(async (sql, params) => db.prepare(sql).run(...params), () => "?");
+    for (const table of IDEMPOTENCY_TABLES) {
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name);
+      assert.deepEqual(columns.filter((name) => NEW_IDEMPOTENCY_COLUMNS.includes(name)), []);
+    }
+    db.close();
+    const before = Date.now() - 1000;
+    const repos = { state: new SqliteStateRepository(file), fleet: new SqliteFleetRepository(file), board: new SqliteCoordinationRepository(file) };
+    try {
+      assert.deepEqual(repos.state.pendingMigrations(), ALL_VERSIONS.slice(2));
+      assert.deepEqual(repos.state.migrate(), ALL_VERSIONS.slice(2));
+      assert.deepEqual(repos.state.migrate(), []);
+      await assertUpgradedIdempotency({ ...repos, before, rows: async (sql) => repos.state.db.prepare(sql).all() });
+    } finally {
+      Object.values(repos).forEach((repo) => repo.close());
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test("postgres: migration 3 upgrades a schema 2 database with existing idempotency rows and keeps them replayable", { skip: !POSTGRES_URL }, async () => {
+  await withPostgresDatabase(async (url) => {
+    const pool = new pg.Pool({ connectionString: url });
+    assert.deepEqual(await applyPostgresMigrations(pool, SCHEMA_2), [1, 2]);
+    await seedSchema2Rows((sql, params) => pool.query(sql, params), (index) => `$${index}`);
+    await pool.end();
+    const before = Date.now() - 1000;
+    const repos = { state: new PostgresStateRepository(url), fleet: new PostgresFleetRepository(url), board: new PostgresCoordinationRepository(url) };
+    try {
+      assert.deepEqual(await repos.state.pendingMigrations(), ALL_VERSIONS.slice(2));
+      assert.deepEqual(await repos.state.migrate(), ALL_VERSIONS.slice(2));
+      assert.deepEqual(await repos.state.migrate(), []);
+      await assertUpgradedIdempotency({ ...repos, before, rows: async (sql) => (await repos.state.pool.query(sql)).rows });
+    } finally {
+      await Promise.all(Object.values(repos).map((repo) => repo.close()));
     }
   });
 });

@@ -11,6 +11,18 @@ import {
   postgresReadFleetForUpdateIfPresent,
 } from "./fleet-tables.mjs";
 
+// A key stored before the digest column existed keeps its digest in state_request_fingerprints; both are removed together.
+const SELECT_IDEMPOTENT_SQL =
+  "SELECT i.response, i.principal, i.payload_digest, f.digest AS fingerprint FROM state_idempotency i " +
+  "LEFT JOIN state_request_fingerprints f ON f.workspace=i.workspace AND f.idempotency_key=i.idempotency_key " +
+  "WHERE i.workspace=$1 AND i.idempotency_key=$2";
+const INSERT_IDEMPOTENT_SQL =
+  "INSERT INTO state_idempotency (workspace, idempotency_key, response, principal, payload_digest, created_at) VALUES ($1, $2, $3, $4, $5, $6)";
+const EXPIRED_KEYS_SQL =
+  "SELECT workspace, idempotency_key FROM state_idempotency WHERE created_at < $1 ORDER BY created_at, workspace, idempotency_key LIMIT $2";
+const PURGE_FINGERPRINTS_SQL = `DELETE FROM state_request_fingerprints WHERE (workspace, idempotency_key) IN (${EXPIRED_KEYS_SQL})`;
+const PURGE_IDEMPOTENT_SQL = `DELETE FROM state_idempotency WHERE (workspace, idempotency_key) IN (${EXPIRED_KEYS_SQL})`;
+
 const APPEND_EVENT_SQL =
   "INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at, principal, request_id) VALUES ($1, $2, $3, $4, $5, $6, $7)";
 const SELECT_WORKSPACE = "SELECT workspace, revision, state, task_index, updated_at FROM state_workspaces WHERE workspace = $1";
@@ -55,17 +67,16 @@ export const createPostgresStateTx = (client) => ({
   hasWorkspace: async (workspace) => (await client.query("SELECT 1 FROM state_workspaces WHERE workspace = $1", [workspace])).rows.length > 0,
   readWorkspace: async (workspace) => workspaceRow((await client.query(SELECT_WORKSPACE, [workspace])).rows[0]),
   lockWorkspace: async (workspace) => workspaceRow((await client.query(`${SELECT_WORKSPACE} FOR UPDATE`, [workspace])).rows[0]),
-  findFingerprint: async (workspace, key) =>
-    (await client.query("SELECT digest FROM state_request_fingerprints WHERE workspace=$1 AND idempotency_key=$2", [workspace, key])).rows[0]?.digest,
-  hasIdempotencyKey: async (workspace, key) =>
-    Boolean((await client.query("SELECT 1 FROM state_idempotency WHERE workspace=$1 AND idempotency_key=$2", [workspace, key])).rowCount),
-  putFingerprint: async (workspace, key, digest) => {
-    await client.query("INSERT INTO state_request_fingerprints VALUES ($1,$2,$3)", [workspace, key, digest]);
+  getIdempotent: async (workspace, key) => {
+    const row = (await client.query(SELECT_IDEMPOTENT_SQL, [workspace, key])).rows[0];
+    return row && { response: row.response, principal: row.principal, digest: row.payload_digest ?? row.fingerprint };
   },
-  getIdempotent: async (workspace, key) =>
-    (await client.query("SELECT response FROM state_idempotency WHERE workspace=$1 AND idempotency_key=$2", [workspace, key])).rows[0]?.response,
-  putIdempotent: async (workspace, key, response) => {
-    await client.query("INSERT INTO state_idempotency (workspace, idempotency_key, response) VALUES ($1, $2, $3)", [workspace, key, response]);
+  putIdempotent: async (workspace, key, entry) => {
+    await client.query(INSERT_IDEMPOTENT_SQL, [workspace, key, entry.response, entry.principal, entry.digest, entry.createdAt]);
+  },
+  purgeIdempotent: async (cutoff, limit) => {
+    await client.query(PURGE_FINGERPRINTS_SQL, [cutoff, limit]);
+    return (await client.query(PURGE_IDEMPOTENT_SQL, [cutoff, limit])).rowCount;
   },
   saveWorkspace: async (workspace, next) => {
     await client.query("UPDATE state_workspaces SET revision = $1, state = $2, task_index = $3, updated_at = $4 WHERE workspace = $5", [

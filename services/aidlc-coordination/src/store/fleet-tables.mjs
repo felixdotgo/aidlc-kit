@@ -12,6 +12,15 @@ export const fleetView = (row) => ({
   updatedAt: row.updated_at,
 });
 
+/**
+ * The stored idempotency entry of a fleet_idempotency row. A row written before the digest column existed holds
+ * `{ payloadDigest, response }` in its response column; its digest is taken from there and it has no principal.
+ */
+export const storedFleetIdempotency = (row, stored) =>
+  row.payload_digest == null && stored?.payloadDigest !== undefined
+    ? { response: stored.response, principal: null, digest: stored.payloadDigest }
+    : { response: stored, principal: row.principal, digest: row.payload_digest };
+
 /** Column values of one fleet_events row, in the order of the INSERT of both dialects; absent ids are stored as NULL. */
 export const fleetEventValues = (event) => [
   event.workspace,

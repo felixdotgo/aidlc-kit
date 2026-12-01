@@ -20,7 +20,8 @@ import {
   validateGateSnapshot,
   verifyFence,
 } from "../domain/gates.mjs";
-import { checkRequestFingerprint, ensureWorkspace, recordMutation, toCurrent } from "./state-common.mjs";
+import { ensureWorkspace, findStateReplay, recordMutation, requestBinding, toCurrent } from "./state-common.mjs";
+import { recordResult } from "./idempotency.mjs";
 
 const APPROVED_CHECKPOINT_MESSAGE = "approved checkpoint must be reconciled before replacement";
 
@@ -33,9 +34,9 @@ export const putGateSnapshot = async (tx, input) => {
   await ensureWorkspace(tx, workspace);
   const row = await tx.lockWorkspace(workspace);
   const operationPayload = { expectedRevision, taskId, gate, reviewText, leadEpoch, integrationCommit, leadOwnerToken, checkpoint };
-  await checkRequestFingerprint(tx, workspace, idempotencyKey, principal, STATE_OPERATION.GATE_SNAPSHOT_PUT, operationPayload);
-  const cached = await tx.getIdempotent(workspace, idempotencyKey);
-  if (cached) return cached;
+  const binding = requestBinding(principal, STATE_OPERATION.GATE_SNAPSHOT_PUT, operationPayload);
+  const cached = await findStateReplay(tx, workspace, idempotencyKey, binding);
+  if (cached) return cached.response;
   const current = toCurrent(row);
   if (current.revision !== expectedRevision) throw new RevisionConflict(current);
   if (checkpoint) {
@@ -48,7 +49,7 @@ export const putGateSnapshot = async (tx, input) => {
   await tx.insertGateSnapshot(workspace, item);
   item.createdAt = await tx.readGateSnapshotCreatedAt(item.id);
   if (checkpoint) await tx.upsertPendingCheckpoint(workspace, taskId, item, current);
-  await tx.putIdempotent(workspace, idempotencyKey, item);
+  await recordResult(tx, { workspace, key: idempotencyKey, ...binding, response: item });
   return item;
 };
 
@@ -58,9 +59,9 @@ const decideGate = async (tx, input, spec) => {
   const fleet = await tx.lockFleetIfPresent(workspace);
   await ensureWorkspace(tx, workspace);
   const row = await tx.lockWorkspace(workspace);
-  await checkRequestFingerprint(tx, workspace, idempotencyKey, principal, spec.operation, spec.payload);
-  const cached = await tx.getIdempotent(workspace, idempotencyKey);
-  if (cached) return cached;
+  const binding = requestBinding(principal, spec.operation, spec.payload);
+  const cached = await findStateReplay(tx, workspace, idempotencyKey, binding);
+  if (cached) return cached.response;
   const current = toCurrent(row);
   if (current.revision !== expectedRevision) throw new RevisionConflict(current);
   const gateSnapshot = await tx.readGateSnapshot(workspace, gateSnapshotId);
@@ -68,7 +69,7 @@ const decideGate = async (tx, input, spec) => {
   assertCheckpointAllowsDecision(fleet?.supervisors?.[taskId], checkpointRow, gateSnapshotId, spec.decision);
   const next = spec.decide(current, gateSnapshot);
   const mutation = stateMutationResponse(workspace, current, next, resolve(clientProjectRoot));
-  return recordMutation(tx, { workspace, idempotencyKey, next, mutation, event: spec.event, afterSave: spec.finish, audit });
+  return recordMutation(tx, { workspace, idempotencyKey, next, mutation, event: spec.event, afterSave: spec.finish, audit, binding });
 };
 
 /** Approve a review snapshot and mark its checkpoint approved. */

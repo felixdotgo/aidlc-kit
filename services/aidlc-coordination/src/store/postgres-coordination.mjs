@@ -11,10 +11,10 @@ import { createPostgresTransactionRunner } from "./postgres-transaction.mjs";
 
 /** Coordination board repository backed by PostgreSQL. */
 export class PostgresCoordinationRepository extends CoordinationRepository {
-  constructor(connectionString) {
+  constructor(connectionString, options) {
     if (!connectionString) throw new Error("MCP_STATE_POSTGRES_URL is required for PostgreSQL");
     const pool = new pg.Pool({ connectionString });
-    super(createPostgresTransactionRunner(pool, createPostgresBoardTx));
+    super(createPostgresTransactionRunner(pool, createPostgresBoardTx), options);
     this.pool = pool;
   }
 

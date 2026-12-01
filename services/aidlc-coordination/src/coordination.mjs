@@ -9,5 +9,9 @@ export { CoordinationConflict } from "./domain/board.mjs";
 export { SqliteCoordinationRepository, PostgresCoordinationRepository };
 
 /** Create the coordination board repository for `config.database`: PostgreSQL at `config.postgresUrl`, otherwise SQLite at `config.sqlitePath`. */
-export const createCoordinationRepository = (config) =>
-  config.database === DATABASE_BACKEND.POSTGRES ? new PostgresCoordinationRepository(config.postgresUrl) : new SqliteCoordinationRepository(config.sqlitePath);
+export const createCoordinationRepository = (config) => {
+  const options = { idempotencyTtlDays: config.idempotencyTtlDays };
+  return config.database === DATABASE_BACKEND.POSTGRES
+    ? new PostgresCoordinationRepository(config.postgresUrl, options)
+    : new SqliteCoordinationRepository(config.sqlitePath, options);
+};

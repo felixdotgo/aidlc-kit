@@ -24,6 +24,18 @@ const MARK_APPROVED_SQL =
   "UPDATE state_gate_checkpoints SET status='approved',approval_revision=? WHERE workspace=? AND task_id=? AND snapshot_id=? AND status='pending'";
 const MARK_REJECTED_SQL = "UPDATE state_gate_checkpoints SET status='rejected' WHERE workspace=? AND task_id=? AND snapshot_id=? AND status='pending'";
 
+// A key stored before the digest column existed keeps its digest in state_request_fingerprints; both are removed together.
+const SELECT_IDEMPOTENT_SQL =
+  "SELECT i.response, i.principal, i.payload_digest, f.digest AS fingerprint FROM state_idempotency i " +
+  "LEFT JOIN state_request_fingerprints f ON f.workspace=i.workspace AND f.idempotency_key=i.idempotency_key " +
+  "WHERE i.workspace=? AND i.idempotency_key=?";
+const INSERT_IDEMPOTENT_SQL =
+  "INSERT INTO state_idempotency (workspace, idempotency_key, response, principal, payload_digest, created_at) VALUES (?, ?, ?, ?, ?, ?)";
+const EXPIRED_KEYS_SQL =
+  "SELECT workspace, idempotency_key FROM state_idempotency WHERE created_at < ? ORDER BY created_at, workspace, idempotency_key LIMIT ?";
+const PURGE_FINGERPRINTS_SQL = `DELETE FROM state_request_fingerprints WHERE (workspace, idempotency_key) IN (${EXPIRED_KEYS_SQL})`;
+const PURGE_IDEMPOTENT_SQL = `DELETE FROM state_idempotency WHERE (workspace, idempotency_key) IN (${EXPIRED_KEYS_SQL})`;
+
 const APPEND_EVENT_SQL =
   "INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at, principal, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)";
 
@@ -55,19 +67,16 @@ export const createSqliteStateTx = (db) => {
     hasWorkspace: async (workspace) => db.prepare("SELECT 1 FROM state_workspaces WHERE workspace = ?").get(workspace) !== undefined,
     readWorkspace,
     lockWorkspace: readWorkspace,
-    findFingerprint: async (workspace, key) =>
-      db.prepare("SELECT digest FROM state_request_fingerprints WHERE workspace=? AND idempotency_key=?").get(workspace, key)?.digest,
-    hasIdempotencyKey: async (workspace, key) =>
-      Boolean(db.prepare("SELECT 1 FROM state_idempotency WHERE workspace=? AND idempotency_key=?").get(workspace, key)),
-    putFingerprint: async (workspace, key, digest) => {
-      db.prepare("INSERT INTO state_request_fingerprints VALUES (?,?,?)").run(workspace, key, digest);
-    },
     getIdempotent: async (workspace, key) => {
-      const cached = db.prepare("SELECT response FROM state_idempotency WHERE workspace=? AND idempotency_key=?").get(workspace, key);
-      return cached ? parse(cached.response) : undefined;
+      const row = db.prepare(SELECT_IDEMPOTENT_SQL).get(workspace, key);
+      return row && { response: parse(row.response), principal: row.principal, digest: row.payload_digest ?? row.fingerprint };
     },
-    putIdempotent: async (workspace, key, response) => {
-      db.prepare("INSERT INTO state_idempotency (workspace, idempotency_key, response) VALUES (?, ?, ?)").run(workspace, key, encode(response));
+    putIdempotent: async (workspace, key, entry) => {
+      db.prepare(INSERT_IDEMPOTENT_SQL).run(workspace, key, encode(entry.response), entry.principal, entry.digest, entry.createdAt);
+    },
+    purgeIdempotent: async (cutoff, limit) => {
+      db.prepare(PURGE_FINGERPRINTS_SQL).run(cutoff, limit);
+      return db.prepare(PURGE_IDEMPOTENT_SQL).run(cutoff, limit).changes;
     },
     saveWorkspace: async (workspace, next) => {
       db.prepare("UPDATE state_workspaces SET revision = ?, state = ?, task_index = ?, updated_at = ? WHERE workspace = ?").run(

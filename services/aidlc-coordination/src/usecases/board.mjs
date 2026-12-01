@@ -3,6 +3,8 @@
  */
 import { NotFoundError, ValidationError } from "../errors.mjs";
 import { BOARD_EVENT, PAGE_LIMIT } from "../constants/index.mjs";
+import { IDEMPOTENCY_MISMATCH_MESSAGE, requestDigest } from "../domain/idempotency.mjs";
+import { findReplay, recordResult } from "./idempotency.mjs";
 import {
   BOARD_PRECONDITION_ERROR,
   CoordinationConflict,
@@ -64,15 +66,18 @@ export const boardEventsSince = async (tx, { workspace, cursor, filters }) => {
 export const applyBoard = async (tx, { workspace, expectedRevision, idempotencyKey, actor, role, command }) => {
   if (!isBoardPreconditionValid(expectedRevision, idempotencyKey, actor, role)) throw new ValidationError(BOARD_PRECONDITION_ERROR);
   await ensureBoard(tx, workspace);
-  const cached = await tx.getIdempotent(workspace, idempotencyKey);
-  if (cached) return cached;
   const current = await tx.lockBoard(workspace);
+  const principal = `${role}:${actor}`;
+  const digest = requestDigest(role, actor, command);
+  const mismatchError = () => new ValidationError(IDEMPOTENCY_MISMATCH_MESSAGE);
+  const stored = await findReplay(tx, { workspace, key: idempotencyKey, principal, digest, mismatchError });
+  if (stored) return stored.response;
   if (current.revision !== expectedRevision) throw new CoordinationConflict(current);
   const { board, taskId, type, at } = applyBoardCommand(current.board, command, actor, role, await tx.now(), current);
   const revision = current.revision + 1;
   const response = boardResponse(workspace, revision, board, at);
   await tx.saveBoard(workspace, { revision, board, updatedAt: at });
   await tx.appendEvent({ workspace, taskId, type, revision, actor, digest: boardEventDigest(type, taskId, revision), at });
-  await tx.putIdempotent(workspace, idempotencyKey, response);
+  await recordResult(tx, { workspace, key: idempotencyKey, principal, digest, response });
   return response;
 };

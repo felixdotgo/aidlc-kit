@@ -38,20 +38,11 @@ export const requestHash = (principal, operation, payload) =>
 const FINGERPRINT_MISMATCH_MESSAGE = "idempotency payload or principal mismatch";
 const LEGACY_KEY_MESSAGE = "legacy idempotency key cannot be reused by authenticated fleet";
 
-/** Outcome of comparing a stored request fingerprint with the current one. */
-export const FINGERPRINT_STATUS = Object.freeze({ MATCH: "match", NEW: "new" });
+/** Error for an idempotency key replayed with another principal or payload than the request that first used it. */
+export const fingerprintMismatchError = () => new ValidationError(FINGERPRINT_MISMATCH_MESSAGE);
 
-/** Classify the stored fingerprint digest (undefined when absent) against the current digest; throws on mismatch. */
-export const classifyFingerprint = (existingDigest, digest) => {
-  if (existingDigest === undefined) return FINGERPRINT_STATUS.NEW;
-  if (existingDigest !== digest) throw new ValidationError(FINGERPRINT_MISMATCH_MESSAGE);
-  return FINGERPRINT_STATUS.MATCH;
-};
-
-/** Reject an unseen authenticated key that was already used by an unauthenticated (legacy) request. */
-export const assertNotLegacyKey = (legacyKeyExists) => {
-  if (legacyKeyExists) throw new ValidationError(LEGACY_KEY_MESSAGE);
-};
+/** Error for an authenticated request that replays a key first used by an unauthenticated (legacy) request. */
+export const legacyKeyError = () => new ValidationError(LEGACY_KEY_MESSAGE);
 
 // Rows persisted by a pre-v4 service are the only trusted source of legacy G2 stamps; the stamp
 // timestamp reuses task.updatedAt so repeated loads stay byte-identical until a write persists v4.

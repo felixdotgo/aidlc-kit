@@ -279,8 +279,10 @@ scenario("board apply and get with the watch filter and cursor", async ({ board,
   assert.equal(empty.cursor, 0);
   const task = (id) => ({ type: "upsert_task", task: { id, title: id, status: "ready", assignees: ["agent-a"] } });
   const k1 = await board.apply(workspace, 0, "b1", "human", "writer", task("K1"));
-  const replay = await board.apply(workspace, 0, "b1", "human", "writer", task("ignored"));
+  const replay = await board.apply(workspace, 0, "b1", "human", "writer", task("K1"));
   assert.deepEqual(JSON.parse(JSON.stringify(replay)), JSON.parse(JSON.stringify(k1)));
+  await assert.rejects(() => board.apply(workspace, 0, "b1", "human", "writer", task("ignored")), /^ValidationError: Idempotency key was already used with a different request$/);
+  await assert.rejects(() => board.apply(workspace, 0, "b1", "someone-else", "writer", task("K1")), /Idempotency key was already used with a different request/);
   await assert.rejects(() => board.apply(workspace, 0, "stale", "human", "writer", task("K2")), CoordinationConflict);
   await board.apply(workspace, 1, "b2", "human", "writer", task("K2"));
   const comment = { type: "add_comment", taskId: "K1", authorType: "agent", intent: "status", mentions: ["human"], body: "Hi." };
@@ -784,7 +786,9 @@ sweep("board.eventsSince", async ({ board, workspace, rawBoardEvent }) => {
 sweep("board.apply", async ({ board, workspace }) => {
   const steps = {};
   steps.first = await outcome(() => board.apply(workspace, 0, "b1", "human", "writer", boardTask("K1")));
-  steps.replay = await outcome(() => board.apply(workspace, 0, "b1", "human", "writer", boardTask("ignored")));
+  steps.replay = await outcome(() => board.apply(workspace, 0, "b1", "human", "writer", boardTask("K1")));
+  steps.replayOtherPayload = await outcome(() => board.apply(workspace, 0, "b1", "human", "writer", boardTask("ignored")));
+  steps.replayOtherActor = await outcome(() => board.apply(workspace, 0, "b1", "other", "writer", boardTask("K1")));
   steps.conflict = await outcome(() => board.apply(workspace, 0, "b2", "human", "writer", boardTask("K2")));
   steps.negativeRevision = await outcome(() => board.apply(workspace, -1, "b3", "human", "writer", boardTask("K2")));
   steps.badRole = await outcome(() => board.apply(workspace, 1, "b4", "human", "root", boardTask("K2")));
@@ -795,4 +799,47 @@ sweep("board.apply", async ({ board, workspace }) => {
   steps.comment = await outcome(() => board.apply(workspace, 1, "b9", "agent-a", "commenter", boardComment("K1", "Hi.")));
   steps.invalidWorkspace = await outcome(() => board.apply(badWorkspace(workspace), 0, "b10", "human", "writer", boardTask("K1")));
   return steps;
+});
+
+const LEASE_MS = 60000;
+const claimRun = { type: "run_claim", taskId: "T1", leaseMs: LEASE_MS, ownerToken: "o".repeat(32) };
+const heartbeatRun = (epoch, ownerToken = claimRun.ownerToken) => ({ type: "run_heartbeat", taskId: "T1", epoch, leaseMs: 90000, ownerToken });
+const unrelatedFeature = (id) => ({ type: "feature_apply", feature: { id, integrationBranch: `feature/${id}`, tasks: [{ id: `X-${id}`, dependsOn: [] }] } });
+
+scenario("board: two concurrent identical requests apply once and both return the stored result", async ({ board, workspace }) => {
+  const command = boardTask("K1");
+  const settled = await Promise.allSettled(Array.from({ length: 4 }, () => board.apply(workspace, 0, "same-key", "human", "writer", command)));
+  assert.deepEqual(settled.map((entry) => entry.status), Array(4).fill("fulfilled"));
+  const [first, ...replays] = settled.map((entry) => JSON.parse(JSON.stringify(entry.value)));
+  for (const replay of replays) assert.deepEqual(replay, first);
+  assert.equal((await board.get(workspace)).revision, 1);
+});
+
+scenario("state: a key replayed by another principal or with another payload is refused, the same request replays", async ({ state, workspace }) => {
+  const first = await state.apply(workspace, 0, "k", upsert("T1"), ROOT, undefined, undefined, "lead");
+  assert.deepEqual(await state.apply(workspace, 0, "k", upsert("T1"), ROOT, undefined, undefined, "lead"), first);
+  await assert.rejects(() => state.apply(workspace, 0, "k", upsert("T1"), ROOT, undefined, undefined, "other"), /^ValidationError: idempotency payload or principal mismatch$/);
+  await assert.rejects(() => state.apply(workspace, 0, "k", upsert("T2"), ROOT, undefined, undefined, "lead"), /idempotency payload or principal mismatch/);
+  assert.equal((await state.get(workspace)).revision, 1);
+});
+
+scenario("fleet: a key replayed with another command is refused with the payload mismatch conflict", async ({ fleet, workspace }) => {
+  const first = await fleet.apply(workspace, 0, "k", "lead", "lead", unrelatedFeature("F1"));
+  assert.deepEqual(await fleet.apply(workspace, 0, "k", "lead", "lead", unrelatedFeature("F1")), first);
+  await assert.rejects(() => fleet.apply(workspace, 0, "k", "lead", "lead", unrelatedFeature("F2")), /^FleetConflict: idempotency payload mismatch$/);
+});
+
+scenario("stored idempotency rows record the principal, the payload digest and the storage time on every backend", async ({ state, fleet, board, workspace, rows }) => {
+  await state.apply(workspace, 0, "sk", upsert("T1"), ROOT, undefined, undefined, "lead");
+  await fleet.apply(workspace, 0, "fk", "lead", "lead", unrelatedFeature("F1"));
+  await board.apply(workspace, 0, "bk", "human", "writer", boardTask("K1"));
+  const bound = async (table) => (await rows(`SELECT principal, payload_digest, created_at FROM ${table} WHERE workspace LIKE '${workspace}%'`))[0];
+  assert.equal((await bound("state_idempotency")).principal, "lead");
+  assert.equal((await bound("fleet_idempotency")).principal, "lead:lead");
+  assert.equal((await bound("coordination_idempotency")).principal, "writer:human");
+  for (const table of ["state_idempotency", "fleet_idempotency", "coordination_idempotency"]) {
+    const row = await bound(table);
+    assert.match(row.payload_digest, /^[0-9a-f]{64}$/, table);
+    assert.ok(Math.abs(Number(row.created_at) - Date.now()) < 60000, table);
+  }
 });

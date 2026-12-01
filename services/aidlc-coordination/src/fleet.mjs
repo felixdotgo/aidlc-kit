@@ -9,5 +9,9 @@ export { FleetConflict, applyFleetCommand, featureReady, validateCanonicalFeatur
 export { SqliteFleetRepository, PostgresFleetRepository };
 
 /** Create the fleet repository for `config.database`: PostgreSQL at `config.postgresUrl`, otherwise SQLite at `config.sqlitePath`. */
-export const createFleetRepository = (config) =>
-  config.database === DATABASE_BACKEND.POSTGRES ? new PostgresFleetRepository(config.postgresUrl) : new SqliteFleetRepository(config.sqlitePath);
+export const createFleetRepository = (config) => {
+  const options = { idempotencyTtlDays: config.idempotencyTtlDays };
+  return config.database === DATABASE_BACKEND.POSTGRES
+    ? new PostgresFleetRepository(config.postgresUrl, options)
+    : new SqliteFleetRepository(config.sqlitePath, options);
+};

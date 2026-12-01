@@ -3,6 +3,13 @@
  */
 const SELECT_BOARD_SQL = "SELECT * FROM coordination_workspaces WHERE workspace=$1";
 
+const SELECT_IDEMPOTENT_SQL = "SELECT response, principal, payload_digest FROM coordination_idempotency WHERE workspace=$1 AND idempotency_key=$2";
+const INSERT_IDEMPOTENT_SQL =
+  "INSERT INTO coordination_idempotency (workspace, idempotency_key, response, principal, payload_digest, created_at) VALUES ($1,$2,$3,$4,$5,$6)";
+const PURGE_IDEMPOTENT_SQL =
+  "DELETE FROM coordination_idempotency WHERE (workspace, idempotency_key) IN " +
+  "(SELECT workspace, idempotency_key FROM coordination_idempotency WHERE created_at < $1 ORDER BY created_at, workspace, idempotency_key LIMIT $2)";
+
 const boardRow = (workspace, row) => ({ workspace, revision: Number(row.revision), board: row.board, updatedAt: row.updated_at });
 
 /** Build the BoardTx port over a PostgreSQL client that is inside a transaction. */
@@ -14,11 +21,14 @@ export const createPostgresBoardTx = (client) => ({
   hasBoard: async (workspace) => (await client.query("SELECT 1 FROM coordination_workspaces WHERE workspace = $1", [workspace])).rows.length > 0,
   readBoard: async (workspace) => boardRow(workspace, (await client.query(SELECT_BOARD_SQL, [workspace])).rows[0]),
   lockBoard: async (workspace) => boardRow(workspace, (await client.query(`${SELECT_BOARD_SQL} FOR UPDATE`, [workspace])).rows[0]),
-  getIdempotent: async (workspace, key) =>
-    (await client.query("SELECT response FROM coordination_idempotency WHERE workspace=$1 AND idempotency_key=$2", [workspace, key])).rows[0]?.response,
-  putIdempotent: async (workspace, key, response) => {
-    await client.query("INSERT INTO coordination_idempotency VALUES ($1,$2,$3)", [workspace, key, response]);
+  getIdempotent: async (workspace, key) => {
+    const row = (await client.query(SELECT_IDEMPOTENT_SQL, [workspace, key])).rows[0];
+    return row && { response: row.response, principal: row.principal, digest: row.payload_digest };
   },
+  putIdempotent: async (workspace, key, entry) => {
+    await client.query(INSERT_IDEMPOTENT_SQL, [workspace, key, entry.response, entry.principal, entry.digest, entry.createdAt]);
+  },
+  purgeIdempotent: async (cutoff, limit) => (await client.query(PURGE_IDEMPOTENT_SQL, [cutoff, limit])).rowCount,
   saveBoard: async (workspace, next) => {
     await client.query("UPDATE coordination_workspaces SET revision=$1,board=$2,updated_at=$3 WHERE workspace=$4", [
       next.revision,

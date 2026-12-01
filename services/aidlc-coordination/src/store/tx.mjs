@@ -6,6 +6,10 @@
  *   Run `work` with a port inside one database transaction: commit when it resolves, roll back when it rejects.
  *   The runner may carry a `read` property of the same type: a read-only transaction (no SQLite write lock, PostgreSQL READ ONLY).
  *
+ * @typedef {{response: object, principal: string | null, digest: string | null}} StoredIdempotency
+ *   The result stored under a key with the principal and the request digest that first used it (null for a row written before they existed).
+ * @typedef {{response: object, principal: string | null, digest: string | null, createdAt: number}} IdempotencyEntry
+ *
  * @typedef {object} WorkspaceRow
  * @property {string} workspace
  * @property {number} revision
@@ -23,11 +27,10 @@
  * @property {(workspace: string) => Promise<boolean>} hasWorkspace Whether the workspace row exists (no write).
  * @property {(workspace: string) => Promise<WorkspaceRow>} readWorkspace
  * @property {(workspace: string) => Promise<WorkspaceRow>} lockWorkspace Like readWorkspace, row-locked where supported.
- * @property {(workspace: string, key: string) => Promise<string | undefined>} findFingerprint
- * @property {(workspace: string, key: string) => Promise<boolean>} hasIdempotencyKey
- * @property {(workspace: string, key: string, digest: string) => Promise<void>} putFingerprint
- * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
- * @property {(workspace: string, key: string, response: object) => Promise<void>} putIdempotent
+ * @property {(workspace: string, key: string) => Promise<StoredIdempotency | undefined>} getIdempotent
+ * @property {(workspace: string, key: string, entry: IdempotencyEntry) => Promise<void>} putIdempotent
+ * @property {(cutoff: number, limit: number) => Promise<number>} purgeIdempotent
+ *   Remove at most `limit` idempotency rows stored before the cutoff (epoch ms), oldest first; returns how many were removed.
  * @property {(workspace: string, next: {revision: number, state: object, index: object, updatedAt: string}) => Promise<void>} saveWorkspace
  * @property {(workspace: string, revision: number, key: string, command: object, recordedAt: string,
  *   audit?: {principal?: string, requestId?: string}) => Promise<void>} appendEvent
@@ -51,8 +54,10 @@
  * @property {(workspace: string) => Promise<boolean>} hasFleet Whether the fleet row exists (no write).
  * @property {(workspace: string) => Promise<object>} readFleetView
  * @property {(workspace: string) => Promise<object | undefined>} lockFleetView Fleet view, row-locked where supported; undefined when absent.
- * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
- * @property {(workspace: string, key: string, entry: object) => Promise<void>} putIdempotent
+ * @property {(workspace: string, key: string) => Promise<StoredIdempotency | undefined>} getIdempotent
+ * @property {(workspace: string, key: string, entry: IdempotencyEntry) => Promise<void>} putIdempotent
+ * @property {(cutoff: number, limit: number) => Promise<number>} purgeIdempotent
+ *   Remove at most `limit` idempotency rows stored before the cutoff (epoch ms), oldest first; returns how many were removed.
  * @property {(event: {workspace: string, tool: string, operation: string, principal: string, requestId?: string, taskId?: string,
  *   jobId?: string, revision: number, recordedAt: string}) => Promise<void>} appendFleetEvent Record one committed fleet mutation in the audit log.
  * @property {(workspace: string, taskId: string) => Promise<boolean>} hasPendingGitOperation
@@ -74,8 +79,10 @@
  * @property {(workspace: string) => Promise<boolean>} hasBoard Whether the board row exists (no write).
  * @property {(workspace: string) => Promise<{workspace: string, revision: number, board: object, updatedAt: string}>} readBoard
  * @property {(workspace: string) => Promise<{workspace: string, revision: number, board: object, updatedAt: string}>} lockBoard
- * @property {(workspace: string, key: string) => Promise<object | undefined>} getIdempotent
- * @property {(workspace: string, key: string, response: object) => Promise<void>} putIdempotent
+ * @property {(workspace: string, key: string) => Promise<StoredIdempotency | undefined>} getIdempotent
+ * @property {(workspace: string, key: string, entry: IdempotencyEntry) => Promise<void>} putIdempotent
+ * @property {(cutoff: number, limit: number) => Promise<number>} purgeIdempotent
+ *   Remove at most `limit` idempotency rows stored before the cutoff (epoch ms), oldest first; returns how many were removed.
  * @property {(workspace: string, next: {revision: number, board: object, updatedAt: string}) => Promise<void>} saveBoard
  * @property {(event: BoardEvent) => Promise<void>} appendEvent
  * @property {(workspace: string) => Promise<number>} lastEventId Highest event id of the workspace, 0 when none.

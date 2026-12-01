@@ -3,16 +3,15 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import { emptyState } from "../src/lifecycle-core.mjs";
 import {
-  FINGERPRINT_STATUS,
   RevisionConflict,
   applyStateCommand,
   assertApplyPreconditions,
   assertGateDecisionPreconditions,
   assertLeadTransitions,
-  assertNotLegacyKey,
   assertSnapshotPreconditions,
   assertStateIntegrity,
-  classifyFingerprint,
+  fingerprintMismatchError,
+  legacyKeyError,
   emptyIndex,
   rejectLeadApprovals,
   requestHash,
@@ -51,12 +50,10 @@ test("requestHash is a stable fingerprint of principal, operation and payload", 
   assert.notEqual(requestHash("lead", "apply", { a: 1 }), requestHash("worker", "apply", { a: 1 }));
 });
 
-test("classifyFingerprint distinguishes new, matching and mismatching digests", () => {
-  assert.equal(classifyFingerprint(undefined, "d"), FINGERPRINT_STATUS.NEW);
-  assert.equal(classifyFingerprint("d", "d"), FINGERPRINT_STATUS.MATCH);
-  assert.throws(() => classifyFingerprint("x", "d"), /idempotency payload or principal mismatch/);
-  assert.doesNotThrow(() => assertNotLegacyKey(undefined));
-  assert.throws(() => assertNotLegacyKey({ 1: 1 }), /legacy idempotency key cannot be reused/);
+test("the fingerprint and legacy-key errors are typed validation errors with the messages agents read", () => {
+  assert.match(fingerprintMismatchError().message, /^idempotency payload or principal mismatch$/);
+  assert.match(legacyKeyError().message, /^legacy idempotency key cannot be reused by authenticated fleet$/);
+  assert.equal(fingerprintMismatchError().code, "VALIDATION_ERROR");
 });
 
 test("emptyIndex and upgradeStoredState are deterministic for injected input", () => {

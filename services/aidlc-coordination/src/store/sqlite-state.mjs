@@ -10,9 +10,9 @@ import { createSqliteTransactionRunner } from "./sqlite-transaction.mjs";
 
 /** Canonical lifecycle state repository backed by SQLite. */
 export class SqliteStateRepository extends StateRepository {
-  constructor(filename) {
+  constructor(filename, options) {
     const db = openSqliteDatabase(filename);
-    super(createSqliteTransactionRunner(db, createSqliteStateTx));
+    super(createSqliteTransactionRunner(db, createSqliteStateTx), options);
     this.db = db;
   }
 
