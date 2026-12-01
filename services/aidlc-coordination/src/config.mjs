@@ -30,6 +30,10 @@ const ENV_IDEMPOTENCY_TTL_DAYS = "MCP_IDEMPOTENCY_TTL_DAYS";
 const MAX_CONCURRENT_WAITS = 100000;
 const ENV_POSTGRES_POOL_MAX = "MCP_POSTGRES_POOL_MAX";
 const ENV_POSTGRES_STATEMENT_TIMEOUT_MS = "MCP_POSTGRES_STATEMENT_TIMEOUT_MS";
+const ENV_POSTGRES_ACQUIRE_TIMEOUT_MS = "MCP_POSTGRES_ACQUIRE_TIMEOUT_MS";
+/** Default and upper bound of the wait for a free PostgreSQL connection in milliseconds (0 disables it). */
+const DEFAULT_POSTGRES_ACQUIRE_TIMEOUT_MS = 10000;
+const MAX_POSTGRES_ACQUIRE_TIMEOUT_MS = 3600000;
 /** Default and bounds of the PostgreSQL pool size (connections shared by the three repositories). */
 const DEFAULT_POSTGRES_POOL_MAX = 10;
 const MIN_POSTGRES_POOL_MAX = 1;
@@ -94,6 +98,9 @@ const settingsSchema = z.object({
   postgresStatementTimeoutMs: limitSchema(ENV_POSTGRES_STATEMENT_TIMEOUT_MS, MAX_POSTGRES_STATEMENT_TIMEOUT_MS).default(
     DEFAULT_POSTGRES_STATEMENT_TIMEOUT_MS,
   ),
+  postgresAcquireTimeoutMs: limitSchema(ENV_POSTGRES_ACQUIRE_TIMEOUT_MS, MAX_POSTGRES_ACQUIRE_TIMEOUT_MS).default(
+    DEFAULT_POSTGRES_ACQUIRE_TIMEOUT_MS,
+  ),
   jiraBaseUrl: optionalText,
   jiraToken: optionalText,
   trelloKey: optionalText,
@@ -126,6 +133,7 @@ const pickSettings = (env) => {
     idempotencyTtlDays: read(ENV_IDEMPOTENCY_TTL_DAYS),
     postgresPoolMax: read(ENV_POSTGRES_POOL_MAX),
     postgresStatementTimeoutMs: read(ENV_POSTGRES_STATEMENT_TIMEOUT_MS),
+    postgresAcquireTimeoutMs: read(ENV_POSTGRES_ACQUIRE_TIMEOUT_MS),
     jiraBaseUrl: read(ENV.JIRA_BASE_URL),
     jiraToken: read(ENV.JIRA_TOKEN),
     trelloKey: read(ENV.TRELLO_KEY),
@@ -316,6 +324,7 @@ export const loadConfig = (env) => {
     idempotencyTtlDays: settings.idempotencyTtlDays,
     postgresPoolMax: settings.postgresPoolMax,
     postgresStatementTimeoutMs: settings.postgresStatementTimeoutMs,
+    postgresAcquireTimeoutMs: settings.postgresAcquireTimeoutMs,
     workspaceAllowlist: access.allowlist,
     providers: Object.freeze({
       jiraBaseUrl: settings.jiraBaseUrl,

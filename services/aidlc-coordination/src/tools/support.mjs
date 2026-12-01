@@ -5,7 +5,7 @@ import { RevisionConflict } from "../repository.mjs";
 import { CoordinationConflict } from "../coordination.mjs";
 import { FleetConflict } from "../fleet.mjs";
 import { FLEET_ERROR_CODE, SERVICE_ERROR_CODE } from "../constants/index.mjs";
-import { RateLimitedError, isTypedError } from "../errors.mjs";
+import { RateLimitedError, ServiceBusyError, isTypedError } from "../errors.mjs";
 import { LOG_LEVEL_ERROR } from "../stderr-log.mjs";
 
 const LOG_EVENT_TOOL_FAILED = "tool_failed";
@@ -28,6 +28,7 @@ export const errorPayload = (error, requestId) => {
   if (error instanceof CoordinationConflict) return { code: SERVICE_ERROR_CODE.COORDINATION_CONFLICT, current: error.current };
   if (error instanceof FleetConflict) return { code: FLEET_ERROR_CODE.FLEET_CONFLICT, current: error.current, message: error.message };
   if (error instanceof RateLimitedError) return { code: SERVICE_ERROR_CODE.RATE_LIMITED, message: error.message };
+  if (error instanceof ServiceBusyError) return { code: SERVICE_ERROR_CODE.UNAVAILABLE, message: error.message };
   if (isTypedError(error)) return { code: SERVICE_ERROR_CODE.STATE_ERROR, message: error.message };
   return { code: SERVICE_ERROR_CODE.INTERNAL, message: internalErrorMessage(requestId) };
 };

@@ -44,6 +44,7 @@ export const createSharedPostgresPool = (config) =>
           connectionString: config.postgresUrl,
           max: config.postgresPoolMax,
           statementTimeoutMs: config.postgresStatementTimeoutMs,
+          acquireTimeoutMs: config.postgresAcquireTimeoutMs,
         }),
       )
     : null;

@@ -137,6 +137,15 @@ test("the PostgreSQL pool settings default to 10 connections and a 30 s statemen
   assert.equal(loadConfig({ MCP_POSTGRES_POOL_MAX: "", MCP_POSTGRES_STATEMENT_TIMEOUT_MS: "" }).postgresPoolMax, 10);
 });
 
+test("the PostgreSQL acquire timeout defaults to 10 s, accepts 0 to disable it and is validated strictly", () => {
+  assert.equal(loadConfig({}).postgresAcquireTimeoutMs, 10000);
+  assert.equal(loadConfig({ MCP_POSTGRES_ACQUIRE_TIMEOUT_MS: "0" }).postgresAcquireTimeoutMs, 0);
+  assert.equal(loadConfig({ MCP_POSTGRES_ACQUIRE_TIMEOUT_MS: "250" }).postgresAcquireTimeoutMs, 250);
+  assert.equal(loadConfig({ MCP_POSTGRES_ACQUIRE_TIMEOUT_MS: "" }).postgresAcquireTimeoutMs, 10000);
+  const message = "MCP_POSTGRES_ACQUIRE_TIMEOUT_MS must be an integer between 0 and 3600000";
+  for (const value of ["3600001", "-1", "1.5", "10s", "1e3", " 5"]) assert.deepEqual(problemsOf({ MCP_POSTGRES_ACQUIRE_TIMEOUT_MS: value }), [message], value);
+});
+
 test("the PostgreSQL pool settings are validated strictly", () => {
   const POOL_MESSAGE = "MCP_POSTGRES_POOL_MAX must be an integer between 1 and 1000";
   const TIMEOUT_MESSAGE = "MCP_POSTGRES_STATEMENT_TIMEOUT_MS must be an integer between 0 and 3600000";

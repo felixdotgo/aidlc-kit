@@ -12,10 +12,14 @@ export const TYPED_ERROR_CODE = Object.freeze({
   FORBIDDEN: "FORBIDDEN",
   NOT_FOUND: "NOT_FOUND",
   RATE_LIMITED: "RATE_LIMITED",
+  UNAVAILABLE: "UNAVAILABLE",
 });
 
 /** The text of a rate-limit rejection. */
 export const rateLimitedMessage = (retryAfterMs) => `Rate limit exceeded; retry after ${retryAfterMs} ms`;
+
+/** The text of a refusal because the database could not take the request now. */
+export const SERVICE_BUSY_MESSAGE = "Service is busy; retry the request";
 
 /** Base of the deliberate errors: carries the stable classification `code`. */
 export class TypedError extends Error {
@@ -52,6 +56,17 @@ export class RateLimitedError extends TypedError {
   constructor(retryAfterMs) {
     super(TYPED_ERROR_CODE.RATE_LIMITED, rateLimitedMessage(retryAfterMs));
     this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/**
+ * The database could not take the request right now (no free connection in time, a statement cancelled by its timeout, a
+ * serialization failure, a deadlock, a lock that could not be had). The transaction was rolled back and nothing was applied, so the
+ * same request, with the same idempotency key, may be sent again.
+ */
+export class ServiceBusyError extends TypedError {
+  constructor(options) {
+    super(TYPED_ERROR_CODE.UNAVAILABLE, SERVICE_BUSY_MESSAGE, options);
   }
 }
 

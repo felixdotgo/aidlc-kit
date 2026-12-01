@@ -52,11 +52,14 @@ export const sqliteRollback = (db) => {
   } catch {}
 };
 
-/** Roll back a PostgreSQL transaction, ignoring a failed rollback. */
+/** Roll back a PostgreSQL transaction, ignoring a failed rollback; resolves to whether the rollback succeeded. */
 export const postgresRollback = async (client) => {
   try {
     await client.query("ROLLBACK");
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 /** Database clock in epoch milliseconds, used to fence leases against a single time source. */

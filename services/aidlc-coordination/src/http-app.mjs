@@ -40,6 +40,8 @@ const ALLOW_HEADER = "Allow";
 const MS_PER_SECOND = 1000;
 const HOST_PORT_SEPARATOR = ":";
 const IPV6_END = "]";
+/** How long /readyz waits for the repositories to answer a ping before it answers 503. */
+export const DEFAULT_READY_TIMEOUT_MS = 2000;
 const IPV6_START = "[";
 
 /** Largest JSON request body the app parses (the default of the JSON body parser, now named). */
@@ -253,6 +255,7 @@ export const createHttpApp = (config, { repository, coordination, fleet, notifie
   const { host, fleetEnabled, token, fleetCredentials = [], providers, version, workspaceAllowlist = null, allowedHosts = null } = config;
   const { metricsPublic = false } = config;
   const { rateLimitPerMinute = DEFAULT_RATE_LIMIT_PER_MINUTE, maxConcurrentWaits = DEFAULT_MAX_CONCURRENT_WAITS, now = Date.now } = config;
+  const { readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS } = config;
   const tokens = config.tokens ?? (token ? [token] : []);
   const log = config.log ?? writeStderrLine;
   const metrics = config.metrics ?? createMetrics();
@@ -278,12 +281,20 @@ export const createHttpApp = (config, { repository, coordination, fleet, notifie
   if (hostEntries) app.use(hostCheck(hostEntries));
   app.get("/healthz", (req, res) => res.status(HTTP_STATUS.OK).json({ ok: true }));
   app.get("/readyz", async (req, res) => {
+    let timer;
     try {
-      for (const repo of [repository, coordination, fleet]) await repo?.ping?.();
+      const timedOut = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("readiness check timed out")), readyTimeoutMs);
+      });
+      const pings = Promise.all([repository, coordination, fleet].map((repo) => repo?.ping?.()));
+      pings.catch(ignoreCloseError); // a ping still pending after the timeout must not become an unhandled rejection
+      await Promise.race([pings, timedOut]);
       res.status(HTTP_STATUS.OK).json({ ready: true });
     } catch (error) {
       writeStderrLine({ ts: new Date().toISOString(), level: LOG_LEVEL_ERROR, event: LOG_EVENT_NOT_READY, name: error?.name, code: error?.code });
       res.status(503).json({ ready: false });
+    } finally {
+      clearTimeout(timer);
     }
   });
   const serveMetrics = (req, res) => {
