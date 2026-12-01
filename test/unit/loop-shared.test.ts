@@ -98,7 +98,7 @@ test("commitWorkerPaths stages scoped paths and commits only when something is s
   assert.equal(calls.some((call) => call.includes("commit")), false);
   calls.length = 0;
   assert.equal(commitWorkerPaths(run("a\n"), "/w", ["a"], () => "msg", { onlyIfStaged: true }), true);
-  assert.deepEqual(calls.at(-1), ["/w", "-c", "user.name=AI-DLC worker", "-c", "user.email=aidlc-worker@localhost", "commit", "-m", "msg"]);
+  assert.deepEqual(calls.at(-1), ["/w", "-c", "user.name=AI-DLC worker", "-c", "user.email=aidlc-worker@localhost", "commit", "--no-verify", "-m", "msg"]);
   calls.length = 0;
   assert.equal(commitWorkerPaths(run(""), "/w", ["a"], () => "msg"), true);
   assert.equal(calls.length, 2);

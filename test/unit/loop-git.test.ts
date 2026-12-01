@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -299,4 +299,59 @@ test("lead handoff ignores per-task runtime data but still rejects task artifact
   assert.match(artifact.baseCommit, /^[a-f0-9]{40}$/);
   writeFileSync(join(lead, ".agents/data/tasks/task-a/design.md"), "# dirty\n");
   await assert.rejects(() => leadHandoff.prepare({ taskId: "task-a", item: { id: "T2", ownedPaths: ["a.txt"], agent: "codex" } }), /must be clean/);
+});
+
+const loadLocal = async (): Promise<any> => import(resolve("dist/assets/.agents/aidlc/scripts/lib/loop-local-git.mjs"));
+
+test("worker commit succeeds without running project git hooks", async (t) => {
+  const { parent, lead, worker } = fixture(t);
+  const { createLeadGitHandoff, createWorkerGitHandoff } = await load();
+  const markers = join(parent, "hook-markers");
+  mkdirSync(markers);
+  for (const hook of ["pre-commit", "commit-msg"]) {
+    const path = join(worker, ".git", "hooks", hook);
+    writeFileSync(path, `#!/bin/sh\ntouch "${join(markers, hook)}"\nexit 1\n`);
+    chmodSync(path, 0o755);
+  }
+  const leadHandoff = createLeadGitHandoff({ root: lead, integrationBranch: "feature" });
+  const workerHandoff = createWorkerGitHandoff({ root: worker, worktreesRoot: join(parent, "worktrees") });
+  const artifact = await leadHandoff.prepare({ taskId: "task-h", item: { id: "T1", ownedPaths: ["a.txt"], agent: "codex" } });
+  const job = { ...artifact, taskId: "task-h", itemId: "T1", assignmentId: "job-h" };
+  const workspace = await workerHandoff.prepare(job);
+  writeFileSync(join(workspace.root, "a.txt"), "worker\n");
+  await workerHandoff.finish({ job, workspace, result: { resultText: "Done\nAI-DLC-COMMIT: docs(ui): add proposal\nAI-DLC-ITEM-COMPLETE\n" } });
+  assert.equal(git(workspace.root, "log", "-1", "--format=%s"), "docs(ui): add proposal");
+  assert.deepEqual(readdirSync(markers), []);
+});
+
+test("git runs with a minimal environment", async (t) => {
+  const { execGit, gitEnv } = await loadLocal();
+  const kept = { Path: "/bin", HOME: "/home/x", LC_ALL: "C", SSH_AUTH_SOCK: "/s", GIT_SSH_COMMAND: "ssh -v", GH_TOKEN: "t", GNUPGHOME: "/g" };
+  const dropped = {
+    GIT_DIR: "/elsewhere", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/hooks",
+    AIDLC_TEST_SECRET: "1", ANTHROPIC_API_KEY: "k", AIDLC_FLEET_TOKEN: "f"
+  };
+  assert.deepEqual(gitEnv({ ...kept, ...dropped }), kept);
+  const { parent } = fixture(t);
+  process.env.AIDLC_TEST_SECRET = "1";
+  t.after(() => { delete process.env.AIDLC_TEST_SECRET; });
+  const seen = execGit(parent, ["-c", "alias.leak=!echo \"[$AIDLC_TEST_SECRET]\"", "leak"], { encoding: "utf8" }).trim();
+  assert.equal(seen, "[]");
+});
+
+test("lead currentCommit fetches the integration branch once", { skip: process.platform === "win32" }, async (t) => {
+  const { parent, lead } = fixture(t);
+  const { createLeadGitHandoff } = await load();
+  const realGit = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const shim = join(parent, "shim");
+  const log = join(parent, "git.log");
+  mkdirSync(shim);
+  writeFileSync(join(shim, "git"), `#!/bin/sh\necho "$@" >> "${log}"\nexec "${realGit}" "$@"\n`);
+  chmodSync(join(shim, "git"), 0o755);
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${shim}:${originalPath}`;
+  t.after(() => { process.env.PATH = originalPath; });
+  await createLeadGitHandoff({ root: lead, integrationBranch: "feature" }).currentCommit();
+  const fetches = readFileSync(log, "utf8").split("\n").filter((line) => / fetch /.test(line));
+  assert.equal(fetches.length, 1);
 });

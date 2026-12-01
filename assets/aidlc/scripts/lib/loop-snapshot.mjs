@@ -76,6 +76,6 @@ export function applySnapshotChanges(snapshotRoot, checkoutRoot, changedPaths) {
 export function commitWorkerPaths(run, cwd, paths, message, { onlyIfStaged = false } = {}) {
   run(cwd, "add", "-A", "--", ...paths);
   if (onlyIfStaged && !run(cwd, "diff", "--cached", "--name-only").trim()) return false;
-  run(cwd, ...WORKER_GIT_IDENTITY, "commit", "-m", message());
+  run(cwd, ...WORKER_GIT_IDENTITY, "commit", "--no-verify", "-m", message());
   return true;
 }

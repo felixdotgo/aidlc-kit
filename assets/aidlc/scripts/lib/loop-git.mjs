@@ -3,15 +3,15 @@
  * integration branch, and produce scoped change reports.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { execGit } from "./loop-local-git.mjs";
 import { isLoopProvider } from "./loop-drivers.mjs";
 import { sha256 } from "./util.mjs";
 import { applySnapshotChanges, commitWorkerPaths, hasCompletionMarker, snapshotFingerprint } from "./loop-shared.mjs";
 import { extractCommitMessage } from "./loop-commit-message.mjs";
 import { createWorkerSnapshot, inspectWorkerSnapshot } from "./loop-worker-snapshot.mjs";
-import { COMMAND_TIMEOUT_MS, ID_PATTERN, PROVIDER } from "./constants/index.mjs";
+import { ID_PATTERN, PROVIDER } from "./constants/index.mjs";
 
 /** Provider assumed for the lead handoff when the caller names none. */
 const DEFAULT_HANDOFF_PROVIDER = PROVIDER.CODEX;
@@ -20,7 +20,7 @@ const GIT_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,240}$/;
 
 function git(root, ...args) {
-  return execFileSync("git", args, { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  return execGit(root, args, { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 function validId(value, label) {
   if (typeof value !== "string" || !ID_PATTERN.test(value)) throw new Error(`Invalid ${label}`);
@@ -44,19 +44,19 @@ function scopes(input) {
 }
 function inScope(path, ownedPaths) { return ownedPaths.some((scope) => path === scope || path.startsWith(`${scope}/`)); }
 function changedPaths(root, base, head) {
-  const raw = execFileSync("git", ["diff", "--no-renames", "--name-only", "-z", base, head], { cwd: root, encoding: "buffer", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
+  const raw = execGit(root, ["diff", "--no-renames", "--name-only", "-z", base, head], { encoding: "buffer", maxBuffer: GIT_MAX_BUFFER_BYTES });
   return raw.toString("utf8").split("\0").filter(Boolean).map((path) => validPath(path, "changed path")).sort();
 }
 function worktreePaths(root) {
-  const unstaged = execFileSync("git", ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"], { cwd: root, encoding: "buffer", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
-  const staged = execFileSync("git", ["diff", "--cached", "--no-ext-diff", "--no-renames", "--name-only", "-z", "HEAD"], { cwd: root, encoding: "buffer", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
-  const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], { cwd: root, encoding: "buffer", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
+  const unstaged = execGit(root, ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"], { encoding: "buffer", maxBuffer: GIT_MAX_BUFFER_BYTES });
+  const staged = execGit(root, ["diff", "--cached", "--no-ext-diff", "--no-renames", "--name-only", "-z", "HEAD"], { encoding: "buffer", maxBuffer: GIT_MAX_BUFFER_BYTES });
+  const untracked = execGit(root, ["ls-files", "--others", "--exclude-standard", "-z"], { encoding: "buffer", maxBuffer: GIT_MAX_BUFFER_BYTES });
   return [...new Set(Buffer.concat([unstaged, staged, untracked]).toString("utf8").split("\0").filter(Boolean).map((path) => validPath(path, "changed path")))].sort();
 }
 function worktreeFingerprint(root, paths) {
   // Hash the index as well as the worktree: a staged edit may differ from both
   // HEAD and the current file, even when the latter has been restored to HEAD.
-  const index = execFileSync("git", ["ls-files", "--stage", "-z"], { cwd: root, encoding: "buffer", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
+  const index = execGit(root, ["ls-files", "--stage", "-z"], { encoding: "buffer", maxBuffer: GIT_MAX_BUFFER_BYTES });
   const files = paths.map((path) => {
     try {
       const target = join(root, path);
@@ -95,7 +95,7 @@ const TASK_RUNTIME_PATTERN = /^\.agents\/data\/tasks\/[^/]+\/runtime\//;
 export const isLoopOperationalPath = (path) => typeof path === "string" && (path.startsWith(LOOP_OPERATIONAL_PREFIX) || TASK_RUNTIME_PATTERN.test(path));
 function assertClean(root) {
   // Not via git(): its trim() would eat the leading status column of the first row.
-  const status = execFileSync("git", ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"] });
+  const status = execGit(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"] });
   const dirty = status.split("\0").filter(Boolean).map((row) => row.slice(3)).filter((path) => !isLoopOperationalPath(path));
   if (dirty.length) throw new Error("Git worktree must be clean before handoff or integration");
 }
@@ -114,19 +114,19 @@ export function createLeadGitHandoff({ root: inputRoot, integrationBranch, remot
   validBranch(integrationBranch); validId(remote, "remote");
   if (!isLoopProvider(agent)) throw new Error("Invalid worker agent");
   const current = () => { const branch = git(root, "symbolic-ref", "--short", "HEAD"); if (branch !== integrationBranch) throw new Error(`Expected integration branch ${integrationBranch}, found ${branch}`); return git(root, "rev-parse", "HEAD"); };
-  const syncCurrent = () => {
+  const syncWithRemote = () => {
     assertClean(root);
     const localHead = current();
     const remoteHead = fetchBranch(root, remote, integrationBranch);
-    if (localHead === remoteHead || ancestor(root, remoteHead, localHead)) return localHead;
+    if (localHead === remoteHead || ancestor(root, remoteHead, localHead)) return { localHead, remoteHead };
     if (!ancestor(root, localHead, remoteHead)) throw new Error("Integration branch diverged from remote; reconcile before dispatch");
     git(root, "merge", "--ff-only", remoteHead);
-    return current();
+    return { localHead: current(), remoteHead };
   };
+  const syncCurrent = () => syncWithRemote().localHead;
   return {
     async currentCommit() {
-      const localHead = syncCurrent();
-      const remoteHead = fetchBranch(root, remote, integrationBranch);
+      const { localHead, remoteHead } = syncWithRemote();
       if (localHead !== remoteHead) throw new Error("Integration commit is not published to the remote branch");
       return localHead;
     },
@@ -265,7 +265,7 @@ export function createIsolatedWorkerGitHandoff(options) {
     async prepare(job) {
       const checkout = await host.prepare(job);
       if (worktreePaths(checkout.root).length || git(checkout.root, "rev-parse", "HEAD") !== job.baseCommit) throw new Error("Existing worker checkout requires reconciliation");
-      const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: checkout.root, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS }).split("\0").filter((path) => path && path !== ".agents/data" && !path.startsWith(".agents/data/"));
+      const tracked = execGit(checkout.root, ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter((path) => path && path !== ".agents/data" && !path.startsWith(".agents/data/"));
       const snapshot = mkdtempSync(join(resolve(options.worktreesRoot), "snapshot-"));
       try { const baseline = createWorkerSnapshot(checkout.root, snapshot, tracked); return { root: snapshot, checkout, baseline }; }
       catch (error) { rmSync(snapshot, {recursive:true,force:true}); throw error; }
