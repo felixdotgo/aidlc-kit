@@ -12,6 +12,7 @@ import {
   fleetRevisionConflict,
   replayMismatchError,
   initialFleet,
+  isLeaseRenewal,
   requiresResumeCheck,
   scopedKey,
   validateMutation,
@@ -87,4 +88,23 @@ test("mutation, Git intent and fence request validators keep their messages", ()
   assert.doesNotThrow(() => assertGitOperationPending({ taskId: "T1", epoch: 1, status: "pending" }, "T1", 1));
   assert.throws(() => assertGitOperationPending({ taskId: "T1", epoch: 1, status: "complete" }, "T1", 1), /absent, stale or already completed/);
   assert.throws(() => assertGitOperationPending(undefined, "T1", 1), /absent, stale or already completed/);
+});
+
+test("only heartbeats and the job checkpoint are lease renewals that skip the revision check", () => {
+  const renewals = ["supervisor_heartbeat", "run_heartbeat", "job_heartbeat", "job_checkpoint"];
+  for (const type of renewals) assert.equal(isLeaseRenewal({ type }), true, type);
+  const others = [
+    "feature_apply",
+    "supervisor_claim",
+    "supervisor_release",
+    "run_claim",
+    "run_release",
+    "job_schedule",
+    "job_claim",
+    "job_report",
+    "job_abandon",
+    "job_recover",
+    "job_reconcile",
+  ];
+  for (const type of others) assert.equal(isLeaseRenewal({ type }), false, type);
 });

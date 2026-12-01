@@ -555,6 +555,21 @@ export const gitFence = (fleet, taskId, epoch, ownerToken, marginMs = GIT_FENCE_
 /** Idempotency key scoped to the caller's role and actor. */
 export const scopedKey = (role, actor, idempotencyKey) => `${role}:${actor}:${idempotencyKey}`;
 
+/**
+ * Commands that renew a lease the caller holds: heartbeats and the job checkpoint. Their own fence (actor, epoch, owner token and expiry
+ * of the lease, checked against the record under the write lock) proves the caller still holds it, so a stale document revision does
+ * not refuse them. Every other command is guarded by the document revision alone.
+ */
+const LEASE_RENEWAL_COMMANDS = new Set([
+  FLEET_COMMAND.SUPERVISOR_HEARTBEAT,
+  FLEET_COMMAND.RUN_HEARTBEAT,
+  FLEET_COMMAND.JOB_HEARTBEAT,
+  FLEET_COMMAND.JOB_CHECKPOINT,
+]);
+
+/** True when the command is a lease renewal that its fence alone authorises (see LEASE_RENEWAL_COMMANDS). */
+export const isLeaseRenewal = (command) => LEASE_RENEWAL_COMMANDS.has(command.type);
+
 /** Error for a replayed key whose stored payload digest differs from the current command. */
 export const replayMismatchError = () => new FleetConflict("idempotency payload mismatch");
 

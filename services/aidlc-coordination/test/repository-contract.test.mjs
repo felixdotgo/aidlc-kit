@@ -815,6 +815,62 @@ scenario("board: two concurrent identical requests apply once and both return th
   assert.equal((await board.get(workspace)).revision, 1);
 });
 
+scenario("fleet: a heartbeat with a valid fence succeeds after an unrelated revision bump", async ({ fleet, workspace }) => {
+  await fleet.apply(workspace, 0, "claim", "lead", "lead", claimRun);
+  const stale = 1;
+  const bumped = await fleet.apply(workspace, stale, "unrelated", "lead", "lead", unrelatedFeature("F1"));
+  assert.equal(bumped.revision, 2);
+  const beat = await fleet.apply(workspace, stale, "beat", "lead", "lead", heartbeatRun(1));
+  assert.equal(beat.revision, 3);
+  assert.equal((await fleet.get(workspace)).revision, 3);
+  assert.deepEqual(await fleet.apply(workspace, stale, "beat", "lead", "lead", heartbeatRun(1)), beat);
+});
+
+scenario("fleet: a heartbeat with a stale epoch or a wrong owner token fails as before, whatever the revision", async ({ fleet, workspace }) => {
+  await fleet.apply(workspace, 0, "claim", "lead", "lead", claimRun);
+  await fleet.apply(workspace, 1, "unrelated", "lead", "lead", unrelatedFeature("F1"));
+  const wrongToken = "x".repeat(32);
+  await assert.rejects(() => fleet.apply(workspace, 2, "bad-epoch", "lead", "lead", heartbeatRun(9)), /^FleetConflict: stale or expired lead claim$/);
+  await assert.rejects(() => fleet.apply(workspace, 2, "bad-token", "lead", "lead", heartbeatRun(1, wrongToken)), /^FleetConflict: stale or expired lead claim$/);
+  await assert.rejects(() => fleet.apply(workspace, 1, "bad-epoch-stale", "lead", "lead", heartbeatRun(9)), /^FleetConflict: fleet revision conflict$/);
+  await assert.rejects(() => fleet.apply(workspace, 1, "bad-token-stale", "lead", "lead", heartbeatRun(1, wrongToken)), /^FleetConflict: fleet revision conflict$/);
+  assert.equal((await fleet.get(workspace)).revision, 2);
+});
+
+scenario("fleet: a mutation without a lease fence still conflicts on a stale revision", async ({ fleet, workspace }) => {
+  await fleet.apply(workspace, 0, "claim", "lead", "lead", claimRun);
+  await fleet.apply(workspace, 1, "unrelated", "lead", "lead", unrelatedFeature("F1"));
+  await assert.rejects(() => fleet.apply(workspace, 1, "late", "lead", "lead", unrelatedFeature("F2")), /^FleetConflict: fleet revision conflict$/);
+  const release = { type: "run_release", taskId: "T1", epoch: 1, ownerToken: claimRun.ownerToken };
+  await assert.rejects(() => fleet.apply(workspace, 1, "late-release", "lead", "lead", release), /fleet revision conflict/);
+});
+
+scenario("fleet: a job heartbeat and a job checkpoint are fenced without the revision, a wrong epoch is not", async ({ fleet, workspace }) => {
+  await fleet.apply(workspace, 0, "claim", "lead", "lead", claimRun);
+  await fleet.apply(workspace, 1, "schedule", "lead", "lead", { ...scheduleJob, ownerToken: claimRun.ownerToken });
+  await fleet.apply(workspace, 2, "job-claim", "w1", "worker", { type: "job_claim", jobId: "J1", leaseMs: LEASE_MS });
+  await fleet.apply(workspace, 3, "unrelated", "lead", "lead", unrelatedFeature("F1"));
+  const beat = { type: "job_heartbeat", jobId: "J1", epoch: 1, leaseMs: 90000 };
+  assert.equal((await fleet.apply(workspace, 3, "job-beat", "w1", "worker", beat)).revision, 5);
+  const checkpoint = { type: "job_checkpoint", jobId: "J1", epoch: 1, sessionId: "s1", checkpoint: "half" };
+  const saved = await fleet.apply(workspace, 3, "job-checkpoint", "w1", "worker", checkpoint);
+  assert.equal(saved.revision, 6);
+  assert.equal(saved.fleet.jobs.J1.checkpoint, "half");
+  await assert.rejects(() => fleet.apply(workspace, 3, "job-bad", "w1", "worker", { ...beat, epoch: 7 }), /^FleetConflict: fleet revision conflict$/);
+  await assert.rejects(() => fleet.apply(workspace, 6, "job-bad2", "w1", "worker", { ...beat, epoch: 7 }), /^FleetConflict: stale or expired job claim$/);
+  await assert.rejects(() => fleet.apply(workspace, 3, "job-other", "w2", "worker", beat), /^FleetConflict: fleet revision conflict$/);
+  const report = { type: "job_report", jobId: "J1", epoch: 1, commitSha: SHA, changedPaths: [] };
+  await assert.rejects(() => fleet.apply(workspace, 3, "job-report", "w1", "worker", report), /^FleetConflict: fleet revision conflict$/);
+});
+
+scenario("fleet: a supervisor heartbeat is fenced without the revision", async ({ fleet, workspace }) => {
+  const ownerToken = "s".repeat(32);
+  await fleet.apply(workspace, 0, "sup", "lead", "lead", { type: "supervisor_claim", taskId: "T1", leaseMs: LEASE_MS, ownerToken });
+  await fleet.apply(workspace, 1, "unrelated", "lead", "lead", unrelatedFeature("F1"));
+  const beat = { type: "supervisor_heartbeat", taskId: "T1", epoch: 1, leaseMs: 90000, ownerToken };
+  assert.equal((await fleet.apply(workspace, 1, "sup-beat", "lead", "lead", beat)).revision, 3);
+});
+
 scenario("state: a key replayed by another principal or with another payload is refused, the same request replays", async ({ state, workspace }) => {
   const first = await state.apply(workspace, 0, "k", upsert("T1"), ROOT, undefined, undefined, "lead");
   assert.deepEqual(await state.apply(workspace, 0, "k", upsert("T1"), ROOT, undefined, undefined, "lead"), first);

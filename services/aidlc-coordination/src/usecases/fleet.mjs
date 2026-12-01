@@ -1,7 +1,7 @@
 /**
  * Fleet use cases written once over the FleetTx port: lease and job mutations, Git operation intents and fenced Git callbacks.
  */
-import { ValidationError } from "../errors.mjs";
+import { ValidationError, isTypedError } from "../errors.mjs";
 import { GIT_OPERATION_STATUS, isId } from "../constants/index.mjs";
 import {
   GIT_FENCE_MARGIN_MS,
@@ -17,6 +17,7 @@ import {
   gitFence,
   gitIntent,
   initialFleet,
+  isLeaseRenewal,
   payloadDigest,
   pendingGitOperationConflict,
   publicFleet,
@@ -26,6 +27,7 @@ import {
   validateMutation,
   verifyReplayFence,
   verifyResume,
+  FleetConflict,
 } from "../domain/fleet-commands.mjs";
 import { findReplay, recordResult } from "./idempotency.mjs";
 
@@ -63,6 +65,20 @@ const verifySupervisedResume = async (tx, workspace, command) => {
   verifyResume(command, stateRow, checkpoint, review);
 };
 
+/**
+ * The next fleet record of a command whose expected revision is stale. Only a lease renewal is applied: its own fence (actor, epoch,
+ * owner token, expiry; checked by the command against the record just locked) is what proves the caller still holds the lease. If the
+ * fence or the command is refused, the caller gets the revision conflict it always got for a stale revision.
+ */
+const applyRenewalOnStaleRevision = (current, command, actor, role, time) => {
+  try {
+    return applyFleetCommand(current.fleet, command, actor, role, time);
+  } catch (error) {
+    if (error instanceof FleetConflict || isTypedError(error)) throw fleetRevisionConflict(current);
+    throw error;
+  }
+};
+
 /** Compare-and-swap one fleet command with idempotent replay, lease fences and dispatch checkpoint consumption. */
 export const applyFleet = async (tx, { workspace, expectedRevision, idempotencyKey, actor, role, command, audit }) => {
   validateMutation(workspace, expectedRevision, idempotencyKey, actor, role);
@@ -77,13 +93,16 @@ export const applyFleet = async (tx, { workspace, expectedRevision, idempotencyK
     verifyReplayFence(current.fleet, command, actor, role, time);
     return cached.response;
   }
-  if (current.revision !== expectedRevision) throw fleetRevisionConflict(current);
+  const staleRevision = current.revision !== expectedRevision;
+  if (staleRevision && !isLeaseRenewal(command)) throw fleetRevisionConflict(current);
   if (requiresResumeCheck(current.fleet, command)) await verifySupervisedResume(tx, workspace, command);
   if (blocksOnPendingGitOperation(command) && (await tx.hasPendingGitOperation(workspace, command.taskId))) throw pendingGitOperationConflict();
-  const fleet = applyFleetCommand(current.fleet, command, actor, role, time);
+  const fleet = staleRevision
+    ? applyRenewalOnStaleRevision(current, command, actor, role, time)
+    : applyFleetCommand(current.fleet, command, actor, role, time);
   const checkpointId = dispatchCheckpointId(fleet, command);
   if (checkpointId) await tx.consumeDispatchCheckpoint(workspace, command.taskId, checkpointId, DISPATCH_CHECKPOINT_CHANGED_MESSAGE);
-  const response = fleetResponse(workspace, expectedRevision + 1, fleet);
+  const response = fleetResponse(workspace, current.revision + 1, fleet);
   await tx.saveFleet(workspace, { revision: response.revision, fleet, updatedAt: response.updatedAt });
   await recordResult(tx, { workspace, key, principal, digest, response });
   if (audit) await tx.appendFleetEvent(fleetAuditEvent(workspace, command, audit, response.revision, time));
