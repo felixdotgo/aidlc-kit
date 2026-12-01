@@ -22,6 +22,9 @@ const INSERT_IDEMPOTENT_SQL =
 const PURGE_IDEMPOTENT_SQL =
   "DELETE FROM fleet_idempotency WHERE (workspace, idempotency_key) IN " +
   "(SELECT workspace, idempotency_key FROM fleet_idempotency WHERE created_at < $1 ORDER BY created_at, workspace, idempotency_key LIMIT $2)";
+const SELECT_REVISION_SQL = "SELECT revision FROM fleet_workspaces WHERE workspace=$1";
+/** Revision of a workspace that has no row yet. */
+const EMPTY_REVISION = 0;
 const SELECT_GIT_OPERATION_SQL = "SELECT * FROM fleet_git_operations WHERE workspace=$1 AND operation_id=$2";
 const GIT_OPERATION_COMPLETE_SQL = "UPDATE fleet_git_operations SET status='complete' WHERE workspace=$1 AND operation_id=$2 AND status='pending'";
 
@@ -40,6 +43,7 @@ export const createPostgresFleetTx = (client) => {
     },
     hasFleet: async (workspace) => (await client.query("SELECT 1 FROM fleet_workspaces WHERE workspace=$1", [workspace])).rows.length > 0,
     readFleetView: (workspace) => viewOf(workspace),
+    readRevision: async (workspace) => Number((await client.query(SELECT_REVISION_SQL, [workspace])).rows[0]?.revision ?? EMPTY_REVISION),
     lockFleetView: (workspace) => viewOf(workspace, " FOR UPDATE"),
     getIdempotent: async (workspace, key) => {
       const row = (await client.query(SELECT_IDEMPOTENT_SQL, [workspace, key])).rows[0];

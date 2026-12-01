@@ -26,6 +26,7 @@ const PURGE_IDEMPOTENT_SQL = `DELETE FROM state_idempotency WHERE (workspace, id
 const APPEND_EVENT_SQL =
   "INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at, principal, request_id) VALUES ($1, $2, $3, $4, $5, $6, $7)";
 const SELECT_WORKSPACE = "SELECT workspace, revision, state, task_index, updated_at FROM state_workspaces WHERE workspace = $1";
+const SELECT_REVISION = "SELECT revision FROM state_workspaces WHERE workspace = $1";
 const GATE_INBOX_SQL =
   'SELECT id,task_id AS "taskId",gate,state_revision AS "stateRevision",task_digest AS "taskDigest",integration_commit AS "integrationCommit",' +
   'review_text AS "reviewText",created_at AS "createdAt" FROM state_gate_snapshots WHERE workspace=$1 ORDER BY created_at DESC,id DESC LIMIT 100';
@@ -42,6 +43,9 @@ const UPSERT_PENDING_CHECKPOINT_SQL =
 const MARK_APPROVED_SQL =
   "UPDATE state_gate_checkpoints SET status='approved',approval_revision=$1 WHERE workspace=$2 AND task_id=$3 AND snapshot_id=$4 AND status='pending'";
 const MARK_REJECTED_SQL = "UPDATE state_gate_checkpoints SET status='rejected' WHERE workspace=$1 AND task_id=$2 AND snapshot_id=$3 AND status='pending'";
+
+/** Revision of a workspace that has no row yet. */
+const EMPTY_REVISION = 0;
 
 const workspaceRow = (row) => ({
   workspace: row.workspace,
@@ -65,6 +69,7 @@ export const createPostgresStateTx = (client) => ({
     );
   },
   hasWorkspace: async (workspace) => (await client.query("SELECT 1 FROM state_workspaces WHERE workspace = $1", [workspace])).rows.length > 0,
+  readRevision: async (workspace) => Number((await client.query(SELECT_REVISION, [workspace])).rows[0]?.revision ?? EMPTY_REVISION),
   readWorkspace: async (workspace) => workspaceRow((await client.query(SELECT_WORKSPACE, [workspace])).rows[0]),
   lockWorkspace: async (workspace) => workspaceRow((await client.query(`${SELECT_WORKSPACE} FOR UPDATE`, [workspace])).rows[0]),
   getIdempotent: async (workspace, key) => {

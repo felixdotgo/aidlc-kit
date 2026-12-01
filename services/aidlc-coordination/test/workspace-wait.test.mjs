@@ -179,3 +179,61 @@ test("over HTTP: the wait bound is validated, and shutdown releases a pending wa
     await h.close();
   }
 });
+
+/** Count the document loads (readWorkspace / readFleetView) that go through the read transactions of a repository. */
+const countDocumentLoads = (repository) => {
+  const loads = { count: 0, revisionReads: 0 };
+  const original = repository.withReadTransaction;
+  repository.withReadTransaction = (work) =>
+    original((tx) =>
+      work({
+        ...tx,
+        readWorkspace: (...args) => (loads.count++, tx.readWorkspace(...args)),
+        readFleetView: (...args) => (loads.count++, tx.readFleetView(...args)),
+        readRevision: (...args) => (loads.revisionReads++, tx.readRevision(...args)),
+      }),
+    );
+  return loads;
+};
+
+test("a workspace_wait that wakes several times reads revisions only and never loads the workspace document", async () => {
+  const WAKES = 4;
+  const h = await harness({ recheckMs: FAST_RECHECK_MS, withFleet: true });
+  try {
+    const stateLoads = countDocumentLoads(h.repository);
+    const fleetLoads = countDocumentLoads(h.fleet);
+    const pending = call(h.server(), waitArgs("state", 5));
+    for (let wake = 0; wake < WAKES; wake += 1) {
+      await delay(FAST_RECHECK_MS * 2);
+      h.notifier.notify("state", WORKSPACE);
+    }
+    await h.repository.apply(WORKSPACE, 0, "k1", upsert("a"), "/p");
+    h.notifier.notify("state", WORKSPACE);
+    await delay(FAST_RECHECK_MS * 2);
+    assert.ok(stateLoads.revisionReads > WAKES, `the wait re-read the revision ${stateLoads.revisionReads} times`);
+    assert.equal(stateLoads.count, 0, "no document load while waiting");
+    const fleetPending = call(h.server(), waitArgs("fleet", 0));
+    await delay(FAST_RECHECK_MS * 3);
+    h.notifier.close();
+    assert.deepEqual(parsePayload(await pending), { revision: 1, changed: false });
+    assert.deepEqual(parsePayload(await fleetPending), { revision: 0, changed: false });
+    assert.equal(fleetLoads.count, 0);
+    assert.ok(fleetLoads.revisionReads > 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("repository.revision is 0 for a missing workspace, never creates the row, and follows committed writes", async () => {
+  const h = await harness({ withFleet: true });
+  try {
+    assert.equal(await h.repository.revision("fresh"), 0);
+    assert.equal(await h.fleet.revision("fresh"), 0);
+    assert.equal(h.repository.db.prepare("SELECT COUNT(*) AS n FROM state_workspaces").get().n, 0);
+    await h.repository.apply(WORKSPACE, 0, "k1", upsert("a"), "/p");
+    assert.equal(await h.repository.revision(WORKSPACE), 1);
+    await assert.rejects(() => h.fleet.revision("bad workspace!"), /invalid workspace/);
+  } finally {
+    await h.close();
+  }
+});

@@ -484,6 +484,15 @@ sweep("state.get", async ({ state, workspace }) => {
   return steps;
 });
 
+sweep("state.revision", async ({ state, workspace }) => {
+  const steps = {};
+  steps.fresh = await outcome(() => state.revision(workspace));
+  await state.apply(workspace, 0, "r1", upsert("T1", { status: "active" }), ROOT);
+  steps.afterApply = await outcome(() => state.revision(workspace));
+  steps.matchesGet = await outcome(async () => (await state.get(workspace)).revision === (await state.revision(workspace)));
+  return steps;
+});
+
 sweep("state.eventsSince", async ({ state, workspace }) => {
   const steps = {};
   steps.empty = await outcome(() => state.eventsSince(workspace, 0));
@@ -591,6 +600,16 @@ sweep("fleet.get", async ({ fleet, workspace }) => {
   await fleet.apply(workspace, 0, "claim", "lead", "lead", leadClaim);
   steps.afterClaim = await outcome(() => fleet.get(workspace));
   steps.invalidWorkspace = await outcome(() => fleet.get(badWorkspace(workspace)));
+  return steps;
+});
+
+sweep("fleet.revision", async ({ fleet, workspace }) => {
+  const steps = {};
+  steps.fresh = await outcome(() => fleet.revision(workspace));
+  await fleet.apply(workspace, 0, "claim", "lead", "lead", leadClaim);
+  steps.afterClaim = await outcome(() => fleet.revision(workspace));
+  steps.matchesGet = await outcome(async () => (await fleet.get(workspace)).revision === (await fleet.revision(workspace)));
+  steps.invalidWorkspace = await outcome(() => fleet.revision(badWorkspace(workspace)));
   return steps;
 });
 

@@ -26,6 +26,7 @@
  * @property {(workspace: string, initial: {state: object, index: object, updatedAt: string}) => Promise<void>} ensureWorkspace
  * @property {(workspace: string) => Promise<boolean>} hasWorkspace Whether the workspace row exists (no write).
  * @property {(workspace: string) => Promise<WorkspaceRow>} readWorkspace
+ * @property {(workspace: string) => Promise<number>} readRevision Revision only (one column, no document); 0 when the workspace has no row.
  * @property {(workspace: string) => Promise<WorkspaceRow>} lockWorkspace Like readWorkspace, row-locked where supported.
  * @property {(workspace: string, key: string) => Promise<StoredIdempotency | undefined>} getIdempotent
  * @property {(workspace: string, key: string, entry: IdempotencyEntry) => Promise<void>} putIdempotent
@@ -53,6 +54,7 @@
  * @property {(workspace: string, initial: {fleet: object, updatedAt: string}) => Promise<void>} ensureFleet
  * @property {(workspace: string) => Promise<boolean>} hasFleet Whether the fleet row exists (no write).
  * @property {(workspace: string) => Promise<object>} readFleetView
+ * @property {(workspace: string) => Promise<number>} readRevision Revision only (one column, no document); 0 when the workspace has no row.
  * @property {(workspace: string) => Promise<object | undefined>} lockFleetView Fleet view, row-locked where supported; undefined when absent.
  * @property {(workspace: string, key: string) => Promise<StoredIdempotency | undefined>} getIdempotent
  * @property {(workspace: string, key: string, entry: IdempotencyEntry) => Promise<void>} putIdempotent

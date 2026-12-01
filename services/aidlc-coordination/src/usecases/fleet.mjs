@@ -58,6 +58,12 @@ export const getFleet = async (tx, { workspace }) => {
   return { ...current, fleet: publicFleet(current.fleet) };
 };
 
+/** Revision of a fleet workspace without loading its document: 0 when missing, the same validation as `getFleet`. */
+export const fleetRevision = async (tx, { workspace }) => {
+  if (!isId(workspace)) throw new ValidationError(INVALID_WORKSPACE_MESSAGE);
+  return tx.readRevision(workspace);
+};
+
 /** Canonical-state and Git preconditions of a run claim for a supervised task. */
 const verifySupervisedResume = async (tx, workspace, command) => {
   if (await tx.hasPendingGitOperation(workspace, command.taskId)) throw pendingGitOperationConflict();

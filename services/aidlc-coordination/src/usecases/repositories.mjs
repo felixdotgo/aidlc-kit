@@ -4,9 +4,9 @@
  * The state and fleet facades report each committed write to `onCommit(workspace)` when the app has set it
  * (the workspace_wait notifier); a failed or rolled-back transaction reports nothing.
  */
-import { applyState, gateCheckpoint, gateInbox, getState, stateEventsSince } from "./state.mjs";
+import { applyState, gateCheckpoint, gateInbox, getState, stateEventsSince, stateRevision } from "./state.mjs";
 import { approveGate, putGateSnapshot, rejectGate } from "./state-gates.mjs";
-import { applyFleet, getFleet, getGitOperation, prepareGitOperation, withGitFence } from "./fleet.mjs";
+import { applyFleet, fleetRevision, getFleet, getGitOperation, prepareGitOperation, withGitFence } from "./fleet.mjs";
 import { applyFeature, readFeatureReady, reconcileJob } from "./fleet-features.mjs";
 import { applyBoard, boardEventsSince, getBoard, getThread } from "./board.mjs";
 import { runRead } from "./read-transaction.mjs";
@@ -38,6 +38,11 @@ export class StateRepository {
 
   async get(workspace) {
     return this.read((tx) => getState(tx, { workspace }));
+  }
+
+  /** Revision of a workspace alone (a single-column read, no document); 0 when it does not exist, and it never creates the row. */
+  async revision(workspace) {
+    return this.withReadTransaction((tx) => stateRevision(tx, { workspace }));
   }
 
   async eventsSince(workspace, cursor = 0) {
@@ -112,6 +117,11 @@ export class FleetRepository {
 
   async get(workspace) {
     return this.read((tx) => getFleet(tx, { workspace }));
+  }
+
+  /** Revision of a fleet workspace alone (a single-column read, no document); 0 when it does not exist, and it never creates the row. */
+  async revision(workspace) {
+    return this.withReadTransaction((tx) => fleetRevision(tx, { workspace }));
   }
 
   async apply(workspace, expectedRevision, idempotencyKey, actor, role, command, audit) {

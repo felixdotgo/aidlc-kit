@@ -34,9 +34,9 @@ const FLEET_TASK_SCOPED_COMMANDS = [STATE_COMMAND.UPSERT_TASK, STATE_COMMAND.REM
 
 /** Revision reader per wait scope; the fleet scope exists only where the fleet repository does. */
 const revisionReader = ({ repository, fleet }, scope, id) => {
-  if (scope === WAIT_SCOPE.STATE) return async () => Number((await repository.get(id)).revision);
+  if (scope === WAIT_SCOPE.STATE) return () => repository.revision(id);
   if (!fleet) throw new ValidationError(FLEET_SCOPE_REQUIRES_FLEET_MESSAGE);
-  return async () => Number((await fleet.get(id)).revision);
+  return () => fleet.revision(id);
 };
 
 const STATE_TOOLS = [

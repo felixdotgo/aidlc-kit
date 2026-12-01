@@ -23,6 +23,9 @@ export const getState = async (tx, { workspace }) => {
   return toCurrent(await tx.readWorkspace(workspace));
 };
 
+/** Revision of a workspace without loading its document: 0 for a workspace that does not exist (the same as `getState`). */
+export const stateRevision = (tx, { workspace }) => tx.readRevision(workspace);
+
 /** Events after a cursor (at most 100). */
 export const stateEventsSince = async (tx, { workspace, cursor }) => {
   await ensureWorkspace(tx, workspace);

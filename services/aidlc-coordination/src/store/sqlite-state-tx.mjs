@@ -6,6 +6,7 @@ import { sqliteConsumeCheckpoint, sqliteGateCheckpointRow, sqliteGateSnapshotRow
 import { sqliteHasPendingGitOperationIfPresent, sqliteReadFleet, sqliteReadFleetIfPresent } from "./fleet-tables.mjs";
 
 const SELECT_WORKSPACE = "SELECT workspace, revision, state, task_index, updated_at FROM state_workspaces WHERE workspace = ?";
+const SELECT_REVISION = "SELECT revision FROM state_workspaces WHERE workspace = ?";
 const GATE_INBOX_SQL =
   "SELECT id,task_id AS taskId,gate,state_revision AS stateRevision,task_digest AS taskDigest,integration_commit AS integrationCommit," +
   "review_text AS reviewText,created_at AS createdAt FROM state_gate_snapshots WHERE workspace=? ORDER BY created_at DESC,id DESC LIMIT 100";
@@ -39,6 +40,9 @@ const PURGE_IDEMPOTENT_SQL = `DELETE FROM state_idempotency WHERE (workspace, id
 const APPEND_EVENT_SQL =
   "INSERT INTO state_events (workspace, revision, idempotency_key, command, recorded_at, principal, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)";
 
+/** Revision of a workspace that has no row yet. */
+const EMPTY_REVISION = 0;
+
 const workspaceRow = (row) => ({
   workspace: row.workspace,
   revision: Number(row.revision),
@@ -66,6 +70,7 @@ export const createSqliteStateTx = (db) => {
     },
     hasWorkspace: async (workspace) => db.prepare("SELECT 1 FROM state_workspaces WHERE workspace = ?").get(workspace) !== undefined,
     readWorkspace,
+    readRevision: async (workspace) => Number(db.prepare(SELECT_REVISION).get(workspace)?.revision ?? EMPTY_REVISION),
     lockWorkspace: readWorkspace,
     getIdempotent: async (workspace, key) => {
       const row = db.prepare(SELECT_IDEMPOTENT_SQL).get(workspace, key);

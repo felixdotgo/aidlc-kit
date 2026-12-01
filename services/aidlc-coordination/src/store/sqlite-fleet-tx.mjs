@@ -14,6 +14,9 @@ const INSERT_IDEMPOTENT_SQL =
 const PURGE_IDEMPOTENT_SQL =
   "DELETE FROM fleet_idempotency WHERE (workspace, idempotency_key) IN " +
   "(SELECT workspace, idempotency_key FROM fleet_idempotency WHERE created_at < ? ORDER BY created_at, workspace, idempotency_key LIMIT ?)";
+const SELECT_REVISION_SQL = "SELECT revision FROM fleet_workspaces WHERE workspace=?";
+/** Revision of a workspace that has no row yet. */
+const EMPTY_REVISION = 0;
 const SELECT_GIT_OPERATION_SQL = "SELECT * FROM fleet_git_operations WHERE workspace=? AND operation_id=?";
 
 const readGitOperation = async (db, workspace, operationId) => gitOperationFromRow(db.prepare(SELECT_GIT_OPERATION_SQL).get(workspace, operationId));
@@ -31,6 +34,7 @@ export const createSqliteFleetTx = (db) => {
     },
     hasFleet: async (workspace) => db.prepare("SELECT 1 FROM fleet_workspaces WHERE workspace=?").get(workspace) !== undefined,
     readFleetView,
+    readRevision: async (workspace) => Number(db.prepare(SELECT_REVISION_SQL).get(workspace)?.revision ?? EMPTY_REVISION),
     lockFleetView: readFleetView,
     getIdempotent: async (workspace, key) => {
       const row = db.prepare(SELECT_IDEMPOTENT_SQL).get(workspace, key);
