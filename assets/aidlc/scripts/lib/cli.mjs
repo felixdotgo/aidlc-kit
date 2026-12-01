@@ -8,7 +8,8 @@ import { dirname, join, resolve } from "node:path";
 import { EXIT_CODE } from "./constants/index.mjs";
 
 const OPTION_PREFIX = "--";
-const ROOT_OPTION = "--root";
+/** Option every lifecycle script accepts to select the project. */
+export const ROOT_OPTION = "--root";
 const INLINE_VALUE_SEPARATOR = "=";
 
 export { EXIT_CODE };
@@ -159,7 +160,7 @@ export const rootOption = (parsed) => {
 
 /** Failure output formats. All write one record to stderr. */
 export const FAIL_FORMAT = Object.freeze({
-  /** `{"ok":false,"error":{"message":...,"hint"?:...}}` */
+  /** `{"ok":false,"error":{"message":...,"code"?:...,"hint"?:...}}` */
   JSON_OBJECT: "json-object",
   /** `{"ok":false,"error":"<message>",...extra}` */
   JSON_STRING: "json-string",
@@ -172,6 +173,9 @@ const defaultExitCodes = (format) => ({
   unexpected: format === FAIL_FORMAT.JSON_OBJECT ? EXIT_CODE.UNEXPECTED : EXIT_CODE.ERROR,
 });
 
+/** `{ code }` for an error that carries a stable string code (a `LifecycleError`), otherwise nothing: the field is additive. */
+const errorCode = (error) => typeof error?.code === "string" && error instanceof Error && error.name === "Error" ? { code: error.code } : {};
+
 /**
  * Report a failure on stderr in the chosen format and set `process.exitCode`.
  * Options: `format`, `prefix` (TEXT), `message` (override), `extra` (JSON_STRING fields), `indent` (JSON),
@@ -182,7 +186,7 @@ export const fail = (error, { format = FAIL_FORMAT.JSON_OBJECT, prefix = "", mes
   const text = message ?? (error instanceof Error ? error.message : String(error));
   if (format === FAIL_FORMAT.TEXT) console.error(`${prefix}${text}`);
   else if (format === FAIL_FORMAT.JSON_STRING) console.error(JSON.stringify({ ok: false, error: text, ...extra }, null, indent));
-  else console.error(JSON.stringify({ ok: false, error: { message: text, ...(error?.hint ? { hint: error.hint } : {}) } }, null, indent));
+  else console.error(JSON.stringify({ ok: false, error: { message: text, ...errorCode(error), ...(error?.hint ? { hint: error.hint } : {}) } }, null, indent));
   const codes = exitCodes ?? defaultExitCodes(format);
   process.exitCode = expected ? codes.expected : codes.unexpected;
 };

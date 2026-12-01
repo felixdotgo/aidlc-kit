@@ -34,9 +34,13 @@ import {
   setItem,
   setTaskStatus,
   setTaskTrackStandard,
+  checkGate,
+  formatGateView,
   splitCsv,
   validateState
 } from "./store.mjs";
+import { ROOT_OPTION } from "./cli.mjs";
+import { LIFECYCLE_ERROR_CODE, LifecycleError } from "./core/errors.mjs";
 import { headCommit } from "./repo-head.mjs";
 import { createLifecycleStore } from "./lifecycle-store.mjs";
 import {
@@ -45,8 +49,11 @@ import {
   DEFAULT_LESSON_PROMOTION,
   EVIDENCE_KIND,
   EVIDENCE_RESULT,
+  OUTPUT_FORMAT,
+  OUTPUT_FORMATS,
   PHASE,
   TASK_COMMIT_FIELD,
+  TASK_STATUS,
   TRANSITION_MODE
 } from "./constants/index.mjs";
 
@@ -445,6 +452,31 @@ const approveGateCommand = ({ root, state, parsed, id, persist, emit }) => {
 };
 
 /**
+ * `gate present <task-id>`: everything a lead does to present a human gate, in one command and under one lock —
+ * check the gate, set the validated wait, refresh the review artifact, and print the gate view to relay verbatim
+ * (the same text `gate-view.mjs` prints). It replaces no existing command: `gate-check.mjs`, `task status` and
+ * `gate-view.mjs` keep working unchanged. A gate that is not ready fails with the same message `task status` gives.
+ */
+const presentGateCommand = ({ root, state, parsed, id, now, persist }) => {
+  const task = ownEntry(state.tasks, id);
+  if (!task) throw new LifecycleError(LIFECYCLE_ERROR_CODE.UNKNOWN_TASK, `Unknown active task: ${id}`);
+  const format = option(parsed, "--format") ?? OUTPUT_FORMAT.MARKDOWN;
+  if (!OUTPUT_FORMATS.includes(format)) throw new Error("--format must be markdown, plain, or json");
+  if (task.status !== TASK_STATUS.BLOCKED_ON_USER) {
+    try {
+      setTaskStatus(state, id, { status: TASK_STATUS.BLOCKED_ON_USER, root }, now());
+    } catch (error) {
+      throw new LifecycleError(LIFECYCLE_ERROR_CODE.GATE_NOT_READY, error instanceof Error ? error.message : String(error), { cause: error });
+    }
+  }
+  persist([task]);
+  console.log(formatGateView(task, checkGate(root, state, id, task.gate), format).trimEnd());
+};
+
+/** Action name of `gate present`; it is deliberately absent from `USAGE`, whose text agents already rely on. */
+const GATE_PRESENT_ACTION = "present";
+
+/**
  * Command table. `schema` feeds validateArguments, `lock` says whether the command takes the state write lock
  * (every command does: even reads can import the JSON catalog into SQLite), `run` receives the command context.
  */
@@ -621,5 +653,24 @@ export const commands = {
     schema: { minPositionals: 3, valueOptions: ["--gate", "--source"], requiredOptions: ["--gate", "--source"] },
     lock: true,
     run: approveGateCommand
+  },
+  [commandKey(CLI_GROUP.GATE, GATE_PRESENT_ACTION)]: {
+    schema: { minPositionals: 3, valueOptions: ["--format"] },
+    lock: true,
+    run: presentGateCommand
   }
+};
+
+/**
+ * Every option name the command table knows, for the one argument parse that happens before the command is selected:
+ * the union of all command schemas plus `--root`. Declaring an option in a command's schema is all it takes to add it.
+ */
+export const commandOptionNames = (table = commands) => {
+  const valueOptions = new Set([ROOT_OPTION]);
+  const booleanOptions = new Set();
+  for (const { schema } of Object.values(table)) {
+    for (const name of schema.valueOptions ?? []) valueOptions.add(name);
+    for (const name of schema.booleanOptions ?? []) booleanOptions.add(name);
+  }
+  return { valueOptions: [...valueOptions], booleanOptions: [...booleanOptions] };
 };
