@@ -23,7 +23,7 @@ Every released version has its own section, newest first. Entries are thematic s
   - One shared PostgreSQL pool (`MCP_POSTGRES_POOL_MAX`, `MCP_POSTGRES_ACQUIRE_TIMEOUT_MS`, `MCP_POSTGRES_STATEMENT_TIMEOUT_MS`).
   - A generated tool contract (`services/aidlc-coordination/contract/tools.json`), the `service_info` tool and an authenticated `GET /metrics`.
 - **Lifecycle CLI.** JSON errors of coded lifecycle failures carry a `code`; `--source-stdin` and `--reason-stdin` read long text from standard input; `state.mjs gate present <task-id>` runs the gate check, sets the wait and prints the gate view in one step.
-- **Continuous integration.** A GitHub Actions workflow runs lint, the test suite and the service tests against PostgreSQL 16.
+- **Continuous integration, ready but not scheduled.** A GitHub Actions workflow that runs lint, the test suite and the service tests against PostgreSQL 16 is in the repository; it starts only by hand until its triggers are enabled.
 - **Type checking of the lifecycle core.** `npm run lint` also checks `lib/core` and `lib/constants` through `tsconfig.core.json`.
 
 ### Changed

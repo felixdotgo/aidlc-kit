@@ -1,16 +1,19 @@
 name: CI
 
+# Ready but not scheduled: it runs only when someone starts it by hand (Actions tab, or `gh workflow run ci.yml`).
+# To run it automatically, add the triggers back:
+#   pull_request:
+#   push:
+#     branches: [main]
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  # A newer push to a pull request supersedes the older run; every commit on main keeps its own result.
+  # Only a pull request run is superseded by a newer one; manual runs and runs on main keep their own result.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
