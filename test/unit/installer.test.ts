@@ -9,6 +9,9 @@ import type { InitOptions } from "../../src/model.js";
 import { applyUpgrade, planUpgrade } from "../../src/upgrade.js";
 import { loadProjectConfig } from "../../src/profiles.js";
 
+/** The workflow as it ships (built from assets/aidlc); never the developer's own installed .agents copy. */
+const SHIPPED_WORKFLOW = "dist/assets/.agents/aidlc";
+
 const makeRoot = () => mkdtempSync(join(tmpdir(), "aidlc-v1-"));
 const options = (root: string): InitOptions => ({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false });
 
@@ -512,7 +515,7 @@ test("upgrade keeps both shared AGENTS.md owner blocks without conflict", () => 
 });
 
 test("package implementation contains no runtime remote fetch", () => {
-  const files = [resolve("src/installer.ts"), resolve("src/upgrade.ts"), resolve("src/workflow.ts"), resolve(".agents/aidlc/orchestrator.md")];
+  const files = [resolve("src/installer.ts"), resolve("src/upgrade.ts"), resolve("src/workflow.ts"), resolve(`${SHIPPED_WORKFLOW}/orchestrator.md`)];
   const content = files.map((file) => readFileSync(file, "utf8")).join("\n");
   assert.doesNotMatch(content, /\bfetch\s*\(/);
   assert.doesNotMatch(content, /npm\s+view/);
@@ -530,7 +533,7 @@ test("doctor strict validates project config and canonical state", () => {
 test("bundled JSON schemas are valid JSON and avoid remote schema resolution", () => {
   const names = ["adapter", "config", "state", "profile", "manifest"];
   for (const name of names) {
-    const content = readFileSync(resolve(`.agents/aidlc/schemas/${name}.schema.json`), "utf8");
+    const content = readFileSync(resolve(`${SHIPPED_WORKFLOW}/schemas/${name}.schema.json`), "utf8");
     assert.doesNotThrow(() => JSON.parse(content));
     assert.doesNotMatch(content, /https?:\/\//);
   }

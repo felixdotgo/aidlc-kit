@@ -3,8 +3,9 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { applyPlan, planInit } from "../../src/installer.js";
 
 const scripts = resolve("dist/assets/.agents/aidlc/scripts");
 const { runRemoteState, runRemoteReview, runRemoteFeature, runRemoteLease, readIntegrationCommit } = await import(pathToFileURL(resolve(scripts, "remote-state.mjs")).href);
@@ -108,9 +109,13 @@ test("feature bootstrap creates task records with membership before manifest", a
 test("phase packet uses the remote task snapshot", async () => {
   const task: any = { id: "remote-packet", title: "Remote phase packet", type: "infra", phase: "clarify", gate: "G0_confirm", status: "active", language: "en", risk: "normal", areas: ["root"], branch: "—", artifacts: { intent: ".agents/data/tasks/remote-packet/intent.md", design: ".agents/data/tasks/remote-packet/design.md", workplan: ".agents/data/tasks/remote-packet/workplan.md" }, decisions: [], tasks: [], evidence: [], createdAt: "2026-10-22T00:00:00.000Z", updatedAt: "2026-10-22T00:00:00.000Z" };
   const client: any = { get: async () => ({ revision: 7, state: { schemaVersion: 4, tasks: { "remote-packet": task }, archive: {} } }) };
-  const packet = await runRemoteState(["phase", "context", "remote-packet"], client, resolve("."));
-  assert.equal(packet.result.canonicalRevision, 7);
-  assert.match(packet.result.content, /Remote phase packet/);
+  const root = await mkdtemp(join(tmpdir(), "aidlc-remote-packet-"));
+  try {
+    applyPlan(root, planInit({ root, agents: ["codex"], all: false, dryRun: false, yes: true, force: false }));
+    const packet = await runRemoteState(["phase", "context", "remote-packet"], client, root);
+    assert.equal(packet.result.canonicalRevision, 7);
+    assert.match(packet.result.content, /Remote phase packet/);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("lead can claim before task creation and release the fenced epoch", async () => {
