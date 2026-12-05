@@ -26,13 +26,14 @@ Test counts are not recorded here; they change with every change. The guard test
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`, on Node 24, with read-only repository permissions and no secrets. It runs `npm ci` (root and `services/aidlc-coordination`), `npm run lint`, `npm test`, and the service lint and tests; the service tests run with `TEST_POSTGRES_URL` pointing at a PostgreSQL 16 service container, so the PostgreSQL adapter is compared with SQLite. CI does not run `npm run release:check` (it needs release evidence under the gitignored `.agents/project/`) and never publishes. A clean checkout has no `.agents/`, so tests must use the shipped workflow (`assets/aidlc`, built to `dist/assets/.agents/aidlc`) or a temporary project, never the developer's installed copy. To run the same commands locally:
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`, on Node 24, with read-only repository permissions and no secrets. It runs `npm ci` (root and `services/aidlc-coordination`), `npm run lint`, `npm test`, and the service lint and tests; the service tests then run a second time with `TEST_POSTGRES_URL` pointing at a PostgreSQL 16 service container, one test file at a time because the PostgreSQL scenarios share one database, so the PostgreSQL adapter is compared with SQLite. The two container end-to-end tests skip there: CI does not build the worker fixture image. CI does not run `npm run release:check` (it needs release evidence under the gitignored `.agents/project/`) and never publishes. A clean checkout has no `.agents/`, so tests must use the shipped workflow (`assets/aidlc`, built to `dist/assets/.agents/aidlc`) or a temporary project, never the developer's installed copy. To run the same commands locally:
 
 ```sh
 npm ci && npm ci --prefix services/aidlc-coordination
 npm run lint && npm test
 npm --prefix services/aidlc-coordination run lint
-TEST_POSTGRES_URL=postgres://user:password@localhost:5432/db npm --prefix services/aidlc-coordination test
+npm --prefix services/aidlc-coordination test
+(cd services/aidlc-coordination && TEST_POSTGRES_URL=postgres://user:password@localhost:5432/db node --test --test-concurrency=1 test/*.test.mjs)
 ```
 
 ## Lifecycle core sync

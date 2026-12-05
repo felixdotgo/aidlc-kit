@@ -18,12 +18,21 @@ const processResult = (command: string, args: string[], options: { cwd: string; 
 });
 const waitFor = async (probe: () => Promise<boolean>) => { for (let n = 0; n < 100; n++) { try { if (await probe()) return; } catch { /* startup */ } await new Promise((resolveWait) => setTimeout(resolveWait, 50)); } throw new Error("service did not become ready"); };
 
+const DEFAULT_WORKER_IMAGE = "aidlc-worker-fleet-e2e-test:local";
+const IMAGE_INSPECT_TIMEOUT_MS = 10000;
+const workerImage = (): string => process.env.AIDLC_WORKER_DOCKER_IMAGE ?? DEFAULT_WORKER_IMAGE;
+/** True when Docker runs and has the worker image these end-to-end tests start; they never build or pull it themselves. */
+const workerImageAvailable = (): boolean => {
+  try {
+    execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", workerImage()], { stdio: "ignore", timeout: IMAGE_INSPECT_TIMEOUT_MS });
+    return true;
+  } catch { return false; }
+};
+
 test("real fleet CLI schedules a worker, integrates Git, records canonical completion, and publishes G2", { skip: process.platform === "win32", timeout: 30000 }, async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "aidlc-fleet-e2e-"));
-  const dockerImage = process.env.AIDLC_WORKER_DOCKER_IMAGE ?? "aidlc-worker-fleet-e2e-test:local";
-  let dockerAvailable = false;
-  try { execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", dockerImage], { stdio: "ignore", timeout: 10000 }); dockerAvailable = true; } catch {}
-  if (!dockerAvailable) { t.skip("Docker worker image unavailable"); rmSync(temp, { recursive: true, force: true }); return; }
+  const dockerImage = workerImage();
+  if (!workerImageAvailable()) { t.skip("Docker worker image unavailable"); rmSync(temp, { recursive: true, force: true }); return; }
   const leadRoot = join(temp, "lead"), workerRoot = join(temp, "worker"), bare = join(temp, "remote.git"), bin = join(temp, "bin"), db = join(temp, "fleet.db");
   let service: ReturnType<typeof spawn> | undefined;
   let serviceError = "";
@@ -78,7 +87,9 @@ test("real fleet CLI schedules a worker, integrates Git, records canonical compl
   } finally { service?.kill("SIGTERM"); rmSync(temp, { recursive: true, force: true }); }
 });
 
-test("fleet intake plus the shared loop daemon drive a task through all gates to completion", { skip: process.platform === "win32", timeout: 90000 }, async () => {
+test("fleet intake plus the shared loop daemon drive a task through all gates to completion", { skip: process.platform === "win32", timeout: 90000 }, async (t) => {
+  // The worker runs in a real container: without the locally built fixture image (a clean checkout, a CI runner) there is nothing to run.
+  if (!workerImageAvailable()) { t.skip("Docker worker image unavailable"); return; }
   const temp = mkdtempSync(join(tmpdir(), "aidlc-fleet-facade-"));
   const leadRoot = join(temp, "lead"), workerRoot = join(temp, "worker"), bare = join(temp, "remote.git"), bin = join(temp, "bin"), db = join(temp, "fleet.db");
   let service: ReturnType<typeof spawn> | undefined;

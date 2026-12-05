@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request supersedes the older run; every commit on main keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -33,6 +34,8 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -46,5 +49,8 @@ jobs:
       - run: npm test
       - run: npm --prefix services/aidlc-coordination run lint
       - run: npm --prefix services/aidlc-coordination test
+      # The PostgreSQL scenarios share one database and the idempotency cleanup is database-wide, so these files run one at a time.
+      - run: node --test --test-concurrency=1 test/*.test.mjs
+        working-directory: services/aidlc-coordination
         env:
           TEST_POSTGRES_URL: postgres://aidlc:aidlc-ci@localhost:5432/aidlc_test

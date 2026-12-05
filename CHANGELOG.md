@@ -22,7 +22,7 @@ Every released version has its own section, newest first. Entries are thematic s
   - Idempotency keys are bound to the caller and the request; rows older than `MCP_IDEMPOTENCY_TTL_DAYS` are removed.
   - One shared PostgreSQL pool (`MCP_POSTGRES_POOL_MAX`, `MCP_POSTGRES_ACQUIRE_TIMEOUT_MS`, `MCP_POSTGRES_STATEMENT_TIMEOUT_MS`).
   - A generated tool contract (`services/aidlc-coordination/contract/tools.json`), the `service_info` tool and an authenticated `GET /metrics`.
-- **Lifecycle CLI.** `--source-stdin` and `--reason-stdin` read long text from standard input; `state.mjs gate present <task-id>` runs the gate check, sets the wait and prints the gate view in one step.
+- **Lifecycle CLI.** JSON errors of coded lifecycle failures carry a `code`; `--source-stdin` and `--reason-stdin` read long text from standard input; `state.mjs gate present <task-id>` runs the gate check, sets the wait and prints the gate view in one step.
 - **Continuous integration.** A GitHub Actions workflow runs lint, the test suite and the service tests against PostgreSQL 16.
 - **Type checking of the lifecycle core.** `npm run lint` also checks `lib/core` and `lib/constants` through `tsconfig.core.json`.
 
@@ -36,6 +36,7 @@ Every released version has its own section, newest first. Entries are thematic s
   - Worker images pin the base image by digest and each agent CLI by version.
   - A lease renewal tolerates up to three transport failures while the lease still covers two more intervals.
 - **Coordination service.** Unexpected failures return `INTERNAL` with a request id instead of their raw message; a busy database returns the retryable `UNAVAILABLE`; lease renewals no longer fail on an unrelated revision change; reads never create workspace rows.
+- **`assignment.mjs`.** A directory without an installed workflow (`.agents/aidlc`) is refused with a message naming the fix, instead of creating stray folders.
 - **State lock.** A stale lock is taken over by rename, and a lock held by a dead process on the same machine expires at once.
 - **Evaluator suite 2.7.0.** Artifacts of tasks the agent creates are checked through task state.
 
@@ -44,12 +45,12 @@ Every released version has its own section, newest first. Entries are thematic s
 - An empty `--host` no longer binds the dashboard to every interface.
 - Concurrent identical board requests replay instead of conflicting.
 - A lost PostgreSQL connection fails one request instead of ending the service.
-- Three tests read the developer's installed `.agents/` and failed in a clean checkout.
+- Three tests read the developer's installed `.agents/` and failed in a clean checkout; the container end-to-end tests now skip when their worker image has not been built.
 
 ### Upgrade notes
 - **Breaking: task folders.** New local tasks use the time-stamped folder. Existing folders are not renamed; tasks created through the coordination service and by loop intake keep the plain name. Scripts and dashboards older than this version do not understand stamped folders, and no migration is provided. An artifact written to the plain `tasks/<task-id>/` path of a stamped task blocks the gate with `ARTIFACT_MISPLACED` and an instruction naming both paths; a task id that is ambiguous with an existing stamped folder name is rejected at create.
 - **Breaking: coordination service database.** Migrations 2 to 4 are applied at start unless `MCP_STATE_MIGRATE_ON_START=0`. On SQLite stop every older service process first and keep a backup to roll back; on PostgreSQL run `npm run migrate` in a quiet window. See "Upgrading" in `docs/coordination-service.md`.
-- **Coordination service defaults.** 600 requests per minute and 16 concurrent waits per credential; a pool of 10 PostgreSQL connections with a 10 s acquire timeout and a 30 s statement timeout; a board idempotency key reused with a different request is refused.
+- **Coordination service defaults.** 600 requests per minute and 16 concurrent waits per credential; a pool of 10 PostgreSQL connections with a 10 s acquire timeout and a 30 s statement timeout; a board idempotency key reused with a different request is refused; idempotency rows are removed after 7 days, and a request replayed later than that is treated as new (the revision check still prevents a second application); the access log is structured JSON.
 - **Plain http to a remote service.** Set `AIDLC_FLEET_ALLOW_INSECURE_HTTP=1` in the environment of the loop or CLI if the service is reached over `http` on a trusted network. In fleet mode `.agents/loop.env` is not loaded, so export it in the shell.
 - **Git hooks.** Hooks that ran on worker commits no longer run; the build phase's own verification still does.
 - **Release check.** Evaluation evidence recorded for suite 2.6.0 no longer certifies a release; record a run of suite 2.7.0 first.
