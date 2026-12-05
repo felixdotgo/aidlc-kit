@@ -12,6 +12,8 @@ Every released version has its own section, newest first. Entries are thematic s
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-05
+
 ### Added
 - **Time-stamped task folders.** A task created locally lives in `.agents/data/tasks/<YYYYMMDD-HHmm>-<task-id>/` (local time), so the folders sort by creation time. Artifact paths in task state and in every phase packet carry the new name.
 - **Dashboard write token.** When the dashboard binds to a non-loopback address, write actions need a token; the launcher prints and opens the URL with `?token=…`. Responses carry a content security policy, and artifact reads never follow symlinks.
@@ -194,7 +196,8 @@ Every released version has its own section, newest first. Entries are thematic s
 - [Testing and release](./docs/testing-and-release.md) — verification and the version bump checklist.
 - [Design decisions](./docs/design-decisions.md) — D13 records the changelog convention.
 
-[Unreleased]: https://github.com/felixdotgo/aidlc-kit/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/felixdotgo/aidlc-kit/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.4.0...v0.5.0
