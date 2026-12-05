@@ -35,6 +35,6 @@ export class PostgresStateRepository extends StateRepository {
   }
 
   async close() {
-    await closePostgresPool(this);
+    await this.closeAfterPurge(() => closePostgresPool(this));
   }
 }

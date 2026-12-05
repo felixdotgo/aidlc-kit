@@ -35,6 +35,6 @@ export class PostgresFleetRepository extends FleetRepository {
   }
 
   async close() {
-    await closePostgresPool(this);
+    await this.closeAfterPurge(() => closePostgresPool(this));
   }
 }

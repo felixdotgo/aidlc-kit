@@ -32,6 +32,6 @@ export class SqliteStateRepository extends StateRepository {
   }
 
   close() {
-    this.db.close();
+    return this.closeAfterPurge(() => this.db.close());
   }
 }

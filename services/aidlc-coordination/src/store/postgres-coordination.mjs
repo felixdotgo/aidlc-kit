@@ -35,6 +35,6 @@ export class PostgresCoordinationRepository extends CoordinationRepository {
   }
 
   async close() {
-    await closePostgresPool(this);
+    await this.closeAfterPurge(() => closePostgresPool(this));
   }
 }

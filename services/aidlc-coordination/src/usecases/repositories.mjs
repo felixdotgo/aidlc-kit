@@ -17,6 +17,27 @@ import { PAGE_LIMIT } from "../constants/index.mjs";
 /** Repository options: `idempotencyTtlDays` (0 disables the cleanup), `now` (its clock) and `log` (where a failed purge goes); optional. */
 const retentionOptions = (options = {}) => ({ ttlDays: options.idempotencyTtlDays, now: options.now, log: options.log });
 
+/**
+ * What the three facades share: the write runner with the idempotency cleanup, the read runner, `purgeSettled()` (resolves once no
+ * cleanup is running or scheduled; for tests and shutdown) and `closeAfterPurge(close)`, which starts no further cleanup and runs
+ * `close` once the one in flight is done (at once, synchronously, when none is).
+ */
+class RetainingRepository {
+  constructor(withTransaction, options) {
+    this.withTransaction = withIdempotencyRetention(withTransaction, retentionOptions(options));
+    this.withReadTransaction = this.withTransaction.read;
+  }
+
+  purgeSettled() {
+    return this.withTransaction.purgeSettled?.() ?? Promise.resolve();
+  }
+
+  closeAfterPurge(close) {
+    const draining = this.withTransaction.stopPurging?.();
+    return draining ? draining.then(close) : close();
+  }
+}
+
 /** Run one write use case in a transaction and, only once it has committed, report the workspace to `facade.onCommit`. */
 const committedWrite = async (facade, workspace, useCase) => {
   const outcome = await facade.withTransaction(useCase);
@@ -25,10 +46,9 @@ const committedWrite = async (facade, workspace, useCase) => {
 };
 
 /** Canonical lifecycle state repository over any WithTransaction (see store/tx.mjs). */
-export class StateRepository {
+export class StateRepository extends RetainingRepository {
   constructor(withTransaction, options) {
-    this.withTransaction = withIdempotencyRetention(withTransaction, retentionOptions(options));
-    this.withReadTransaction = this.withTransaction.read;
+    super(withTransaction, options);
     /** Called with the workspace after each committed write; set by the app, null when nobody listens. */
     this.onCommit = null;
   }
@@ -86,10 +106,9 @@ export class StateRepository {
 }
 
 /** Fleet repository over any WithTransaction. */
-export class FleetRepository {
+export class FleetRepository extends RetainingRepository {
   constructor(withTransaction, options) {
-    this.withTransaction = withIdempotencyRetention(withTransaction, retentionOptions(options));
-    this.withReadTransaction = this.withTransaction.read;
+    super(withTransaction, options);
     /** Called with the workspace after each committed fleet write; set by the app, null when nobody listens. */
     this.onCommit = null;
   }
@@ -143,12 +162,7 @@ export class FleetRepository {
 }
 
 /** Coordination board repository over any WithTransaction. */
-export class CoordinationRepository {
-  constructor(withTransaction, options) {
-    this.withTransaction = withIdempotencyRetention(withTransaction, retentionOptions(options));
-    this.withReadTransaction = this.withTransaction.read;
-  }
-
+export class CoordinationRepository extends RetainingRepository {
   read(useCase) {
     return runRead(this.withReadTransaction, useCase);
   }

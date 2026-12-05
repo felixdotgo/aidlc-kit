@@ -7,15 +7,19 @@ import {
   IDEMPOTENCY_PURGE_BATCH,
   REPLAY,
   classifyReplay,
+  isPurgeBackedOff,
   isPurgeDue,
   isRetentionEnabled,
   retentionCutoff,
   DEFAULT_IDEMPOTENCY_TTL_DAYS,
 } from "../domain/idempotency.mjs";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { LOG_LEVEL_ERROR, writeStderrLine } from "../stderr-log.mjs";
 
 /** The time one purge pass may spend removing batches before it leaves the rest to the next write. */
 export const PURGE_TIME_BUDGET_MS = 200;
+/** The longest a closing repository waits for the purge pass that is running before it closes the database anyway. */
+export const PURGE_DRAIN_TIMEOUT_MS = 2000;
 const LOG_EVENT_PURGE_FAILED = "idempotency_purge_failed";
 const LOG_MESSAGE_MAX_CHARS = 500;
 
@@ -45,9 +49,10 @@ export const recordResult = async (tx, { workspace, key, principal, digest, resp
  * Remove expired rows, one batch per transaction of its own, until a batch comes back short (nothing expired is left: returns true)
  * or the time budget is used (returns false, and the next write continues). `now` is the clock the budget is measured on.
  */
-const purgeExpired = async (withTransaction, ttlDays, now) => {
+const purgeExpired = async (withTransaction, ttlDays, now, isClosing) => {
   const startedAt = now();
   for (;;) {
+    if (isClosing()) return false;
     const removed = await withTransaction(async (tx) => tx.purgeIdempotent(Math.floor(retentionCutoff(await tx.now(), ttlDays)), IDEMPOTENCY_PURGE_BATCH));
     if (removed < IDEMPOTENCY_PURGE_BATCH) return true;
     if (now() - startedAt >= PURGE_TIME_BUDGET_MS) return false;
@@ -64,31 +69,65 @@ const logPurgeFailure = (log, error) =>
     message: String(error?.message).slice(0, LOG_MESSAGE_MAX_CHARS),
   });
 
+/** Resolve when `promise` settles or after `ms`, whichever comes first; never rejects. */
+const settleWithin = (promise, ms) =>
+  new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref();
+    promise.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+
 /**
  * Wrap a write-transaction runner so that, at most once per interval in this process (sooner while a backlog remains), a committed
- * write is followed by a purge of idempotency rows older than `ttlDays`. The purge never runs inside the write: it starts after the
- * write has committed, in transactions of its own, and a failure is logged through `log` and swallowed, so it can neither undo nor
- * fail the write. One purge runs at a time per process; a write that finds one running skips it. There is no timer and the read
- * runner is left alone. A purge that did not finish (budget used, failure) leaves the next write due again.
+ * write is followed by a purge of idempotency rows older than `ttlDays`. The purge never runs inside the write and never delays it:
+ * the write returns as soon as it has committed, and the purge starts afterwards, detached, in transactions of its own through the same
+ * runner (so on SQLite it queues behind the connection's mutex and cannot interleave inside another request's transaction). A failure
+ * is logged once per pass through `log` and swallowed, and no new pass starts for IDEMPOTENCY_PURGE_BACKOFF_MS after it. One purge
+ * runs at a time per process; a write that finds one running skips it. There is no timer and the read runner is left alone. A pass
+ * that did not finish (budget used) leaves the next write due again.
+ * The returned runner has `purgeSettled()` (resolves when no purge is running or scheduled) and `stopPurging()`, called when the
+ * repository closes: no purge starts afterwards, and it returns a promise for the running one (bounded by PURGE_DRAIN_TIMEOUT_MS),
+ * or undefined when none runs.
  */
 export const withIdempotencyRetention = (withTransaction, { ttlDays = DEFAULT_IDEMPOTENCY_TTL_DAYS, now = Date.now, log = writeStderrLine } = {}) => {
   if (!isRetentionEnabled(ttlDays)) return withTransaction;
   let lastPurge;
-  let purging = false;
+  let failedAt;
+  let running = null;
+  let closing = false;
+  const isClosing = () => closing;
+  const pass = async (at) => {
+    await yieldToEventLoop();
+    if (closing) return;
+    try {
+      if (await purgeExpired(withTransaction, ttlDays, now, isClosing)) lastPurge = at;
+      failedAt = undefined;
+    } catch (error) {
+      failedAt = at;
+      if (!closing) logPurgeFailure(log, error);
+    }
+  };
   const wrapped = async (work) => {
     const result = await withTransaction(work);
     const at = now();
-    if (purging || !isPurgeDue(lastPurge, at)) return result;
-    purging = true;
-    try {
-      if (await purgeExpired(withTransaction, ttlDays, now)) lastPurge = at;
-    } catch (error) {
-      logPurgeFailure(log, error);
-    } finally {
-      purging = false;
+    if (!running && !closing && isPurgeDue(lastPurge, at) && !isPurgeBackedOff(failedAt, at)) {
+      const current = pass(at)
+        .catch(() => {})
+        .finally(() => {
+          if (running === current) running = null;
+        });
+      running = current;
     }
     return result;
   };
   wrapped.read = withTransaction.read ?? withTransaction;
+  wrapped.purgeSettled = () => running ?? Promise.resolve();
+  wrapped.stopPurging = () => {
+    closing = true;
+    return running ? settleWithin(running, PURGE_DRAIN_TIMEOUT_MS) : undefined;
+  };
   return wrapped;
 };

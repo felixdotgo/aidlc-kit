@@ -32,6 +32,6 @@ export class SqliteFleetRepository extends FleetRepository {
   }
 
   close() {
-    this.db.close();
+    return this.closeAfterPurge(() => this.db.close());
   }
 }

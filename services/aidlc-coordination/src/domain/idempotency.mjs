@@ -13,6 +13,8 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 /** The cleanup runs at most once per interval and process, and removes at most one batch of rows each time. */
 export const IDEMPOTENCY_PURGE_INTERVAL_MS = 60 * 60 * 1000;
 export const IDEMPOTENCY_PURGE_BATCH = 500;
+/** After a failed cleanup pass none is started for at least this long, however many writes arrive. */
+export const IDEMPOTENCY_PURGE_BACKOFF_MS = 60 * 1000;
 
 /** Message of a key that is replayed with another principal or payload than the request that first used it. */
 export const IDEMPOTENCY_MISMATCH_MESSAGE = "Idempotency key was already used with a different request";
@@ -38,6 +40,9 @@ export const isRetentionEnabled = (ttlDays) => ttlDays !== IDEMPOTENCY_TTL_DISAB
 
 /** Rows stored before this epoch millisecond are older than the TTL. */
 export const retentionCutoff = (nowMs, ttlDays) => nowMs - ttlDays * MS_PER_DAY;
+
+/** True while the last failed purge pass (at `failedAtMs`, undefined when none failed) is less than the back-off ago at `nowMs`. */
+export const isPurgeBackedOff = (failedAtMs, nowMs) => failedAtMs !== undefined && nowMs - failedAtMs < IDEMPOTENCY_PURGE_BACKOFF_MS;
 
 /** True when a purge ran at least one interval ago (or never) at `nowMs`. */
 export const isPurgeDue = (lastPurgeMs, nowMs) => lastPurgeMs === undefined || nowMs - lastPurgeMs >= IDEMPOTENCY_PURGE_INTERVAL_MS;

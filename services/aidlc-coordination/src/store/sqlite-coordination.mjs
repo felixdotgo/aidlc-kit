@@ -32,6 +32,6 @@ export class SqliteCoordinationRepository extends CoordinationRepository {
   }
 
   close() {
-    this.db.close();
+    return this.closeAfterPurge(() => this.db.close());
   }
 }
