@@ -24,6 +24,17 @@ npm test
 
 Test counts are not recorded here; they change with every change. The guard tests (`test/unit/guard-*.test.ts`) enforce the shared-constant, layering and schema rules described in [Development](./development.md#rules-for-contributors).
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`, on Node 24, with read-only repository permissions and no secrets. It runs `npm ci` (root and `services/aidlc-coordination`), `npm run lint`, `npm test`, and the service lint and tests; the service tests run with `TEST_POSTGRES_URL` pointing at a PostgreSQL 16 service container, so the PostgreSQL adapter is compared with SQLite. CI does not run `npm run release:check` (it needs release evidence under the gitignored `.agents/project/`) and never publishes. A clean checkout has no `.agents/`, so tests must use the shipped workflow (`assets/aidlc`, built to `dist/assets/.agents/aidlc`) or a temporary project, never the developer's installed copy. To run the same commands locally:
+
+```sh
+npm ci && npm ci --prefix services/aidlc-coordination
+npm run lint && npm test
+npm --prefix services/aidlc-coordination run lint
+TEST_POSTGRES_URL=postgres://user:password@localhost:5432/db npm --prefix services/aidlc-coordination test
+```
+
 ## Lifecycle core sync
 
 - The files the coordination service ships verbatim are listed in `CORE_COPIES` in `scripts/core-manifest.mjs` (`store.mjs`, `fs-safe.mjs`, `util.mjs`, `store-sqlite.mjs`, `mcp-client.mjs`, and the `constants/` and `core/` directories). After editing any of them, run `npm run sync-core` and commit the copies under `services/aidlc-coordination/src/` with the change.
