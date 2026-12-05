@@ -10,6 +10,50 @@ Every released version has its own section, newest first. Entries are thematic s
 > [!WARNING]
 > Pre-1.0 (`0.x`): minor releases may contain breaking changes; see the Upgrade notes of each release. Annotated git tags remain the authoritative release history.
 
+## [Unreleased]
+
+### Added
+- **Time-stamped task folders.** A task created locally lives in `.agents/data/tasks/<YYYYMMDD-HHmm>-<task-id>/` (local time), so the folders sort by creation time. Artifact paths in task state and in every phase packet carry the new name.
+- **Dashboard write token.** When the dashboard binds to a non-loopback address, write actions need a token; the launcher prints and opens the URL with `?token=…`. Responses carry a content security policy, and artifact reads never follow symlinks.
+- **Coordination service.**
+  - Optional per-credential workspace allowlist (`MCP_WORKSPACE_ALLOWLIST`), named reviewers (`MCP_FLEET_REVIEWER_TOKENS`) and several tokens per role for rotation.
+  - Audit trail: the principal and request id on state events, and a `fleet_events` log.
+  - Per-credential rate limit and a cap on concurrent `workspace_wait` calls (`MCP_RATE_LIMIT_PER_MINUTE`, `MCP_MAX_CONCURRENT_WAITS`), optional `MCP_ALLOWED_HOSTS`.
+  - Idempotency keys are bound to the caller and the request; rows older than `MCP_IDEMPOTENCY_TTL_DAYS` are removed.
+  - One shared PostgreSQL pool (`MCP_POSTGRES_POOL_MAX`, `MCP_POSTGRES_ACQUIRE_TIMEOUT_MS`, `MCP_POSTGRES_STATEMENT_TIMEOUT_MS`).
+  - A generated tool contract (`services/aidlc-coordination/contract/tools.json`), the `service_info` tool and an authenticated `GET /metrics`.
+- **Lifecycle CLI.** `--source-stdin` and `--reason-stdin` read long text from standard input; `state.mjs gate present <task-id>` runs the gate check, sets the wait and prints the gate view in one step.
+- **Continuous integration.** A GitHub Actions workflow runs lint, the test suite and the service tests against PostgreSQL 16.
+- **Type checking of the lifecycle core.** `npm run lint` also checks `lib/core` and `lib/constants` through `tsconfig.core.json`.
+
+### Changed
+- **Follow-up commands are shell-safe.** Values in the commands the CLI prints are quoted only where a shell would act on them.
+- **Fleet client.** A token is not sent over plain `http` to a host other than loopback unless `AIDLC_FLEET_ALLOW_INSECURE_HTTP=1`; responses are capped at 32 MiB; a mutation is replayed once after a transport failure; a rate-limited or busy service is retried with a wait.
+- **Loop.**
+  - Git commands run on an agent's behalf no longer run the project's hooks, except pushes, and do not see provider keys or workflow tokens.
+  - Agent processes run in their own process group and are stopped as a group; the first Ctrl-C lets the current turn finish.
+  - Local and fleet workers share one container runner; fleet containers run with `--rm` and carry the project label.
+  - Worker images pin the base image by digest and each agent CLI by version.
+  - A lease renewal tolerates up to three transport failures while the lease still covers two more intervals.
+- **Coordination service.** Unexpected failures return `INTERNAL` with a request id instead of their raw message; a busy database returns the retryable `UNAVAILABLE`; lease renewals no longer fail on an unrelated revision change; reads never create workspace rows.
+- **State lock.** A stale lock is taken over by rename, and a lock held by a dead process on the same machine expires at once.
+- **Evaluator suite 2.7.0.** Artifacts of tasks the agent creates are checked through task state.
+
+### Fixed
+- Markdown links in the dashboard can no longer carry script URLs.
+- An empty `--host` no longer binds the dashboard to every interface.
+- Concurrent identical board requests replay instead of conflicting.
+- A lost PostgreSQL connection fails one request instead of ending the service.
+- Three tests read the developer's installed `.agents/` and failed in a clean checkout.
+
+### Upgrade notes
+- **Breaking: task folders.** New local tasks use the time-stamped folder. Existing folders are not renamed; tasks created through the coordination service and by loop intake keep the plain name. Scripts and dashboards older than this version do not understand stamped folders, and no migration is provided. An artifact written to the plain `tasks/<task-id>/` path of a stamped task blocks the gate with `ARTIFACT_MISPLACED` and an instruction naming both paths; a task id that is ambiguous with an existing stamped folder name is rejected at create.
+- **Breaking: coordination service database.** Migrations 2 to 4 are applied at start unless `MCP_STATE_MIGRATE_ON_START=0`. On SQLite stop every older service process first and keep a backup to roll back; on PostgreSQL run `npm run migrate` in a quiet window. See "Upgrading" in `docs/coordination-service.md`.
+- **Coordination service defaults.** 600 requests per minute and 16 concurrent waits per credential; a pool of 10 PostgreSQL connections with a 10 s acquire timeout and a 30 s statement timeout; a board idempotency key reused with a different request is refused.
+- **Plain http to a remote service.** Set `AIDLC_FLEET_ALLOW_INSECURE_HTTP=1` in the environment of the loop or CLI if the service is reached over `http` on a trusted network. In fleet mode `.agents/loop.env` is not loaded, so export it in the shell.
+- **Git hooks.** Hooks that ran on worker commits no longer run; the build phase's own verification still does.
+- **Release check.** Evaluation evidence recorded for suite 2.6.0 no longer certifies a release; record a run of suite 2.7.0 first.
+
 ## [0.7.0] - 2026-11-27
 
 ### Added
@@ -148,6 +192,7 @@ Every released version has its own section, newest first. Entries are thematic s
 - [Testing and release](./docs/testing-and-release.md) — verification and the version bump checklist.
 - [Design decisions](./docs/design-decisions.md) — D13 records the changelog convention.
 
+[Unreleased]: https://github.com/felixdotgo/aidlc-kit/compare/v0.7.0...HEAD
 [0.7.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/felixdotgo/aidlc-kit/compare/v0.4.0...v0.5.0
