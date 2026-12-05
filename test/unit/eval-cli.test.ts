@@ -27,7 +27,7 @@ test("repository evaluator CLI reads development config and writes non-overwriti
 test("repository release policy names only adapters with a pinned real runner", () => {
   type Runner = { command: string; args: string[]; adapter: string; protocolVersion: number; evidenceKind: string };
   const config = JSON.parse(readFileSync(resolve("dev/evaluator/config.json"), "utf8")) as { runners: Record<string, Runner> };
-  const runner = config.runners["opencode-beam"]!;
+  const runner = config.runners["opencode-hy4-flash"]!;
   assert.equal(runner.command, "node");
   assert.deepEqual(runner.args, ["./dist/dev/evaluator/runners/opencode.js"]);
   assert.equal(runner.adapter, "opencode");

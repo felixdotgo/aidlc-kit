@@ -127,7 +127,7 @@ node dist/dev/evaluator/cli.js list
 node dist/dev/evaluator/cli.js run --runner local-simulated
 ```
 
-Pinned `opencode-beam` runner: adapter `opencode`, model `opencode-go/beam-free`, version `opencode-2.4.1`, protocol version `2`, real evidence, 300000 ms timeout; `economy` category uses `opencode-go/beam-free#medium` to fit that timeout. Runs `opencode run --format json --standalone --auto` per turn, resuming with `--session`. The OpenCode prompt also forbids searching or listing outside the workspace (`find /`, `grep -r /`): a host-wide search can outlast the turn timeout.
+Pinned `opencode-hy4-flash` runner, the low-tier baseline since 2026-12-05: adapter `opencode`, model `opencode-go/hy4-flash` for every scenario category, version `opencode-2.4.3`, protocol version `2`, real evidence, 300000 ms timeout. It replaces `opencode-beam` (`opencode-go/beam-free`), which is no longer served; results on the two models are not comparable. Runs `opencode run --format json --standalone --auto` per turn, resuming with `--session`. The OpenCode prompt also forbids searching or listing outside the workspace (`find /`, `grep -r /`): a host-wide search can outlast the turn timeout.
 
 - Runner and loop driver pin `PWD` to the workspace: OpenCode resolves its project from inherited `PWD`, not the spawned cwd; unpinned, commands silently run in the invoking repository.
 - Each scenario turn runs with `XDG_CONFIG_HOME` pointed at an empty directory inside the workspace and without `OPENCODE_CONFIG`, so the user's global config (MCP servers, agents, plugins) never loads; the workspace also gets `opencode.json` `{"mcp": {}}`. `XDG_DATA_HOME` is untouched, so local Console auth is reused. This is configuration, not a security boundary.

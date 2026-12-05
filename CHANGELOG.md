@@ -39,6 +39,7 @@ Every released version has its own section, newest first. Entries are thematic s
 - **`assignment.mjs`.** A directory without an installed workflow (`.agents/aidlc`) is refused with a message naming the fix, instead of creating stray folders.
 - **State lock.** A stale lock is taken over by rename, and a lock held by a dead process on the same machine expires at once.
 - **Evaluator suite 2.7.0.** Artifacts of tasks the agent creates are checked through task state.
+- **Low-tier evaluator runner.** `opencode-hy4-flash` (`opencode-go/hy4-flash`) replaces `opencode-beam`, whose model is no longer served; the loop documentation examples use the new model.
 
 ### Fixed
 - Markdown links in the dashboard can no longer carry script URLs.

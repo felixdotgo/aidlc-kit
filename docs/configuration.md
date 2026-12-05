@@ -123,7 +123,7 @@ Give the lead or any named worker its own model with an optional `model` next to
   "mode": "local",
   "lead": { "provider": "opencode", "model": "opencode-go/gpt-6-luna" },
   "workers": {
-    "worker-1": { "provider": "opencode", "model": "opencode-go/beam-free" },
+    "worker-1": { "provider": "opencode", "model": "opencode-go/hy4-flash" },
     "coder": { "provider": "codex", "model": "gpt-5.2-codex" },
     "reviewer": { "provider": "claude" }
   }

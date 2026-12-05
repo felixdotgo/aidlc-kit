@@ -63,7 +63,7 @@ Set `loop.mode` to `local` with a lead and workers, as shown in [Enable the loop
 "loop": {
   "mode": "local",
   "lead": { "provider": "opencode", "model": "opencode-go/gpt-6-luna" },
-  "workers": { "worker-1": { "provider": "opencode", "model": "opencode-go/beam-free" } }
+  "workers": { "worker-1": { "provider": "opencode", "model": "opencode-go/hy4-flash" } }
 }
 ```
 
