@@ -34,6 +34,8 @@ export const RETRY_MAX_WAIT_MS = 5000;
 export const RETRY_MAX_RETRIES = 3;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const MS_PER_SECOND = 1000;
+const FIRST_ATTEMPT_RETRIES = 0;
+const EXHAUSTED_BUDGET_MS = 0;
 const RETRY_AFTER_MS_PATTERN = /retry after (\d+) ms/i;
 const RETRY_AFTER_SECONDS_PATTERN = /^\d+$/;
 /** Tool error codes that mean "the request was not applied, send it again": a rate-limit refusal, and a rolled-back transaction. */
@@ -218,6 +220,9 @@ const retryWaitMs = (error) => {
   return Math.min(RETRY_MAX_WAIT_MS, wait);
 };
 
+/** The budget still unspent at this moment, counted from the first attempt (the first attempt gets all of `timeoutMs`). */
+const timeLeftMs = (timeoutMs, startedAt, now) => timeoutMs - (now() - startedAt);
+
 /**
  * Call one MCP tool over HTTP (JSON or text/event-stream response) and return its parsed JSON result.
  * Tool errors are thrown with `code` and `current` copied from the tool payload.
@@ -242,16 +247,20 @@ export const callTool = async ({
   if (profile.validateInput && invalid) throw new Error("MCP URL, token, and tool name are required");
   assertTokenTransportAllowed(url);
   const startedAt = now();
+  let refusal;
   for (let retries = 0; ; retries += 1) {
-    const remainingMs = timeoutMs - (now() - startedAt);
+    const attemptTimeoutMs = timeLeftMs(timeoutMs, startedAt, now);
+    // The wait itself may have overshot; an attempt is never started with an exhausted budget.
+    if (retries > FIRST_ATTEMPT_RETRIES && attemptTimeoutMs <= EXHAUSTED_BUDGET_MS) throw refusal;
     const id = randomUUID();
     try {
-      const response = await sendRequest({ url, token, name, args, timeoutMs: remainingMs, fetchImpl, id, profile });
+      const response = await sendRequest({ url, token, name, args, timeoutMs: attemptTimeoutMs, fetchImpl, id, profile });
       const message = await readMessage(response, id, profile);
       return readToolValue(message, profile);
     } catch (error) {
       const waitMs = retries < RETRY_MAX_RETRIES ? retryWaitMs(error) : undefined;
-      if (waitMs === undefined || waitMs >= remainingMs) throw error;
+      if (waitMs === undefined || waitMs >= timeLeftMs(timeoutMs, startedAt, now)) throw error;
+      refusal = error;
       await sleep(waitMs);
     }
   }

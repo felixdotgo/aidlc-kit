@@ -90,3 +90,118 @@ test("resolveMcpTimeoutMs reads AIDLC_MCP_TIMEOUT_MS with today's default and a 
     assert.throws(() => resolveMcpTimeoutMs({ AIDLC_MCP_TIMEOUT_MS: bad }), /AIDLC_MCP_TIMEOUT_MS must be an integer from 1000 to 600000/, bad);
   }
 });
+
+const RATE_LIMITED_CODE = "RATE_LIMITED";
+const UNAVAILABLE_CODE = "UNAVAILABLE";
+const SCHEDULING_SLACK_MS = 50;
+
+/** A fetch that spends `durationMs` of the injected clock, then refuses with a tool error carrying `code` and an optional retry hint. */
+const refusingFetch =
+  (clock: { advance: (ms: number) => void }, durationMs: number, code: string, hintMs: number | undefined, attempts: number[]) =>
+  async (_url: string, options: { body: string }) => {
+    const { id } = JSON.parse(options.body) as { id: unknown };
+    attempts.push(durationMs);
+    clock.advance(durationMs);
+    const message = hintMs === undefined ? "refused" : `refused, retry after ${hintMs} ms`;
+    return new Response(JSON.stringify(toolResult(id, { code, message }, true)), { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+const fakeClock = () => {
+  let time = 1_000_000;
+  return { now: () => time, advance: (ms: number) => (time += ms) };
+};
+
+const refusedCall = async (timeoutMs: number, durationMs: number, code: string, hintMs?: number) => {
+  const { callTool } = await loadModule();
+  const clock = fakeClock();
+  const startedAt = clock.now();
+  const attempts: number[] = [];
+  const sleep = async (ms: number) => {
+    clock.advance(ms);
+  };
+  const error = await callTool({
+    url: "http://localhost/mcp",
+    token: "t",
+    name: "state_get",
+    timeoutMs,
+    sleep,
+    now: clock.now,
+    fetchImpl: refusingFetch(clock, durationMs, code, hintMs, attempts)
+  }).then(
+    () => assert.fail("expected a rejection"),
+    (caught) => caught as Error & { code?: string }
+  );
+  return { error, attempts, elapsed: clock.now() - startedAt };
+};
+
+test("mcp client: a refused attempt that used up the budget ends with the refusal, not a RangeError (rate limited)", async () => {
+  const { error } = await refusedCall(1000, 300, RATE_LIMITED_CODE, 800);
+  assert.equal(error.code, RATE_LIMITED_CODE);
+  assert.match(error.message, /retry after 800 ms/);
+  assert.equal(error instanceof RangeError, false);
+});
+
+test("mcp client: two attempts of 9.6 s inside a 20 s budget end with the UNAVAILABLE refusal, not a RangeError", async () => {
+  const { error, attempts } = await refusedCall(20_000, 9600, UNAVAILABLE_CODE);
+  assert.equal(error.code, UNAVAILABLE_CODE);
+  assert.equal(error instanceof RangeError, false);
+  assert.ok(attempts.length >= 2);
+});
+
+test("mcp client: whatever the attempt durations, hints and budget, the refusal is thrown and the budget is respected", async () => {
+  const durations = [0, 1, 99, 300, 999, 1000, 4000, 9600, 25_000];
+  const hints = [undefined, 0, 1, 500, 800, 1000, 4999, 5000, 60_000];
+  const budgets = [1, 100, 1000, 1001, 5000, 20_000];
+  const codes = [RATE_LIMITED_CODE, UNAVAILABLE_CODE];
+  for (const durationMs of durations) {
+    for (const hintMs of hints) {
+      for (const timeoutMs of budgets) {
+        for (const code of codes) {
+          const { error, elapsed } = await refusedCall(timeoutMs, durationMs, code, hintMs);
+          const label = JSON.stringify({ durationMs, hintMs, timeoutMs, code });
+          assert.equal(error.code, code, label);
+          assert.equal(error instanceof RangeError, false, label);
+          assert.ok(elapsed <= timeoutMs + durationMs + SCHEDULING_SLACK_MS, `${label} elapsed ${elapsed}`);
+        }
+      }
+    }
+  }
+});
+
+test("mcp client: a wait that overshoots the budget ends with the refusal and never starts an attempt", async () => {
+  const { callTool } = await loadModule();
+  const clock = fakeClock();
+  const attempts: number[] = [];
+  const error = await callTool({
+    url: "http://localhost/mcp",
+    token: "t",
+    name: "state_get",
+    timeoutMs: 2000,
+    now: clock.now,
+    sleep: async (ms: number) => {
+      clock.advance(ms + 5000);
+    },
+    fetchImpl: refusingFetch(clock, 10, RATE_LIMITED_CODE, 100, attempts)
+  }).then(
+    () => assert.fail("expected a rejection"),
+    (caught) => caught as Error & { code?: string }
+  );
+  assert.equal(error.code, RATE_LIMITED_CODE);
+  assert.equal(attempts.length, 1);
+});
+
+test("mcp client: the first attempt gets the whole timeout", async () => {
+  const { callTool } = await loadModule();
+  const seen: number[] = [];
+  const realTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = ((ms: number) => {
+    seen.push(ms);
+    return realTimeout.call(AbortSignal, ms);
+  }) as typeof AbortSignal.timeout;
+  try {
+    await callTool({ url: "http://localhost/mcp", token: "t", name: "x", timeoutMs: 1234, fetchImpl: jsonFetch((id) => toolResult(id, {})) });
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+  assert.deepEqual(seen, [1234]);
+});
