@@ -1,6 +1,9 @@
 /**
  * Responsibility: the agentic memory registry (validation, load/save, selection by phase and area, promotion and retirement).
  */
+/** @typedef {import("./types.mjs").Lesson} Lesson */
+/** @typedef {import("./types.mjs").MemoryEntry} MemoryEntry */
+/** @typedef {import("./types.mjs").MemoryRegistry} MemoryRegistry */
 import { existsSync } from "node:fs";
 import { ID_PATTERN, PHASE, PHASES } from "../constants/index.mjs";
 import { assertNoSymlinkPath, writeProjection } from "../fs-safe.mjs";
@@ -19,7 +22,7 @@ const memoryPhases = [...PHASES.filter((phase) => phase !== PHASE.DONE), MEMORY_
 /** An empty registry document. */
 export const emptyMemoryRegistry = () => ({ schemaVersion: MEMORY_SCHEMA_VERSION, entries: [], retired: [] });
 
-const validateMemoryEntry = (entry) => {
+const validateMemoryEntry = (/** @type {MemoryEntry} */ entry) => {
   const invalid = !entry
     || !ID_PATTERN.test(entry.id)
     || !text(entry.summary)
@@ -27,7 +30,7 @@ const validateMemoryEntry = (entry) => {
     || invalidAreas(entry.areas)
     || !Array.isArray(entry.phases)
     || !entry.phases.length
-    || entry.phases.some((phase) => !memoryPhases.includes(phase))
+    || entry.phases.some((/** @type {string} */ phase) => !memoryPhases.includes(phase))
     || !Number.isInteger(entry.priority)
     || entry.priority < 0
     || entry.priority > MEMORY_PRIORITY_MAX
@@ -38,7 +41,11 @@ const validateMemoryEntry = (entry) => {
   if (invalid) throw new Error(`Invalid agentic memory entry: ${entry?.id ?? "unknown"}`);
 };
 
-/** Validate a registry document; returns it. */
+/**
+ * Validate a registry document; returns it.
+ * @param {any} value
+ * @returns {MemoryRegistry}
+ */
 export const validateMemoryRegistry = (value) => {
   const unsupported = !value
     || typeof value !== "object"
@@ -64,34 +71,39 @@ export const validateMemoryRegistry = (value) => {
 };
 
 /** Load the registry of a project (empty when none exists). */
-export const loadMemoryRegistry = (root) => {
+export const loadMemoryRegistry = (/** @type {string} */ root) => {
   assertNoSymlinkPath(root, MEMORY_REGISTRY_REL);
   const path = memoryRegistryPath(root);
   return existsSync(path) ? validateMemoryRegistry(parseJsonFile(path, MEMORY_REGISTRY_LABEL)) : emptyMemoryRegistry();
 };
 
 /** Validate and write the registry. */
-export const saveMemoryRegistry = (root, registry) => {
+export const saveMemoryRegistry = (/** @type {string} */ root, /** @type {MemoryRegistry} */ registry) => {
   const normalized = validateMemoryRegistry(registry);
   assertNoSymlinkPath(root, MEMORY_REGISTRY_REL);
   writeProjection(memoryRegistryPath(root), `${JSON.stringify(normalized, null, 2)}\n`);
 };
 
-const entryLine = (entry) => {
+const entryLine = (/** @type {MemoryEntry} */ entry) => {
   return `- ${entry.id} — ${entry.summary} — guidance: ${entry.guidance} — source: ${entry.sourceTaskId}/${entry.sourceLessonId}\n`;
 };
 
-const byPriority = (left, right) => right.priority - left.priority || left.id.localeCompare(right.id);
+const byPriority = (/** @type {MemoryEntry} */ left, /** @type {MemoryEntry} */ right) => right.priority - left.priority || left.id.localeCompare(right.id);
 
 /** Select the entries relevant to `areas` and `phase`, highest priority first, within `maxChars` of rendered text. */
-export const selectAgenticMemory = (registry, areas, phase, maxChars) => {
+export const selectAgenticMemory = (
+  /** @type {MemoryRegistry} */ registry,
+  /** @type {string[]} */ areas,
+  /** @type {string} */ phase,
+  /** @type {number} */ maxChars
+) => {
   const scoped = new Set(areas.map((area) => area.toLocaleLowerCase()));
   let used = 0;
   return registry.entries
-    .filter((entry) => entry.phases.includes(MEMORY_WILDCARD) || entry.phases.includes(phase))
-    .filter((entry) => entry.areas.includes(MEMORY_WILDCARD) || entry.areas.some((area) => scoped.has(area.toLocaleLowerCase())))
+    .filter((/** @type {MemoryEntry} */ entry) => entry.phases.includes(MEMORY_WILDCARD) || entry.phases.includes(phase))
+    .filter((/** @type {MemoryEntry} */ entry) => entry.areas.includes(MEMORY_WILDCARD) || entry.areas.some((area) => scoped.has(area.toLocaleLowerCase())))
     .sort(byPriority)
-    .filter((entry) => {
+    .filter((/** @type {MemoryEntry} */ entry) => {
       const size = entryLine(entry).length;
       if (used + size > maxChars) return false;
       used += size;
@@ -100,10 +112,10 @@ export const selectAgenticMemory = (registry, areas, phase, maxChars) => {
 };
 
 /** Promote an approved lesson into the registry; an identical repeat returns the existing entry. */
-export const promoteAgenticMemory = (root, entry) => {
+export const promoteAgenticMemory = (/** @type {string} */ root, /** @type {MemoryEntry} */ entry) => {
   validateMemoryEntry(entry);
   const source = loadTask(root, entry.sourceTaskId, loadState(root));
-  if (!source?.lessons?.some((lesson) => lesson.id === entry.sourceLessonId)) {
+  if (!source?.lessons?.some((/** @type {Lesson} */ lesson) => lesson.id === entry.sourceLessonId)) {
     throw new Error(`Agentic memory source lesson is missing: ${entry.sourceTaskId}/${entry.sourceLessonId}`);
   }
   const registry = loadMemoryRegistry(root);
@@ -120,16 +132,25 @@ export const promoteAgenticMemory = (root, entry) => {
 };
 
 /** Retire an active entry with an audited reason; returns the retired entry. */
-export const retireAgenticMemory = (root, id, reason, retiredBy, retiredAt = new Date().toISOString()) => {
+export const retireAgenticMemory = (
+  /** @type {string} */ root,
+  /** @type {string} */ id,
+  /** @type {string} */ reason,
+  /** @type {string} */ retiredBy,
+  retiredAt = new Date().toISOString()
+) => {
   if (!text(reason) || !text(retiredBy) || !iso(retiredAt)) {
     throw new Error("Retiring agentic memory requires a reason, approver, and valid timestamp");
   }
   const registry = loadMemoryRegistry(root);
-  const index = registry.entries.findIndex((entry) => entry.id === id);
+  const index = registry.entries.findIndex((/** @type {MemoryEntry} */ entry) => entry.id === id);
   if (index < 0) throw new Error(`Unknown active agentic memory entry: ${id}`);
   const [entry] = registry.entries.splice(index, 1);
   registry.retired.push({ ...entry, retiredBy, retiredAt, reason });
-  registry.retired.sort((left, right) => right.retiredAt.localeCompare(left.retiredAt) || left.id.localeCompare(right.id));
+  registry.retired.sort((
+    /** @type {MemoryEntry} */ left,
+    /** @type {MemoryEntry} */ right
+  ) => /** @type {string} */ (right.retiredAt).localeCompare(/** @type {string} */ (left.retiredAt)) || left.id.localeCompare(right.id));
   saveMemoryRegistry(root, registry);
   return entry;
 };

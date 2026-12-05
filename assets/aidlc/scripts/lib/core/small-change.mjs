@@ -4,6 +4,7 @@
  * config directly and fails closed. It is the only core module that runs git: read-only `git` queries with argument
  * arrays and a timeout, only for a small-track task (at `task create --small` and at Review implementation).
  */
+/** @typedef {import("./types.mjs").Task} Task */
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -31,11 +32,11 @@ const NUL = "\0";
 /** The small-change config a project gets when the key is absent, unreadable or invalid. */
 export const DISABLED_SMALL_CHANGE = Object.freeze({ enabled: false, maxFiles: SMALL_CHANGE_MAX_FILES.DEFAULT });
 
-const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-const diagnostic = (level, code, message) => ({ level, code, message });
+const isPlainObject = (/** @type {any} */ value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const diagnostic = (/** @type {string} */ level, /** @type {string} */ code, /** @type {string} */ message) => ({ level, code, message });
 
 /** Validate and normalize `config.smallChange`; `undefined` is the disabled default. Throws on an invalid value. */
-export const parseSmallChangeConfig = (value) => {
+export const parseSmallChangeConfig = (/** @type {any} */ value) => {
   if (value === undefined) return { ...DISABLED_SMALL_CHANGE };
   if (!isPlainObject(value) || Object.keys(value).some((key) => !SMALL_CHANGE_KEYS.includes(key))) {
     throw new Error(`config.smallChange must be an object with only ${SMALL_CHANGE_KEYS.join(" and ")}`);
@@ -49,7 +50,7 @@ export const parseSmallChangeConfig = (value) => {
 };
 
 /** The project's small-change config; a missing, corrupt or invalid config reads as disabled (fail closed). */
-export const readSmallChangeConfig = (root) => {
+export const readSmallChangeConfig = (/** @type {string} */ root) => {
   if (root === undefined) return { ...DISABLED_SMALL_CHANGE };
   try {
     const path = projectConfigPath(root);
@@ -64,10 +65,10 @@ export const readSmallChangeConfig = (root) => {
 const isFleetAuthority = (env = process.env) => Boolean(env[ENV.AIDLC_FLEET_URL]) || env[ENV.MCP_FLEET_ENABLED] === FLEET_ENABLED_FLAG;
 
 /** True for a task on the small track. */
-export const isSmallTrack = (task) => task?.track === TASK_TRACK.SMALL;
+export const isSmallTrack = (/** @type {Task} */ task) => task?.track === TASK_TRACK.SMALL;
 
 /** Reasons a task with `risk` may not be (or stay) on the small track in `root`; empty when it may. */
-export const smallTrackIneligibility = (root, risk) => {
+export const smallTrackIneligibility = (/** @type {string} */ root, /** @type {string} */ risk) => {
   const reasons = [];
   if (!readSmallChangeConfig(root).enabled) reasons.push("smallChange.enabled is not true in .agents/config.json");
   if (isFleetAuthority()) reasons.push("the lifecycle authority is fleet, and the small track is local-only");
@@ -79,23 +80,23 @@ export const smallTrackIneligibility = (root, risk) => {
  * True when the local loop owns the task (an intake or loop run record exists). Any doubt counts as owned, which only
  * ever falls back to the standard two-gate handling.
  */
-export const isLoopOwnedTask = (root, id) => {
+export const isLoopOwnedTask = (/** @type {string} */ root, /** @type {string} */ id) => {
   if (root === undefined) return false;
   return LOOP_OWNERSHIP_FILES.some((name) => {
     try {
       lstatSync(taskRuntimeFilePath(root, id, name));
       return true;
     } catch (error) {
-      return error?.code !== "ENOENT";
+      return /** @type {NodeJS.ErrnoException} */ (error)?.code !== "ENOENT";
     }
   });
 };
 
 /** True when approving Confirm requirements also records Approve plan: a small-track task the loop does not own. */
-export const combinedConfirmationApplies = (root, task) => isSmallTrack(task) && !isLoopOwnedTask(root, task.id);
+export const combinedConfirmationApplies = (/** @type {string} */ root, /** @type {Task} */ task) => isSmallTrack(task) && !isLoopOwnedTask(root, task.id);
 
 /** Extra Confirm requirements diagnostics of a small-track task, except the plan checks the caller adds. */
-export const smallTrackConfirmDiagnostics = (root, task) => {
+export const smallTrackConfirmDiagnostics = (/** @type {string} */ root, /** @type {Task} */ task) => {
   if (isLoopOwnedTask(root, task.id)) {
     return [diagnostic(
       DIAGNOSTIC_LEVEL.WARN,
@@ -118,24 +119,24 @@ export const smallTrackConfirmDiagnostics = (root, task) => {
   )];
 };
 
-const firstLine = (error) => (error instanceof Error ? error.message : String(error)).split("\n")[0];
+const firstLine = (/** @type {unknown} */ error) => (error instanceof Error ? error.message : String(error)).split("\n")[0];
 
-const nulList = (output) => String(output).split(NUL).filter(Boolean);
+const nulList = (/** @type {unknown} */ output) => String(output).split(NUL).filter(Boolean);
 
-const git = (root, args) => execFileSync("git", args, {
+const git = (/** @type {string} */ root, /** @type {string[]} */ args) => execFileSync("git", args, {
   cwd: resolve(root), shell: false, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8"
 });
 
-const isIgnoredPath = (path) => SMALL_CHANGE_IGNORED_PREFIXES.some((prefix) => path.startsWith(prefix));
+const isIgnoredPath = (/** @type {string} */ path) => SMALL_CHANGE_IGNORED_PREFIXES.some((prefix) => path.startsWith(prefix));
 
 /** True when a small change may not touch `path`: an exact forbidden prefix, or a migration directory (any letter case). */
-export const isSmallChangeForbiddenPath = (path) => {
+export const isSmallChangeForbiddenPath = (/** @type {string} */ path) => {
   const directories = path.split(PATH_SEPARATOR).slice(0, -1);
   return SMALL_CHANGE_FORBIDDEN_PREFIXES.some((prefix) => path.startsWith(prefix))
     || directories.some((segment) => SMALL_CHANGE_MIGRATION_SEGMENTS.includes(segment.toLowerCase()));
 };
 
-const assertDiffInputs = (root, baseCommit) => {
+const assertDiffInputs = (/** @type {string} */ root, /** @type {string} */ baseCommit) => {
   if (root === undefined) throw new Error("no project root");
   if (typeof baseCommit !== "string" || !COMMIT_PATTERN.test(baseCommit)) throw new Error("the task has no baseCommit");
 };
@@ -145,7 +146,7 @@ const assertDiffInputs = (root, baseCommit) => {
  * non-ignored files), excluding lifecycle data; throws when git cannot tell. Changes outside `root` (when it is a
  * subdirectory of the repository) and inside submodules are not seen.
  */
-export const smallChangePaths = (root, baseCommit) => {
+export const smallChangePaths = (/** @type {string} */ root, /** @type {string} */ baseCommit) => {
   assertDiffInputs(root, baseCommit);
   const tracked = nulList(git(root, ["diff", "--name-only", "-z", "--no-renames", "--relative", baseCommit, "--"]));
   const untracked = nulList(git(root, ["ls-files", "--others", "--exclude-standard", "-z"]));
@@ -157,21 +158,25 @@ export const IGNORED_LISTING_PATHSPEC = Object.freeze([
   ...SMALL_CHANGE_FORBIDDEN_PREFIXES, ...SMALL_CHANGE_LOCAL_PATHS.map((path) => `${GIT_PATHSPEC_EXCLUDE}${path}`)
 ]);
 
-const modifiedAfter = (root, path, since) => lstatSync(join(resolve(root), path)).mtimeMs > since;
+const modifiedAfter = (
+  /** @type {string} */ root,
+  /** @type {string} */ path,
+  /** @type {number} */ since
+) => lstatSync(join(resolve(root), path)).mtimeMs > since;
 
 /**
  * Gitignored files under the protected prefixes, except local data (`SMALL_CHANGE_LOCAL_PATHS`), modified after `since`
  * (an ISO timestamp). git cannot diff ignored files, so this is an mtime heuristic: a file counts as changed when its own mtime (lstat,
  * symlinks not followed) is later than `since`. Throws on any error, so callers fail closed.
  */
-export const changedIgnoredProtectedPaths = (root, since) => {
+export const changedIgnoredProtectedPaths = (/** @type {string} */ root, /** @type {string} */ since) => {
   const sinceMs = Date.parse(since);
   if (!Number.isFinite(sinceMs)) throw new Error("the task has no valid createdAt");
   const ignored = nulList(git(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ...IGNORED_LISTING_PATHSPEC]));
   return ignored.filter((path) => !isIgnoredPath(path) && modifiedAfter(root, path, sinceMs)).sort();
 };
 
-const resolvesToCommit = (root, baseCommit) => {
+const resolvesToCommit = (/** @type {string} */ root, /** @type {string} */ baseCommit) => {
   try {
     git(root, ["cat-file", "-e", `${baseCommit}${COMMIT_PEEL}`]);
     return true;
@@ -185,7 +190,7 @@ const resolvesToCommit = (root, baseCommit) => {
  * must resolve and the working tree must equal it outside lifecycle data, so every change seen at Review implementation
  * belongs to the task.
  */
-export const smallTrackCreationBlockers = (root, baseCommit) => {
+export const smallTrackCreationBlockers = (/** @type {string} */ root, /** @type {string} */ baseCommit) => {
   if (root === undefined || typeof baseCommit !== "string" || !COMMIT_PATTERN.test(baseCommit)) {
     return ["the project has no base commit (not a git repository, or no commits yet)"];
   }
@@ -202,7 +207,7 @@ export const smallTrackCreationBlockers = (root, baseCommit) => {
   return [`the working tree is not clean outside ${SMALL_CHANGE_IGNORED_PREFIXES.join(", ")} (${shown}${more}); commit or stash first`];
 };
 
-const exceeded = (task, problem) => diagnostic(
+const exceeded = (/** @type {Task} */ task, /** @type {string} */ problem) => diagnostic(
   DIAGNOSTIC_LEVEL.ERROR,
   DIAGNOSTIC_CODE.SMALL_CHANGE_EXCEEDED,
   `The change outgrew the small track: ${problem}. Record a handoff (task handoff ${task.id} --kind structural_change ...) and run `
@@ -210,10 +215,10 @@ const exceeded = (task, problem) => diagnostic(
 );
 
 /** Review implementation guard of a small-track task: the diff since `baseCommit` must stay small and off protected paths. */
-export const smallChangeExceededDiagnostics = (root, task) => {
+export const smallChangeExceededDiagnostics = (/** @type {string} */ root, /** @type {Task} */ task) => {
   let paths;
   try {
-    paths = [...new Set([...smallChangePaths(root, task.baseCommit), ...changedIgnoredProtectedPaths(root, task.createdAt)])].sort();
+    paths = [...new Set([...smallChangePaths(root, /** @type {string} */ (task.baseCommit)), ...changedIgnoredProtectedPaths(root, task.createdAt)])].sort();
   } catch (error) {
     return [exceeded(task, `the change since the base commit cannot be computed (${firstLine(error)})`)];
   }

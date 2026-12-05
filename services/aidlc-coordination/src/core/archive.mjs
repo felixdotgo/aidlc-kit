@@ -1,16 +1,17 @@
 /**
  * Responsibility: archive record location, serialized record content and the catalog summary of a terminal task.
  */
+/** @typedef {import("./types.mjs").Task} Task */
 import { digest } from "./shared.mjs";
 
 /** Project-relative path of the archived record of a task. */
-export const archiveRecordPath = (id) => `.agents/data/state/archive/${id}.json`;
+export const archiveRecordPath = (/** @type {string} */ id) => `.agents/data/state/archive/${id}.json`;
 
 /** Canonical serialized form of a task record (the bytes that are digested). */
-export const taskRecordContent = (task) => `${JSON.stringify(task, null, 2)}\n`;
+export const taskRecordContent = (/** @type {Task} */ task) => `${JSON.stringify(task, null, 2)}\n`;
 
 /** Catalog summary of a terminal task; `content` is its serialized record. */
-export const archivedSummary = (task, content = taskRecordContent(task)) => ({
+export const archivedSummary = (/** @type {Task} */ task, content = taskRecordContent(task)) => ({
   id: task.id,
   title: task.title,
   type: task.type,

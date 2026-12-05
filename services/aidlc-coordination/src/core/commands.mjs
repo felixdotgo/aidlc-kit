@@ -94,7 +94,9 @@ export const commandDescriptor = (op, taskId, args = {}) => ({ op, taskId, args 
 const SHELL_ACTIVE_CHARACTER = /[\s\u0000-\u001f\u007f|&;<>()$`\\"'*?[\]]/u;
 const SHELL_BRACE_LIST = /\{[^{}]*(?:,|\.\.)[^{}]*\}/;
 const SHELL_ACTIVE_FIRST_CHARACTER = /^[#~]/;
-const needsQuoting = (word) => word === "" || SHELL_ACTIVE_CHARACTER.test(word) || SHELL_BRACE_LIST.test(word) || SHELL_ACTIVE_FIRST_CHARACTER.test(word);
+const needsQuoting = (
+  /** @type {string} */ word
+) => word === "" || SHELL_ACTIVE_CHARACTER.test(word) || SHELL_BRACE_LIST.test(word) || SHELL_ACTIVE_FIRST_CHARACTER.test(word);
 
 /**
  * Characters a POSIX shell still expands inside double quotes once `JSON.stringify` has escaped `"` and `\`.
@@ -106,35 +108,35 @@ const SINGLE_QUOTE = "'";
 /** A single quote inside a single-quoted shell word: close the quote, add an escaped quote, reopen. */
 const ESCAPED_SINGLE_QUOTE = `'\\''`;
 /** Placeholders are shown as written (`<reason>`): the reader replaces them before running the command. */
-const PLACEHOLDER_VALUES = new Set(Object.values(COMMAND_PLACEHOLDER));
+const PLACEHOLDER_VALUES = /** @type {Set<string>} */ (new Set(Object.values(COMMAND_PLACEHOLDER)));
 /** Argument that names a build item; it is recorded data, so it is never treated as a placeholder. */
 const ITEM_ARGUMENT = "itemId";
 
-const singleQuoted = (value) => `${SINGLE_QUOTE}${value.replaceAll(SINGLE_QUOTE, ESCAPED_SINGLE_QUOTE)}${SINGLE_QUOTE}`;
+const singleQuoted = (/** @type {any} */ value) => `${SINGLE_QUOTE}${value.replaceAll(SINGLE_QUOTE, ESCAPED_SINGLE_QUOTE)}${SINGLE_QUOTE}`;
 
 /**
  * One shell word for `value`. A value the shell would pass through untouched is written as is, so commands that
  * already worked are unchanged; anything else is single-quoted, which stops the shell from interpreting it.
  */
-const shellWord = (value, { placeholderAllowed = true } = {}) => {
+const shellWord = (/** @type {any} */ value, { placeholderAllowed = true } = {}) => {
   const word = String(value);
   if (!needsQuoting(word) || (placeholderAllowed && PLACEHOLDER_VALUES.has(word))) return word;
   return singleQuoted(word);
 };
 
 /** A filesystem path as one shell word: double-quoted as before unless it holds a character double quotes do not neutralise. */
-const shellPath = (path) => DOUBLE_QUOTE_UNSAFE.test(path) ? singleQuoted(path) : JSON.stringify(path);
+const shellPath = (/** @type {string} */ path) => DOUBLE_QUOTE_UNSAFE.test(path) ? singleQuoted(path) : JSON.stringify(path);
 
-const scriptPrefix = (scriptName, root) => root === undefined
+const scriptPrefix = (/** @type {string} */ scriptName, /** @type {string | undefined} */ root) => root === undefined
   ? `node ${SCRIPTS_DIR}/${scriptName}`
   : `node ${shellPath(join(resolve(root), SCRIPTS_DIR, scriptName))}`;
 
-const flagText = (shape, args) => shape.flags
+const flagText = (/** @type {{ flags: string[][] }} */ shape, /** @type {Record<string, string>} */ args) => shape.flags
   .filter(([key]) => args[key] !== undefined)
   .map(([key, flag]) => ` ${flag} ${shellWord(args[key], { placeholderAllowed: key !== ITEM_ARGUMENT })}`)
   .join("");
 
-const rootSuffix = (root) => root === undefined ? "" : ` --root ${shellPath(resolve(root))}`;
+const rootSuffix = (/** @type {string | undefined} */ root) => root === undefined ? "" : ` --root ${shellPath(resolve(root))}`;
 
 /**
  * Format a descriptor as a local CLI command; `root` qualifies the script path and adds `--root`.
@@ -143,7 +145,7 @@ const rootSuffix = (root) => root === undefined ? "" : ` --root ${shellPath(reso
  * @returns {string}
  */
 export const formatCommand = (descriptor, { root } = {}) => {
-  const shape = COMMAND_SHAPE[descriptor.op];
+  const shape = /** @type {Record<string, { script: string, words: string, flags: string[][] }>} */ (COMMAND_SHAPE)[descriptor.op];
   return `${scriptPrefix(shape.script, root)}${shape.words} ${shellWord(descriptor.taskId)}${flagText(shape, descriptor.args)}${rootSuffix(root)}`;
 };
 
@@ -154,15 +156,15 @@ export const formatCommand = (descriptor, { root } = {}) => {
  * @returns {string}
  */
 export const formatRemoteCommand = (descriptor, { root } = {}) => {
-  const shape = COMMAND_SHAPE[descriptor.op];
-  const remote = REMOTE_SCRIPT_MAP[shape.script];
+  const shape = /** @type {Record<string, { script: string, words: string, flags: string[][] }>} */ (COMMAND_SHAPE)[descriptor.op];
+  const remote = /** @type {Record<string, { script: string, suffix: string }>} */ (REMOTE_SCRIPT_MAP)[shape.script];
   return `${scriptPrefix(remote.script, root)}${remote.suffix}${shape.words} ${shellWord(descriptor.taskId)}${flagText(shape, descriptor.args)}`;
 };
 
-const escapeForRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const escapeForRegExp = (/** @type {any} */ value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** A script path as `formatCommand` writes it: double-quoted, single-quoted (see `shellPath`), or bare. */
-const localScriptPattern = (scriptName) => new RegExp(
+const localScriptPattern = (/** @type {string} */ scriptName) => new RegExp(
   `node (?:"([^"]*\\/)${escapeForRegExp(scriptName)}"|'((?:[^']|'\\\\'')*\\/)${escapeForRegExp(scriptName)}'|([^\\s"']*\\/)${escapeForRegExp(scriptName)})`,
   "g"
 );

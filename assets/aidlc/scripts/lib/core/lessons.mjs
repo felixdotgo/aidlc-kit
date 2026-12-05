@@ -1,6 +1,9 @@
 /**
  * Responsibility: recording lessons and lesson dispositions on a task, and the lesson index (rebuild and search).
  */
+/** @typedef {import("./types.mjs").Lesson} Lesson */
+/** @typedef {import("./types.mjs").Task} Task */
+/** @typedef {import("./types.mjs").State} State */
 import { existsSync } from "node:fs";
 import { LESSON_DISPOSITION, PHASE, TASK_STATUS } from "../constants/index.mjs";
 import { assertNoSymlinkPath, writeProjection } from "../fs-safe.mjs";
@@ -18,13 +21,13 @@ const LESSON_INDEX_SCHEMA_VERSION = 1;
 const LESSON_INDEX_LABEL = "Lesson index";
 const LESSON_INDEX_RECOVERY = "run state.mjs lesson rebuild";
 
-const withoutRecordedAt = (item) => {
+const withoutRecordedAt = (/** @type {Lesson} */ item) => {
   const { recordedAt, ...rest } = item;
   return rest;
 };
 
 /** Record a lesson on an active wrap-phase task; an identical repeat returns the existing lesson. */
-export const recordLesson = (task, lesson, recordedAt = new Date().toISOString()) => {
+export const recordLesson = (/** @type {Task} */ task, /** @type {Lesson} */ lesson, recordedAt = new Date().toISOString()) => {
   if (task.phase !== PHASE.WRAP || task.status !== TASK_STATUS.ACTIVE) {
     throw new Error(`Lessons can only be recorded during active wrap: ${task.id}`);
   }
@@ -43,7 +46,12 @@ export const recordLesson = (task, lesson, recordedAt = new Date().toISOString()
 };
 
 /** Record an explicit "no lessons" disposition on an active wrap-phase task. */
-export const recordNoLessons = (task, reason, source, recordedAt = new Date().toISOString()) => {
+export const recordNoLessons = (
+  /** @type {Task} */ task,
+  /** @type {string} */ reason,
+  /** @type {string} */ source,
+  recordedAt = new Date().toISOString()
+) => {
   if (task.phase !== PHASE.WRAP || task.status !== TASK_STATUS.ACTIVE) {
     throw new Error(`Lesson disposition can only be recorded during active wrap: ${task.id}`);
   }
@@ -53,7 +61,7 @@ export const recordNoLessons = (task, reason, source, recordedAt = new Date().to
   task.updatedAt = recordedAt;
 };
 
-const lessonEntry = (lesson) => ({
+const lessonEntry = (/** @type {Lesson} */ lesson) => ({
   id: lesson.id,
   taskId: lesson.taskId,
   areas: lesson.areas,
@@ -64,7 +72,7 @@ const lessonEntry = (lesson) => ({
 });
 
 /** Freshness digest of the lessons held by a state (active lessons plus archive summaries). */
-export const lessonStateDigest = (state) => {
+export const lessonStateDigest = (/** @type {State} */ state) => {
   const active = Object.values(state.tasks)
     .flatMap((task) => task.lessons ?? [])
     .sort((a, b) => `${a.taskId}:${a.id}`.localeCompare(`${b.taskId}:${b.id}`));
@@ -75,7 +83,7 @@ export const lessonStateDigest = (state) => {
 };
 
 /** Build a lesson index document from lesson records. */
-export const createLessonIndex = (lessons, sourceDigest) => ({
+export const createLessonIndex = (/** @type {Lesson[]} */ lessons, /** @type {string} */ sourceDigest) => ({
   schemaVersion: LESSON_INDEX_SCHEMA_VERSION,
   sourceDigest: sourceDigest ?? digest(JSON.stringify(lessons)),
   lessons: lessons
@@ -83,26 +91,26 @@ export const createLessonIndex = (lessons, sourceDigest) => ({
     .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt) || a.taskId.localeCompare(b.taskId) || a.id.localeCompare(b.id))
 });
 
-const allLessons = (root, state) => [
+const allLessons = (/** @type {string} */ root, /** @type {State} */ state) => [
   ...Object.values(state.tasks).flatMap((task) => task.lessons ?? []),
   ...Object.keys(state.archive ?? {}).flatMap((id) => loadTask(root, id, state)?.lessons ?? [])
 ];
 
 /** Rebuild and write the lesson index from every active and archived task; returns the index. */
-export const rebuildLessonIndex = (root, state = loadState(root)) => {
+export const rebuildLessonIndex = (/** @type {string} */ root, state = loadState(root)) => {
   const index = createLessonIndex(allLessons(root, state), lessonStateDigest(state));
   assertNoSymlinkPath(root, LESSON_INDEX_REL);
   writeProjection(lessonIndexPath(root), `${JSON.stringify(index, null, 2)}\n`);
   return index;
 };
 
-const stateHasLessons = (state) => {
+const stateHasLessons = (/** @type {State} */ state) => {
   return Object.values(state.tasks).some((task) => Boolean(task.lessons?.length))
     || Object.values(state.archive ?? {}).some((task) => task.lessonCount > 0);
 };
 
 /** Read the lesson index and verify it is current; returns undefined when no index exists and no lessons are recorded. */
-const readFreshLessonIndex = (root, state) => {
+const readFreshLessonIndex = (/** @type {string} */ root, /** @type {State} */ state) => {
   const path = lessonIndexPath(root);
   assertNoSymlinkPath(root, LESSON_INDEX_REL);
   if (!existsSync(path)) {
@@ -118,11 +126,11 @@ const readFreshLessonIndex = (root, state) => {
 };
 
 /** Rank index lessons by query-token and area matches; pure. Lessons with no match are dropped unless nothing was asked. */
-export const rankLessons = (lessons, query, areas, limit) => {
+export const rankLessons = (/** @type {Lesson[]} */ lessons, /** @type {string} */ query, /** @type {string[]} */ areas, /** @type {number} */ limit) => {
   const queryTokens = tokens(query);
   const areaSet = new Set(areas.map((area) => area.toLocaleLowerCase()));
   return lessons
-    .map((item) => {
+    .map((/** @type {Lesson} */ item) => {
       const haystack = new Set(tokens(`${item.summary} ${item.prevention} ${item.taskId} ${item.areas.join(" ")}`));
       const areaScore = item.areas.some((area) => areaSet.has(area.toLocaleLowerCase())) ? AREA_MATCH_SCORE : 0;
       const tokenScore = queryTokens.filter((token) => haystack.has(token)).length;
@@ -135,7 +143,13 @@ export const rankLessons = (lessons, query, areas, limit) => {
 };
 
 /** Search the lesson index; throws when the index is missing or stale while lessons exist. */
-export const searchLessons = (root, state, query, areas = [], limit = LESSON_SEARCH_DEFAULT_LIMIT) => {
+export const searchLessons = (
+  /** @type {string} */ root,
+  /** @type {State} */ state,
+  /** @type {string} */ query,
+  /** @type {string[]} */ areas = [],
+  limit = LESSON_SEARCH_DEFAULT_LIMIT
+) => {
   const index = readFreshLessonIndex(root, state);
   return index === undefined ? [] : rankLessons(index.lessons, query, areas, limit);
 };

@@ -3,6 +3,9 @@
  * `loopPartitionStrict` is the only function here that reads the environment and the project config (the small-change
  * track in `small-change.mjs` reads them too).
  */
+/** @typedef {import("./types.mjs").Worker} Worker */
+/** @typedef {import("./types.mjs").TaskItem} TaskItem */
+/** @typedef {import("./types.mjs").Task} Task */
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import {
@@ -20,15 +23,15 @@ export const DEFER_REASON = Object.freeze({
   NO_ELIGIBLE_WORKER: "no eligible worker"
 });
 
-const hasDuplicates = (list) => new Set(list).size !== list.length;
+const hasDuplicates = (/** @type {readonly unknown[]} */ list) => new Set(list).size !== list.length;
 
-const invalidDependsOn = (dependsOn) => {
+const invalidDependsOn = (/** @type {unknown} */ dependsOn) => {
   return !Array.isArray(dependsOn)
     || hasDuplicates(dependsOn)
     || dependsOn.some((dep) => typeof dep !== "string" || !dep);
 };
 
-const invalidOwnedPath = (path) => {
+const invalidOwnedPath = (/** @type {string} */ path) => {
   return typeof path !== "string"
     || !path
     || isAbsolute(path)
@@ -38,12 +41,12 @@ const invalidOwnedPath = (path) => {
     || path.split("/").includes("..");
 };
 
-const invalidOwnedPaths = (ownedPaths) => {
+const invalidOwnedPaths = (/** @type {unknown} */ ownedPaths) => {
   return !Array.isArray(ownedPaths) || hasDuplicates(ownedPaths) || ownedPaths.some(invalidOwnedPath);
 };
 
 /** True when `tags` is not a list of at most `WORKER_TAGS_MAX` distinct ID-shaped worker tags. */
-export const invalidWorkerTags = (tags) => {
+export const invalidWorkerTags = (/** @type {unknown} */ tags) => {
   return !Array.isArray(tags)
     || tags.length > WORKER_TAGS_MAX
     || hasDuplicates(tags)
@@ -51,7 +54,7 @@ export const invalidWorkerTags = (tags) => {
 };
 
 /** Reject an item whose declared dependencies, owned paths or required worker tags are malformed. */
-const assertItemDeclarations = (task, item) => {
+const assertItemDeclarations = (/** @type {Task} */ task, /** @type {TaskItem} */ item) => {
   if (item.dependsOn !== undefined && invalidDependsOn(item.dependsOn)) {
     throw new Error(`Invalid execution dependencies: ${task.id}/${item.id}`);
   }
@@ -64,12 +67,12 @@ const assertItemDeclarations = (task, item) => {
 };
 
 /** Dependency-ready and blocked open items of a task; throws on duplicates, cycles and unknown dependencies. */
-export const readyTaskItems = (task) => {
+export const readyTaskItems = (/** @type {Task} */ task) => {
   const byId = new Map(task.tasks.map((item) => [item.id, item]));
   if (byId.size !== task.tasks.length) throw new Error(`Duplicate execution item: ${task.id}`);
   const visiting = new Set();
   const visited = new Set();
-  const visit = (id) => {
+  const visit = (/** @type {string} */ id) => {
     if (visiting.has(id)) throw new Error(`Cyclic execution dependency: ${task.id}/${id}`);
     if (visited.has(id)) return;
     visiting.add(id);
@@ -100,22 +103,22 @@ export const readyTaskItems = (task) => {
 
 /* Parallel work partition: owned paths overlap by path segment (`a` overlaps `a/b`, not `ab`).
  * Two open items can run concurrently unless one is a direct or transitive dependency of the other. */
-const ownedPathKey = (path) => String(path).replace(/\/+$/, "");
+const ownedPathKey = (/** @type {string} */ path) => String(path).replace(/\/+$/, "");
 
 /** True when two owned paths are equal or one contains the other by path segment. */
-export const pathOverlaps = (left, right) => {
+export const pathOverlaps = (/** @type {string} */ left, /** @type {string} */ right) => {
   const a = ownedPathKey(left);
   const b = ownedPathKey(right);
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 };
 
 /** True when any path of `left` overlaps any path of `right`. */
-export const pathsOverlap = (left = [], right = []) => left.some((a) => right.some((b) => pathOverlaps(a, b)));
+export const pathsOverlap = (/** @type {string[]} */ left = [], /** @type {string[]} */ right = []) => left.some((a) => right.some((b) => pathOverlaps(a, b)));
 
-const itemAncestors = (task) => {
+const itemAncestors = (/** @type {Task} */ task) => {
   const byId = new Map(task.tasks.map((item) => [item.id, item]));
   const memo = new Map();
-  const walk = (id, trail = new Set()) => {
+  const walk = (/** @type {string} */ id, trail = new Set()) => {
     if (memo.has(id)) return memo.get(id);
     const found = new Set();
     if (trail.has(id)) return found;
@@ -129,11 +132,14 @@ const itemAncestors = (task) => {
     memo.set(id, found);
     return found;
   };
-  return (id) => walk(id);
+  return (/** @type {string} */ id) => walk(id);
 };
 
-/** Pairs of open items that may run concurrently (neither depends on the other). */
-export const concurrentItemPairs = (task) => {
+/**
+ * Pairs of open items that may run concurrently (neither depends on the other).
+ * @returns {TaskItem[][]}
+ */
+export const concurrentItemPairs = (/** @type {Task} */ task) => {
   const open = task.tasks.filter((item) => !SETTLED_ITEM_STATUSES.includes(item.status));
   const ancestors = itemAncestors(task);
   const pairs = [];
@@ -148,7 +154,7 @@ export const concurrentItemPairs = (task) => {
 };
 
 /** Approve-plan partition check. `strict` (enabled loop) makes findings ERRORs; otherwise WARNs. */
-export const partitionDiagnostics = (task, { strict = true } = {}) => {
+export const partitionDiagnostics = (/** @type {Task} */ task, { strict = true } = {}) => {
   const level = strict ? DIAGNOSTIC_LEVEL.ERROR : DIAGNOSTIC_LEVEL.WARN;
   const diagnostics = [];
   const unscoped = task.tasks.filter((item) => {
@@ -162,7 +168,7 @@ export const partitionDiagnostics = (task, { strict = true } = {}) => {
     });
   }
   for (const [a, b] of concurrentItemPairs(task)) {
-    const shared = (a.ownedPaths ?? []).filter((path) => (b.ownedPaths ?? []).some((other) => pathOverlaps(path, other)));
+    const shared = (a.ownedPaths ?? []).filter((/** @type {string} */ path) => (b.ownedPaths ?? []).some((other) => pathOverlaps(path, other)));
     if (shared.length) {
       diagnostics.push({
         level,
@@ -176,17 +182,19 @@ export const partitionDiagnostics = (task, { strict = true } = {}) => {
 };
 
 /** Non-settled items of `task` that declare owned paths. */
-const scopedOpenItems = (task) => (task.tasks ?? []).filter((item) => {
+const scopedOpenItems = (/** @type {Task} */ task) => (task.tasks ?? []).filter((item) => {
   return !SETTLED_ITEM_STATUSES.includes(item.status) && Array.isArray(item.ownedPaths) && item.ownedPaths.length;
 });
 
 /** Overlap between this task's open scoped items and another task's: involved item IDs and shared paths. */
-const crossTaskOverlap = (mine, theirs) => {
+const crossTaskOverlap = (/** @type {TaskItem[]} */ mine, /** @type {TaskItem[]} */ theirs) => {
   const itemIds = { mine: new Set(), theirs: new Set() };
   const shared = new Set();
   for (const a of mine) {
     for (const b of theirs) {
-      const common = a.ownedPaths.filter((path) => b.ownedPaths.some((other) => pathOverlaps(path, other)));
+      const common = /** @type {string[]} */ (a.ownedPaths).filter((
+        /** @type {string} */ path
+      ) => /** @type {string[]} */ (b.ownedPaths).some((other) => pathOverlaps(path, other)));
       if (!common.length) continue;
       itemIds.mine.add(a.id);
       itemIds.theirs.add(b.id);
@@ -197,7 +205,7 @@ const crossTaskOverlap = (mine, theirs) => {
 };
 
 /** Approve-plan cross-task check: one WARN per other unfinished task whose open items own paths overlapping this task's. */
-export const crossTaskOverlapDiagnostics = (task, otherTasks = []) => {
+export const crossTaskOverlapDiagnostics = (/** @type {Task} */ task, /** @type {Task[]} */ otherTasks = []) => {
   const mine = scopedOpenItems(task);
   if (!mine.length) return [];
   const diagnostics = [];
@@ -219,7 +227,7 @@ export const crossTaskOverlapDiagnostics = (task, otherTasks = []) => {
  * running inside a fleet-enabled coordination service. A missing config means the default `off`; an
  * unreadable or corrupt config fails closed (strict). Besides the small-change track (`small-change.mjs`), this is the
  * only core code that reads `process.env` and the project config. */
-export const loopPartitionStrict = (root) => {
+export const loopPartitionStrict = (/** @type {string} */ root) => {
   if (process.env[ENV.MCP_FLEET_ENABLED] === FLEET_ENABLED_FLAG) return true;
   if (root === undefined) return false;
   const path = projectConfigPath(root);
@@ -234,11 +242,14 @@ export const loopPartitionStrict = (root) => {
 
 /** Pick the next dispatchable batch: dependency-ready items in plan order, at most `capacity`,
  * skipping items that overlap each other, `busyPaths`, or are listed in `exclude`. Never throws for overlap. */
-export const selectBuildBatch = (task, { capacity = Infinity, busyPaths = [], exclude = [] } = {}) => {
+export const selectBuildBatch = (
+  /** @type {Task} */ task,
+  { capacity = Infinity, busyPaths = [], exclude = [] } = /** @type {{ capacity?: number, busyPaths?: string[], exclude?: string[] }} */ ({})
+) => {
   const byId = new Map(task.tasks.map((item) => [item.id, item]));
   const selected = [];
   const deferred = [];
-  const taken = [];
+  const taken = /** @type {{ id: string, owned: string[] }[]} */ ([]);
   for (const id of readyTaskItems(task).ready) {
     const owned = byId.get(id)?.ownedPaths ?? [];
     if (exclude.includes(id)) {
@@ -273,7 +284,10 @@ export const selectBuildBatch = (task, { capacity = Infinity, busyPaths = [], ex
 /** Effective workers in roster order: configured tags plus the implicit tags, the worker's own ID and its
  * provider name. `providers` maps worker ID -> provider (undefined when unknown); `configuredTags` maps
  * worker ID -> configured tags. */
-export const effectiveWorkers = (providers = {}, configuredTags = {}) => {
+export const effectiveWorkers = (
+  providers = /** @type {Record<string, string | undefined>} */ ({}),
+  configuredTags = /** @type {Record<string, string[]>} */ ({})
+) => {
   return Object.entries(providers).map(([id, provider]) => {
     const implicit = provider ? [id, provider] : [id];
     return { id, tags: [...new Set([...(configuredTags[id] ?? []), ...implicit])] };
@@ -281,33 +295,38 @@ export const effectiveWorkers = (providers = {}, configuredTags = {}) => {
 };
 
 /** True when `worker` (`{ id, tags }`) carries every tag in `requires`. */
-export const workerSatisfies = (worker, requires = []) => requires.every((tag) => worker.tags.includes(tag));
+export const workerSatisfies = (/** @type {Worker} */ worker, /** @type {string[]} */ requires = []) => requires.every((tag) => worker.tags.includes(tag));
 
+/** @type {(a: bigint, b: bigint) => bigint} */
 const gcd = (a, b) => (b === 0n ? a : gcd(b, a % b));
 
 /** Least common multiple of 1..`count`, the exact scale that makes every `1 / k` (k <= count) an integer. */
-const scaleFor = (count) => {
+const scaleFor = (/** @type {number} */ count) => {
   let scale = 1n;
   for (let k = 2n; k <= BigInt(count); k += 1n) scale = (scale / gcd(scale, k)) * k;
   return scale;
 };
 
 /** Indices into `workers` (roster order) of the workers satisfying each item's `requires`; built once per call. */
-const eligibleIndicesByItem = (items, workers) => items.map((item) => {
-  const indices = [];
-  workers.forEach((worker, index) => { if (workerSatisfies(worker, item.requires)) indices.push(index); });
+const eligibleIndicesByItem = (/** @type {TaskItem[]} */ items, /** @type {Worker[]} */ workers) => items.map((/** @type {TaskItem} */ item) => {
+  const indices = /** @type {number[]} */ ([]);
+  workers.forEach((/** @type {Worker} */ worker, index) => { if (workerSatisfies(worker, item.requires)) indices.push(index); });
   return indices;
 });
 
 /** Scarcity weight of each item: `scale / eligible workers` for an item with a non-empty `requires` that some
  * worker can take, else 0n (an item without `requires` creates no demand). Exact integers scaled by `scale`. */
-const itemWeights = (items, eligibleByItem, scale) => items.map((item, index) => {
+const itemWeights = (
+  /** @type {TaskItem[]} */ items,
+  /** @type {number[][]} */ eligibleByItem,
+  /** @type {bigint} */ scale
+) => items.map((/** @type {TaskItem} */ item, index) => {
   const eligible = eligibleByItem[index].length;
   return item.requires?.length && eligible ? scale / BigInt(eligible) : 0n;
 });
 
 /** The worker with the lowest load among `candidates` (worker indices); ties keep roster order (the previous rule). */
-const leastLoaded = (candidates, workers, load) => {
+const leastLoaded = (/** @type {number[]} */ candidates, /** @type {Worker[]} */ workers, /** @type {Record<string, number>} */ load) => {
   let best;
   for (const index of candidates) {
     if (best === undefined || (load[workers[index].id] ?? 0) < (load[workers[best].id] ?? 0)) best = index;
@@ -318,10 +337,15 @@ const leastLoaded = (candidates, workers, load) => {
 /** Chooser for the scarcity rule. `demand[w]` starts as the weighted demand of every item `w` is eligible for and
  * loses an item's weight when the pass reaches that item, so at each choice it is the weighted demand of the items
  * after the current one. Picks the lowest demand, then the lowest load; ties keep roster order. */
-const constrainedChooser = (eligibleByItem, weights, workers, load) => {
+const constrainedChooser = (
+  /** @type {number[][]} */ eligibleByItem,
+  /** @type {bigint[]} */ weights,
+  /** @type {Worker[]} */ workers,
+  /** @type {Record<string, number>} */ load
+) => {
   const demand = workers.map(() => 0n);
   eligibleByItem.forEach((eligible, item) => { for (const index of eligible) demand[index] += weights[item]; });
-  return (candidates, item) => {
+  return (/** @type {number[]} */ candidates, /** @type {number} */ item) => {
     for (const index of eligibleByItem[item]) demand[index] -= weights[item];
     let best;
     for (const index of candidates) {
@@ -333,11 +357,16 @@ const constrainedChooser = (eligibleByItem, weights, workers, load) => {
 };
 
 /** One greedy pass in item order; `choose(candidates, itemIndex)` picks a worker index among the unused eligible ones. */
-const greedyAssign = (items, workers, eligibleByItem, choose) => {
+const greedyAssign = (
+  /** @type {TaskItem[]} */ items,
+  /** @type {Worker[]} */ workers,
+  /** @type {number[][]} */ eligibleByItem,
+  /** @type {(candidates: number[], index: number) => number | undefined} */ choose
+) => {
   const used = new Set();
-  const assigned = [];
-  const deferred = [];
-  items.forEach((item, index) => {
+  const assigned = /** @type {{ itemId: string, workerId: string }[]} */ ([]);
+  const deferred = /** @type {{ id: string, reason: string }[]} */ ([]);
+  items.forEach((/** @type {TaskItem} */ item, index) => {
     const eligible = eligibleByItem[index];
     if (!eligible.length) {
       deferred.push({ id: item.id, reason: DEFER_REASON.NO_ELIGIBLE_WORKER });
@@ -365,17 +394,17 @@ const greedyAssign = (items, workers, eligibleByItem, choose) => {
  * item no worker of the roster can take is deferred as `no eligible worker`. Cost: eligibility is computed once
  * per call (items x workers x tags, shared by both passes) and the later demand is kept incrementally, so the two
  * passes cost items x workers instead of recomputing the demand per candidate. Pure. */
-export const assignWorkers = (items, workers, load = {}) => {
+export const assignWorkers = (/** @type {TaskItem[]} */ items, /** @type {Worker[]} */ workers, load = {}) => {
   const eligibleByItem = eligibleIndicesByItem(items, workers);
   const weights = itemWeights(items, eligibleByItem, scaleFor(workers.length));
   const constrained = greedyAssign(items, workers, eligibleByItem, constrainedChooser(eligibleByItem, weights, workers, load));
-  const previous = greedyAssign(items, workers, eligibleByItem, (candidates) => leastLoaded(candidates, workers, load));
+  const previous = greedyAssign(items, workers, eligibleByItem, (/** @type {number[]} */ candidates) => leastLoaded(candidates, workers, load));
   return previous.assigned.length > constrained.assigned.length ? previous : constrained;
 };
 
 /** Dispatch error for items no worker of the roster can take, naming each item and its required tags. */
-export const noEligibleWorkerError = (taskId, items) => {
-  const details = items.map((item) => `${item.id} (requires ${(item.requires ?? []).join(", ")})`).join("; ");
+export const noEligibleWorkerError = (/** @type {string} */ taskId, /** @type {TaskItem[]} */ items) => {
+  const details = items.map((/** @type {TaskItem} */ item) => `${item.id} (requires ${(item.requires ?? []).join(", ")})`).join("; ");
   return new Error(`No configured worker of ${taskId} carries every tag required by build item ${details}; `
     + "add the tags to a worker (loop.workers.<id>.tags in .agents/config.json) or change the item's --requires");
 };

@@ -10,7 +10,7 @@ export const PHASE = Object.freeze(/** @type {const} */ ({
   WRAP: "wrap",
   DONE: "done",
 }));
-export const PHASES = Object.freeze(Object.values(PHASE));
+export const PHASES = /** @type {readonly string[]} */ (Object.freeze(Object.values(PHASE)));
 
 /** Human approval gates. */
 export const GATE = Object.freeze(/** @type {const} */ ({
@@ -19,7 +19,7 @@ export const GATE = Object.freeze(/** @type {const} */ ({
   G1_REVIEW: "G1_review",
   G2_CODEREVIEW: "G2_codereview",
 }));
-export const GATES = Object.freeze(Object.values(GATE));
+export const GATES = /** @type {readonly string[]} */ (Object.freeze(Object.values(GATE)));
 
 /**
  * The phase table: for each phase, the gate guarding it, the phase that follows it (the phase a passing approval of its gate
@@ -59,14 +59,23 @@ export const PHASE_SPEC = Object.freeze(/** @type {const} */ ({
 }));
 
 /** Derivations over a phase table (parameterised so a table variant derives the same way). */
-export const phaseGateMap = (spec) => Object.freeze(Object.fromEntries(Object.entries(spec).map(([phase, entry]) => [phase, entry.gate])));
-const gatedEntries = (spec) => Object.values(spec).filter((entry) => entry.gate !== GATE.NONE);
+export const phaseGateMap = (
+  /** @type {Record<string, any>} */ spec
+) => Object.freeze(Object.fromEntries(Object.entries(spec).map(([phase, entry]) => [phase, entry.gate])));
+const gatedEntries = (/** @type {Record<string, any>} */ spec) => Object.values(spec).filter((entry) => entry.gate !== GATE.NONE);
 /** The phase a passing approval of each gate moves the task to. */
-export const gateTargetMap = (spec) => Object.freeze(Object.fromEntries(gatedEntries(spec).map((entry) => [entry.gate, entry.next])));
+export const gateTargetMap = (
+  /** @type {Record<string, any>} */ spec
+) => Object.freeze(Object.fromEntries(gatedEntries(spec).map((entry) => [entry.gate, entry.next])));
 /** The human-facing metadata (icon, title, action) of each gate. */
-export const gateMetaMap = (spec) => Object.freeze(Object.fromEntries(gatedEntries(spec).map((entry) => [entry.gate, entry.gateMeta])));
+export const gateMetaMap = (
+  /** @type {Record<string, any>} */ spec
+) => Object.freeze(Object.fromEntries(gatedEntries(spec).map((entry) => [entry.gate, entry.gateMeta])));
 /** The gate whose approval moves a task into `phase`, or undefined when no gate leads there. */
-export const gateBefore = (spec, phase) => gatedEntries(spec).find((entry) => entry.next === phase)?.gate;
+export const gateBefore = (
+  /** @type {Record<string, any>} */ spec,
+  /** @type {string} */ phase
+) => gatedEntries(spec).find((entry) => entry.next === phase)?.gate;
 
 /** The gate guarding each phase. */
 export const PHASE_GATE = phaseGateMap(PHASE_SPEC);
@@ -86,12 +95,12 @@ export const TASK_STATUS = Object.freeze(/** @type {const} */ ({
   CLOSED: "closed",
   SUPERSEDED: "superseded",
 }));
-export const TASK_STATUSES = Object.freeze(Object.values(TASK_STATUS));
+export const TASK_STATUSES = /** @type {readonly string[]} */ (Object.freeze(Object.values(TASK_STATUS)));
 
 /** Statuses after which a task no longer advances. */
-export const TERMINAL_TASK_STATUSES = Object.freeze([TASK_STATUS.DONE, TASK_STATUS.CLOSED, TASK_STATUS.SUPERSEDED]);
+export const TERMINAL_TASK_STATUSES = /** @type {readonly string[]} */ (Object.freeze([TASK_STATUS.DONE, TASK_STATUS.CLOSED, TASK_STATUS.SUPERSEDED]));
 /** Terminal statuses that end a task without successful completion. */
-export const CLOSED_TASK_STATUSES = Object.freeze([TASK_STATUS.CLOSED, TASK_STATUS.SUPERSEDED]);
+export const CLOSED_TASK_STATUSES = /** @type {readonly string[]} */ (Object.freeze([TASK_STATUS.CLOSED, TASK_STATUS.SUPERSEDED]));
 
 /** Build item (execution task) statuses. */
 export const ITEM_STATUS = Object.freeze(/** @type {const} */ ({
@@ -100,7 +109,7 @@ export const ITEM_STATUS = Object.freeze(/** @type {const} */ ({
   DONE: "done",
   DEFERRED: "deferred",
 }));
-export const ITEM_STATUSES = Object.freeze(Object.values(ITEM_STATUS));
+export const ITEM_STATUSES = /** @type {readonly string[]} */ (Object.freeze(Object.values(ITEM_STATUS)));
 
 /** Clarification decision statuses. */
 export const DECISION_STATUS = Object.freeze(/** @type {const} */ ({
@@ -109,7 +118,7 @@ export const DECISION_STATUS = Object.freeze(/** @type {const} */ ({
   CHANGED: "changed",
   DROPPED: "dropped",
 }));
-export const DECISION_STATUSES = Object.freeze(Object.values(DECISION_STATUS));
+export const DECISION_STATUSES = /** @type {readonly string[]} */ (Object.freeze(Object.values(DECISION_STATUS)));
 
 /** Evidence record kinds. */
 export const EVIDENCE_KIND = Object.freeze(/** @type {const} */ ({
@@ -120,7 +129,7 @@ export const EVIDENCE_KIND = Object.freeze(/** @type {const} */ ({
   REVIEW: "review",
   DIAGNOSTIC: "diagnostic",
 }));
-export const EVIDENCE_KINDS = Object.freeze(Object.values(EVIDENCE_KIND));
+export const EVIDENCE_KINDS = /** @type {readonly string[]} */ (Object.freeze(Object.values(EVIDENCE_KIND)));
 
 /** Evidence record results. */
 export const EVIDENCE_RESULT = Object.freeze(/** @type {const} */ ({
@@ -128,7 +137,7 @@ export const EVIDENCE_RESULT = Object.freeze(/** @type {const} */ ({
   FAIL: "fail",
   SKIP: "skip",
 }));
-export const EVIDENCE_RESULTS = Object.freeze(Object.values(EVIDENCE_RESULT));
+export const EVIDENCE_RESULTS = /** @type {readonly string[]} */ (Object.freeze(Object.values(EVIDENCE_RESULT)));
 
 /** Task types. */
 export const TASK_TYPE = Object.freeze(/** @type {const} */ ({
@@ -137,7 +146,7 @@ export const TASK_TYPE = Object.freeze(/** @type {const} */ ({
   REFACTOR: "refactor",
   INFRA: "infra",
 }));
-export const TASK_TYPES = Object.freeze(Object.values(TASK_TYPE));
+export const TASK_TYPES = /** @type {readonly string[]} */ (Object.freeze(Object.values(TASK_TYPE)));
 
 /** Task risk levels. */
 export const RISK_LEVEL = Object.freeze(/** @type {const} */ ({
@@ -153,9 +162,9 @@ export const TASK_TRACK = Object.freeze(/** @type {const} */ ({
   STANDARD: "standard",
   SMALL: "small",
 }));
-export const TASK_TRACKS = Object.freeze(Object.values(TASK_TRACK));
+export const TASK_TRACKS = /** @type {readonly string[]} */ (Object.freeze(Object.values(TASK_TRACK)));
 /** Risk levels a small-track task may carry. */
-export const SMALL_TRACK_RISK_LEVELS = Object.freeze([RISK_LEVEL.LOW, RISK_LEVEL.NORMAL]);
+export const SMALL_TRACK_RISK_LEVELS = /** @type {readonly string[]} */ (Object.freeze([RISK_LEVEL.LOW, RISK_LEVEL.NORMAL]));
 /** Bounds and default of `config.smallChange.maxFiles`. */
 export const SMALL_CHANGE_MAX_FILES = Object.freeze({ MIN: 1, DEFAULT: 3, MAX: 20 });
 /** Appended to the human source of the Approve plan record that a small-track confirmation also writes. */
@@ -176,7 +185,7 @@ export const LANGUAGE = Object.freeze(/** @type {const} */ ({
   VI: "vi",
   EN: "en",
 }));
-export const LANGUAGES = Object.freeze(Object.values(LANGUAGE));
+export const LANGUAGES = /** @type {readonly string[]} */ (Object.freeze(Object.values(LANGUAGE)));
 
 /** Durable handoff kinds. */
 export const HANDOFF_KIND = Object.freeze(/** @type {const} */ ({
@@ -187,14 +196,14 @@ export const HANDOFF_KIND = Object.freeze(/** @type {const} */ ({
   STRUCTURAL_CHANGE: "structural_change",
   OTHER: "other",
 }));
-export const HANDOFF_KINDS = Object.freeze(Object.values(HANDOFF_KIND));
+export const HANDOFF_KINDS = /** @type {readonly string[]} */ (Object.freeze(Object.values(HANDOFF_KIND)));
 
 /** Lesson disposition statuses. */
 export const LESSON_DISPOSITION = Object.freeze(/** @type {const} */ ({
   CAPTURED: "captured",
   NONE: "none",
 }));
-export const LESSON_DISPOSITIONS = Object.freeze(Object.values(LESSON_DISPOSITION));
+export const LESSON_DISPOSITIONS = /** @type {readonly string[]} */ (Object.freeze(Object.values(LESSON_DISPOSITION)));
 
 /** Diagnostic severity levels. */
 export const DIAGNOSTIC_LEVEL = Object.freeze(/** @type {const} */ ({
@@ -202,7 +211,7 @@ export const DIAGNOSTIC_LEVEL = Object.freeze(/** @type {const} */ ({
   WARN: "WARN",
   INFO: "INFO",
 }));
-export const DIAGNOSTIC_LEVELS = Object.freeze(Object.values(DIAGNOSTIC_LEVEL));
+export const DIAGNOSTIC_LEVELS = /** @type {readonly string[]} */ (Object.freeze(Object.values(DIAGNOSTIC_LEVEL)));
 
 /** Diagnostic codes compared across modules. */
 export const DIAGNOSTIC_CODE = Object.freeze(/** @type {const} */ ({
@@ -241,7 +250,7 @@ export const DIAGNOSTIC_CODE = Object.freeze(/** @type {const} */ ({
   SMALL_CHANGE_INELIGIBLE: "SMALL_CHANGE_INELIGIBLE",
   SMALL_CHANGE_EXCEEDED: "SMALL_CHANGE_EXCEEDED",
 }));
-export const DIAGNOSTIC_CODES = Object.freeze(Object.values(DIAGNOSTIC_CODE));
+export const DIAGNOSTIC_CODES = /** @type {readonly string[]} */ (Object.freeze(Object.values(DIAGNOSTIC_CODE)));
 
 /** `nextAction` classifications. */
 export const NEXT_ACTION = Object.freeze(/** @type {const} */ ({
@@ -251,21 +260,21 @@ export const NEXT_ACTION = Object.freeze(/** @type {const} */ ({
   TERMINAL: "terminal",
   COMPLETE: "complete",
 }));
-export const NEXT_ACTIONS = Object.freeze(Object.values(NEXT_ACTION));
+export const NEXT_ACTIONS = /** @type {readonly string[]} */ (Object.freeze(Object.values(NEXT_ACTION)));
 
 /** How a client mutates lifecycle state. */
 export const STATE_MUTATION_MODE = Object.freeze(/** @type {const} */ ({
   NATIVE: "native",
   SCRIPTED: "scripted",
 }));
-export const STATE_MUTATION_MODES = Object.freeze(Object.values(STATE_MUTATION_MODE));
+export const STATE_MUTATION_MODES = /** @type {readonly string[]} */ (Object.freeze(Object.values(STATE_MUTATION_MODE)));
 
 /** Task fields holding a git commit id. */
 export const TASK_COMMIT_FIELD = Object.freeze(/** @type {const} */ ({
   BASECOMMIT: "baseCommit",
   FINALCOMMIT: "finalCommit",
 }));
-export const TASK_COMMIT_FIELDS = Object.freeze(Object.values(TASK_COMMIT_FIELD));
+export const TASK_COMMIT_FIELDS = /** @type {readonly string[]} */ (Object.freeze(Object.values(TASK_COMMIT_FIELD)));
 
 /** Gate view and context packet output formats. */
 export const OUTPUT_FORMAT = Object.freeze(/** @type {const} */ ({
@@ -273,13 +282,13 @@ export const OUTPUT_FORMAT = Object.freeze(/** @type {const} */ ({
   PLAIN: "plain",
   JSON: "json",
 }));
-export const OUTPUT_FORMATS = Object.freeze(Object.values(OUTPUT_FORMAT));
+export const OUTPUT_FORMATS = /** @type {readonly string[]} */ (Object.freeze(Object.values(OUTPUT_FORMAT)));
 
 /** Lifecycle mutation modes accepted by the state CLI. */
 export const TRANSITION_MODE = Object.freeze(/** @type {const} */ ({
   AUDITED: "audited",
 }));
-export const TRANSITION_MODES = Object.freeze(Object.values(TRANSITION_MODE));
+export const TRANSITION_MODES = /** @type {readonly string[]} */ (Object.freeze(Object.values(TRANSITION_MODE)));
 
 /** Task artifact names. */
 export const ARTIFACT = Object.freeze(/** @type {const} */ ({
@@ -293,7 +302,7 @@ export const ARTIFACTS = Object.freeze(Object.values(ARTIFACT));
 export const CONTEXT_MODE = Object.freeze(/** @type {const} */ ({
   STANDARD: "standard",
 }));
-export const CONTEXT_MODES = Object.freeze(Object.values(CONTEXT_MODE));
+export const CONTEXT_MODES = /** @type {readonly string[]} */ (Object.freeze(Object.values(CONTEXT_MODE)));
 
 /** Promotion label of a lesson that was not promoted to memory. */
 export const DEFAULT_LESSON_PROMOTION = "not promoted";
@@ -303,7 +312,7 @@ export const SUMMARY_SOURCE = Object.freeze(/** @type {const} */ ({
   ACTIVE: "active",
   ARCHIVE: "archive",
 }));
-export const SUMMARY_SOURCES = Object.freeze(Object.values(SUMMARY_SOURCE));
+export const SUMMARY_SOURCES = /** @type {readonly string[]} */ (Object.freeze(Object.values(SUMMARY_SOURCE)));
 
 /** Current workflow state schema version. */
 export const STATE_SCHEMA_VERSION = 4;
@@ -311,8 +320,8 @@ export const STATE_SCHEMA_VERSION = 4;
 export const SUPPORTED_STATE_SCHEMA_VERSIONS = Object.freeze([1, 2, 3, 4]);
 
 /** Evidence kinds that verify build output. */
-export const VERIFICATION_EVIDENCE_KINDS = Object.freeze([EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT]);
+export const VERIFICATION_EVIDENCE_KINDS = /** @type {readonly string[]} */ (Object.freeze([EVIDENCE_KIND.TEST, EVIDENCE_KIND.LINT]));
 /** Build item statuses that no longer block a gate. */
-export const SETTLED_ITEM_STATUSES = Object.freeze([ITEM_STATUS.DONE, ITEM_STATUS.DEFERRED]);
+export const SETTLED_ITEM_STATUSES = /** @type {readonly string[]} */ (Object.freeze([ITEM_STATUS.DONE, ITEM_STATUS.DEFERRED]));
 /** Build item statuses that still need work. */
-export const OPEN_ITEM_STATUSES = Object.freeze([ITEM_STATUS.TODO, ITEM_STATUS.IN_PROGRESS]);
+export const OPEN_ITEM_STATUSES = /** @type {readonly string[]} */ (Object.freeze([ITEM_STATUS.TODO, ITEM_STATUS.IN_PROGRESS]));

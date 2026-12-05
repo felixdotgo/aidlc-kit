@@ -2,6 +2,9 @@
  * Responsibility: task mutations (create, status, items, decisions, evidence, commits, feature links) as pure rules over
  * in-memory state. Persistence, argument parsing and git lookups stay in the wrappers.
  */
+/** @typedef {import("./types.mjs").Feature} Feature */
+/** @typedef {import("./types.mjs").Task} Task */
+/** @typedef {import("./types.mjs").State} State */
 import {
   ARTIFACTS, DECISION_STATUSES, DIAGNOSTIC_LEVEL, EVIDENCE_KIND, EVIDENCE_KINDS, EVIDENCE_RESULT, EVIDENCE_RESULTS, GATE, ITEM_STATUS,
   ITEM_STATUSES, LANGUAGE, NEXT_ACTION, PHASE, RISK_LEVEL, TASK_COMMIT_FIELD, TASK_COMMIT_FIELDS, TASK_STATUS, TASK_TRACK, TASK_TYPE,
@@ -28,7 +31,7 @@ const MARKER_RESIDUE = /^[\s*_-]+$/;
  * cuts at the last word boundary at or below `limit` characters. Never throws and
  * never rejects: empty input, or text reduced to marker residue (only whitespace,
  * `*`, `-`, `_` — e.g. a horizontal rule like `***`), falls back to "Loop task". */
-export const normalizeTitle = (text, limit = TITLE_LIMIT) => {
+export const normalizeTitle = (/** @type {unknown} */ text, limit = TITLE_LIMIT) => {
   const line = typeof text === "string"
     ? text.split(/\r?\n/).map((entry) => entry.trim()).find((entry) => entry.length > 0) ?? ""
     : "";
@@ -44,13 +47,13 @@ export const normalizeTitle = (text, limit = TITLE_LIMIT) => {
 };
 
 /** Record a git SHA on a task. Wrappers resolve the SHA (lib/repo-head.mjs); this function never runs git. */
-export const recordTaskCommit = (task, field, sha) => {
+export const recordTaskCommit = (/** @type {Task} */ task, /** @type {string} */ field, /** @type {string} */ sha) => {
   if (!task || typeof task !== "object") throw new Error("recordTaskCommit requires a task");
   if (!TASK_COMMIT_FIELDS.includes(field)) throw new Error(`Unknown task commit field: ${field}`);
   if (typeof sha !== "string" || !COMMIT_PATTERN.test(sha)) {
     throw new Error(`Invalid ${field}: expected a lowercase hex git SHA (7-64 chars)`);
   }
-  task[field] = sha;
+  /** @type {Record<string, any>} */ (task)[field] = sha;
   task.updatedAt = new Date().toISOString();
   return task;
 };
@@ -63,7 +66,7 @@ const DEFAULT_TASK_BRANCH = "—";
 const SETTABLE_TASK_STATUSES = Object.freeze([TASK_STATUS.ACTIVE, TASK_STATUS.BLOCKED_ON_USER, TASK_STATUS.PAUSED]);
 const ADDABLE_EVIDENCE_KINDS = Object.freeze(EVIDENCE_KINDS.filter((kind) => kind !== EVIDENCE_KIND.APPROVAL));
 /** The requested directory name when it is `<stamp>-<id>` and no other task has it as an id or directory; otherwise the plain id. */
-const chosenTaskDirName = (state, id, dirName) => {
+const chosenTaskDirName = (/** @type {State} */ state, /** @type {string} */ id, /** @type {string} */ dirName) => {
   if (typeof dirName !== "string" || dirName === id || !TASK_DIR_STAMP_PATTERN.test(dirName) || taskIdOfDirName(dirName) !== id) return id;
   const taken = new Set([...Object.keys(state.tasks), ...Object.keys(state.archive ?? {}), ...recordedTaskDirNames(state)].map((name) => name.toLowerCase()));
   return taken.has(dirName.toLowerCase()) ? id : dirName;
@@ -74,10 +77,13 @@ const chosenTaskDirName = (state, id, dirName) => {
  * task's id looks like a stamped folder of `id`, or (when `root` is given) a folder on disk named like `id` or its stamp-stripped
  * form is recorded by another task.
  */
-export const ambiguousTaskId = (state, id, root) => {
+export const ambiguousTaskId = (/** @type {State} */ state, /** @type {string} */ id, /** @type {string} */ root) => {
   const stripped = taskIdOfDirName(id);
   const existing = [...Object.values(state.tasks), ...Object.values(state.archive ?? {})];
-  const describe = (task, dir) => ({ id: task.id, dir: dir ?? recordedDirNamesOf(task)[0] ?? task.id });
+  const describe = (
+    /** @type {{ id: string, artifacts?: Record<string, string> }} */ task,
+    /** @type {string | undefined} */ dir
+  ) => ({ id: task.id, dir: dir ?? recordedDirNamesOf(task)[0] ?? task.id });
   for (const task of existing) {
     const dirs = recordedDirNamesOf(task);
     if (task.id !== id && (dirs.includes(id) || stripped === task.id || taskIdOfDirName(task.id) === id)) {
@@ -94,14 +100,22 @@ export const ambiguousTaskId = (state, id, root) => {
   }
   return undefined;
 };
-const auditedInput = (input) => input.mode === TRANSITION_MODE.AUDITED && text(input.reason?.trim()) && text(input.source?.trim());
-const diagnosticEvidence = (source, detail, recordedAt) => ({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, detail, recordedAt });
+const auditedInput = (
+  /** @type {Record<string, any>} */ input
+) => input.mode === TRANSITION_MODE.AUDITED && text(input.reason?.trim()) && text(input.source?.trim());
+const diagnosticEvidence = (
+  /** @type {string} */ source,
+  /** @type {string} */ detail,
+  /** @type {string} */ recordedAt
+) => ({ kind: EVIDENCE_KIND.DIAGNOSTIC, result: EVIDENCE_RESULT.PASS, source, detail, recordedAt });
 
 /** Split a comma-separated option into trimmed non-empty entries; `undefined` stays `undefined`. */
-export const splitCsv = (value) => value === undefined ? undefined : value.split(",").map((entry) => entry.trim()).filter(Boolean);
+export const splitCsv = (
+  /** @type {string | undefined} */ value
+) => value === undefined ? undefined : value.split(",").map((entry) => entry.trim()).filter(Boolean);
 
 /** Validate `--switch-from` tokens (case-insensitive) against the actionable tasks; returns the canonical ids, de-duplicated. */
-export const acknowledgeSwitch = (state, tokens = []) => {
+export const acknowledgeSwitch = (/** @type {State} */ state, /** @type {string[]} */ tokens = []) => {
   const actionable = Object.values(state.tasks)
     .filter((existing) => nextAction(existing).classification === NEXT_ACTION.RUN_PHASE)
     .map((existing) => existing.id)
@@ -110,7 +124,7 @@ export const acknowledgeSwitch = (state, tokens = []) => {
   const acknowledgedTokens = [...new Set(tokens.map((item) => item.trim()).filter(Boolean))];
   const unknown = acknowledgedTokens.filter((token) => !actionableByLowercase.has(token.toLowerCase()));
   if (unknown.length) throw new Error(`--switch-from must name only actionable task(s); not actionable: ${unknown.join(", ")}`);
-  return [...new Set(acknowledgedTokens.map((token) => actionableByLowercase.get(token.toLowerCase())))];
+  return [...new Set(acknowledgedTokens.map((token) => /** @type {string} */ (actionableByLowercase.get(token.toLowerCase()))))];
 };
 
 /** Create a task in `state`: normalises the title, rejects duplicate and case-colliding ids, validates the switch acknowledgement.
@@ -118,7 +132,7 @@ export const acknowledgeSwitch = (state, tokens = []) => {
  * dirName (optional `<stamp>-<id>` task directory name; dropped for the plain id when another task already uses that name),
  * baseCommit, switchFrom[], small (true requests the small track; `root` is the project root its eligibility is read from).
  * Returns { task, acknowledged } where `acknowledged` are the prior tasks that received the resume diagnostic. */
-export const createTask = (state, input, recordedAt = new Date().toISOString()) => {
+export const createTask = (/** @type {State} */ state, /** @type {Record<string, any>} */ input, recordedAt = new Date().toISOString()) => {
   const { id, featureId } = input;
   if (!id || !input.title) throw new Error("task create requires <task-id> and --title");
   const title = normalizeTitle(input.title);
@@ -154,7 +168,7 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
     updatedAt: recordedAt
   };
   if (input.baseCommit !== undefined) recordTaskCommit(task, TASK_COMMIT_FIELD.BASECOMMIT, input.baseCommit);
-  const acknowledged = acknowledgedIds.map((ack) => ownEntry(state.tasks, ack));
+  const acknowledged = acknowledgedIds.map((ack) => /** @type {Task} */ (ownEntry(state.tasks, ack)));
   for (const prior of acknowledged) {
     const detail = `Switch acknowledged: created ${id} while ${prior.id} was actionable; ${prior.id} keeps its state — resume with task next ${prior.id}`;
     prior.evidence.push(diagnosticEvidence(`task create ${id}`, detail, recordedAt));
@@ -165,14 +179,19 @@ export const createTask = (state, input, recordedAt = new Date().toISOString()) 
 };
 
 /** Refuse `task create --small` with every unmet condition; the git checks run only for a small-track request. */
-const assertSmallTrackAllowed = (root, risk, baseCommit) => {
+const assertSmallTrackAllowed = (/** @type {string} */ root, /** @type {string} */ risk, /** @type {string} */ baseCommit) => {
   const reasons = [...smallTrackIneligibility(root, risk), ...smallTrackCreationBlockers(root, baseCommit)];
   if (reasons.length) throw new Error(`task create --small is not allowed: ${reasons.join("; ")}`);
 };
 
 /** Move a small-track task to the standard track (separate Confirm requirements and Approve plan); only while in clarify.
  * Records a diagnostic evidence entry; a task already on the standard track is returned unchanged. */
-export const setTaskTrackStandard = (state, id, source, recordedAt = new Date().toISOString()) => {
+export const setTaskTrackStandard = (
+  /** @type {State} */ state,
+  /** @type {string} */ id,
+  /** @type {string} */ source,
+  recordedAt = new Date().toISOString()
+) => {
   const task = ownEntry(state.tasks, id);
   if (!task || terminal(task) || task.handoff) throw new Error(`task track requires an active task without a handoff: ${id}`);
   if (!isSmallTrack(task)) return task;
@@ -185,7 +204,12 @@ export const setTaskTrackStandard = (state, id, source, recordedAt = new Date().
 
 /** Set an active task's status (active | blocked_on_user | paused) with the audit, gate and pause rules.
  * input: status, mode, reason, source, root (project root for the gate check). Returns the task. */
-export const setTaskStatus = (state, id, input, recordedAt = new Date().toISOString()) => {
+export const setTaskStatus = (
+  /** @type {State} */ state,
+  /** @type {string} */ id,
+  /** @type {Record<string, any>} */ input,
+  recordedAt = new Date().toISOString()
+) => {
   const task = ownEntry(state.tasks, id);
   const { status } = input;
   if (!task || !SETTABLE_TASK_STATUSES.includes(status)) {
@@ -220,7 +244,12 @@ export const setTaskStatus = (state, id, input, recordedAt = new Date().toISOStr
 /** Create or update an execution item. input: status, label, dependsOn[], ownedPaths[], requires[] (worker tags;
  * undefined leaves an existing field unchanged, an empty list clears it). The id is stored exactly as given, in any
  * script: commands that carry it are made shell-safe when they are formatted (see `commands.mjs`), not by changing it. */
-export const setItem = (task, itemId, input, recordedAt = new Date().toISOString()) => {
+export const setItem = (
+  /** @type {Task} */ task,
+  /** @type {string} */ itemId,
+  /** @type {Record<string, any>} */ input,
+  recordedAt = new Date().toISOString()
+) => {
   const { status, label, dependsOn, ownedPaths, requires } = input;
   if (!task || !itemId || !ITEM_STATUSES.includes(status)) throw new Error("task item requires active task id, item id, and valid --status");
   const item = task.tasks.find((entry) => entry.id === itemId);
@@ -243,7 +272,12 @@ export const setItem = (task, itemId, input, recordedAt = new Date().toISOString
 
 /** Mark an execution item done with its integration evidence. input: integrationCommit, commitSha, assignmentId.
  * Returns { task, alreadyDone } and leaves the task untouched when the item was already done. */
-export const completeItem = (task, itemId, input, recordedAt = new Date().toISOString()) => {
+export const completeItem = (
+  /** @type {Task} */ task,
+  /** @type {string} */ itemId,
+  /** @type {Record<string, any>} */ input,
+  recordedAt = new Date().toISOString()
+) => {
   const item = task.tasks?.find((entry) => entry.id === itemId);
   if (!item) throw new Error(`Unknown canonical item ${itemId}`);
   if (item.status === ITEM_STATUS.DONE) return { task, alreadyDone: true };
@@ -256,7 +290,12 @@ export const completeItem = (task, itemId, input, recordedAt = new Date().toISOS
 };
 
 /** Create or update a decision. input: status, label, resolution (undefined leaves an existing field unchanged). */
-export const setDecision = (task, decisionId, input, recordedAt = new Date().toISOString()) => {
+export const setDecision = (
+  /** @type {Task} */ task,
+  /** @type {string} */ decisionId,
+  /** @type {Record<string, any>} */ input,
+  recordedAt = new Date().toISOString()
+) => {
   const { status, label, resolution } = input;
   if (!task || !decisionId || !DECISION_STATUSES.includes(status)) throw new Error("decision set requires active task id, decision id, and valid --status");
   const current = task.decisions.find((entry) => entry.id === decisionId);
@@ -270,7 +309,7 @@ export const setDecision = (task, decisionId, input, recordedAt = new Date().toI
 };
 
 /** Append non-approval evidence. input: kind, result, gate, area, source, detail (the wrapper supplies the default source). */
-export const addEvidence = (task, input, recordedAt = new Date().toISOString()) => {
+export const addEvidence = (/** @type {Task} */ task, /** @type {Record<string, any>} */ input, recordedAt = new Date().toISOString()) => {
   const { kind, result, gate, area, source, detail } = input;
   if (!task || !ADDABLE_EVIDENCE_KINDS.includes(kind) || !EVIDENCE_RESULTS.includes(result)) {
     throw new Error("evidence add requires active task id, non-approval --kind, and valid --result; approvals use gate approve");
@@ -285,7 +324,7 @@ export const addEvidence = (task, input, recordedAt = new Date().toISOString()) 
 };
 
 /** Add or update a task's entry (and its prerequisites) in a feature manifest. */
-export const upsertFeatureMember = (feature, taskId, dependsOn) => {
+export const upsertFeatureMember = (/** @type {Feature} */ feature, /** @type {string} */ taskId, /** @type {string[] | undefined} */ dependsOn) => {
   const entry = feature.tasks.find((item) => item.id === taskId);
   if (entry) entry.dependsOn = dependsOn; else feature.tasks.push({ id: taskId, dependsOn });
   return feature;
@@ -293,7 +332,13 @@ export const upsertFeatureMember = (feature, taskId, dependsOn) => {
 
 /** Link an active task to a feature. `listFeatures` lazily returns every feature manifest (for the one-feature-per-task rule).
  * input: featureId, taskId (for the error text), dependsOn[]. Mutates the manifest and the task; returns the task. */
-export const linkFeatureTask = (feature, task, listFeatures, input, recordedAt = new Date().toISOString()) => {
+export const linkFeatureTask = (
+  /** @type {Feature} */ feature,
+  /** @type {Task} */ task,
+  /** @type {() => Feature[]} */ listFeatures,
+  /** @type {Record<string, any>} */ input,
+  recordedAt = new Date().toISOString()
+) => {
   if (!feature || !task) throw new Error(`Unknown feature or active task: ${input.featureId}/${input.taskId}`);
   if (task.featureId && task.featureId !== feature.id) throw new Error(`Task belongs to another feature: ${task.id}`);
   const claimedElsewhere = listFeatures().some((other) => other.id !== feature.id && other.tasks.some((entry) => entry.id === task.id));
@@ -305,12 +350,12 @@ export const linkFeatureTask = (feature, task, listFeatures, input, recordedAt =
 };
 
 /** Reject finishing a task whose feature manifest entry is missing or whose prerequisite tasks are not done. */
-export const assertFeaturePrerequisites = (state, task, feature) => {
+export const assertFeaturePrerequisites = (/** @type {State} */ state, /** @type {Task} */ task, /** @type {Feature} */ feature) => {
   if (!task) throw new Error("Unknown active task");
   if (!task.featureId) return;
   const member = feature?.tasks.find((entry) => entry.id === task.id);
   if (!member) throw new Error(`Task is missing from feature manifest: ${task.id}`);
-  const statusOf = (dependency) => (ownEntry(state.tasks, dependency) ?? ownEntry(state.archive, dependency))?.status;
-  const waitingOn = member.dependsOn.filter((dependency) => statusOf(dependency) !== TASK_STATUS.DONE);
+  const statusOf = (/** @type {string} */ dependency) => (ownEntry(state.tasks, dependency) ?? ownEntry(state.archive, dependency))?.status;
+  const waitingOn = /** @type {string[]} */ (member.dependsOn).filter((/** @type {string} */ dependency) => statusOf(dependency) !== TASK_STATUS.DONE);
   if (waitingOn.length) throw new Error(`Feature prerequisites incomplete for ${task.id}: ${waitingOn.join(", ")}`);
 };

@@ -1,6 +1,9 @@
 /**
  * Responsibility: loading and saving the state catalog and task records (SQLite source of truth, JSON mirror, archive records).
  */
+/** @typedef {import("./types.mjs").ArchiveSummary} ArchiveSummary */
+/** @typedef {import("./types.mjs").Task} Task */
+/** @typedef {import("./types.mjs").State} State */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ENV, STATE_SCHEMA_VERSION } from "../constants/index.mjs";
@@ -30,7 +33,7 @@ const CHECKPOINT_LOCAL_VALUE = "local";
 const CHECKPOINT_STABLE_READ_ATTEMPTS = 5;
 const NO_DIGEST = "";
 const NOTHING_ARCHIVED = 0;
-const serializeState = (state) => `${JSON.stringify(state, null, 2)}\n`;
+const serializeState = (/** @type {State} */ state) => `${JSON.stringify(state, null, 2)}\n`;
 /** Digest of a pristine empty checkpoint (what `init` writes): it carries nothing that could be overwritten. */
 const EMPTY_CHECKPOINT_DIGEST = digest(serializeState({ schemaVersion: STATE_SCHEMA_VERSION, tasks: {}, archive: {} }));
 
@@ -38,7 +41,7 @@ const EMPTY_CHECKPOINT_DIGEST = digest(serializeState({ schemaVersion: STATE_SCH
 export const emptyState = () => ({ schemaVersion: STATE_SCHEMA_VERSION, tasks: {}, archive: {} });
 
 /** Copy archive records that exist on disk into the database, verifying their digests. */
-const importArchiveRecordsToDb = (root, db, state) => {
+const importArchiveRecordsToDb = (/** @type {string} */ root, /** @type {any} */ db, /** @type {State} */ state) => {
   for (const summary of Object.values(state.archive ?? {})) {
     assertNoSymlinkPath(root, summary.record);
     const path = join(resolve(root), summary.record);
@@ -62,13 +65,13 @@ const checkpointMismatchError = () => new Error(
 );
 
 /** The recorded checkpoint digests, read in one statement. */
-const recordedCheckpoint = (db) => {
+const recordedCheckpoint = (/** @type {any} */ db) => {
   const meta = dbMetaValues(db, [CHECKPOINT_DIGEST_META_KEY, CHECKPOINT_PENDING_META_KEY]);
   return { digest: meta[CHECKPOINT_DIGEST_META_KEY], pending: meta[CHECKPOINT_PENDING_META_KEY] ?? NO_DIGEST };
 };
 
 /** True for checkpoint bytes that hold no state to protect: blank, truncated or not JSON. The next save restores them from the database. */
-const isRestorableProjection = (content) => {
+const isRestorableProjection = (/** @type {string} */ content) => {
   if (!content.trim()) return true;
   try {
     JSON.parse(content);
@@ -82,7 +85,7 @@ const isRestorableProjection = (content) => {
  * Digest of the checkpoint file as it is now; `undefined` when it cannot be read (absent or racing a rename) or is an
  * empty/truncated/unparseable projection (nothing to overwrite: the database restores it).
  */
-const currentCheckpointDigest = (root) => {
+const currentCheckpointDigest = (/** @type {string} */ root) => {
   try {
     const bytes = readFileSync(statePath(root));
     return isRestorableProjection(bytes.toString("utf8")) ? undefined : digest(bytes);
@@ -95,7 +98,7 @@ const currentCheckpointDigest = (root) => {
  * True only when the checkpoint file provably differs from what the database is in sync with. Never true when no digest is
  * recorded (legacy database), the file is absent or empty-pristine, or the recorded digests changed while reading (a save is running).
  */
-const checkpointChangedExternally = (root, db) => {
+const checkpointChangedExternally = (/** @type {string} */ root, /** @type {any} */ db) => {
   for (let attempt = 0; attempt < CHECKPOINT_STABLE_READ_ATTEMPTS; attempt += 1) {
     const before = recordedCheckpoint(db);
     if (before.digest === undefined) return false;
@@ -110,7 +113,7 @@ const checkpointChangedExternally = (root, db) => {
 };
 
 /** Load and validate the state catalog; imports the JSON state into SQLite on first use. */
-export const loadState = (root) => {
+export const loadState = (/** @type {string} */ root) => {
   assertNoSymlinkPath(root, STATE_DB_REL);
   assertNoSymlinkPath(root, STATE_FILE_REL);
   if (!existsSync(statePath(root)) && !existsSync(sqliteDbPath(root))) return emptyState();
@@ -131,7 +134,7 @@ export const loadState = (root) => {
 };
 
 /** Read the digest-verified serialized record of an archived task, caching it in the database. */
-const archivedRecordContent = (root, id, summary, db) => {
+const archivedRecordContent = (/** @type {string} */ root, /** @type {string} */ id, /** @type {ArchiveSummary} */ summary, /** @type {any} */ db) => {
   const stored = loadArchiveFromDb(db, id, summary.digest);
   if (stored !== undefined) {
     if (digest(stored) !== summary.digest) throw new Error(`Archived task digest mismatch: ${id}`);
@@ -147,7 +150,7 @@ const archivedRecordContent = (root, id, summary, db) => {
 };
 
 /** Load an active task or an archived task record (digest- and summary-verified). */
-export const loadTask = (root, id, state = loadState(root)) => {
+export const loadTask = (/** @type {string} */ root, /** @type {string} */ id, state = loadState(root)) => {
   if (ownEntry(state.tasks, id)) return ownEntry(state.tasks, id);
   const summary = ownEntry(state.archive, id);
   if (!summary) return undefined;
@@ -164,7 +167,13 @@ export const loadTask = (root, id, state = loadState(root)) => {
 };
 
 /** Write the archive record file of a terminal task, replacing a conflicting file only when it is a recoverable orphan. */
-const writeArchiveRecord = (root, task, content, summary, loadPersisted) => {
+const writeArchiveRecord = (
+  /** @type {string} */ root,
+  /** @type {Task} */ task,
+  /** @type {string} */ content,
+  /** @type {ArchiveSummary} */ summary,
+  /** @type {() => State | undefined} */ loadPersisted
+) => {
   const path = join(resolve(root), summary.record);
   assertNoSymlinkPath(root, summary.record);
   if (!existsSync(path)) {
@@ -193,7 +202,12 @@ const writeArchiveRecord = (root, task, content, summary, loadPersisted) => {
 };
 
 /** Move every terminal task of `normalized` into its archive record and catalog summary; returns the archived ids. */
-const archiveTerminalTasks = (root, normalized, loadPersisted, db) => {
+const archiveTerminalTasks = (
+  /** @type {string} */ root,
+  /** @type {State} */ normalized,
+  /** @type {() => State | undefined} */ loadPersisted,
+  /** @type {any} */ db
+) => {
   const archived = [];
   normalized.archive ??= {};
   for (const task of Object.values(normalized.tasks)) {
@@ -215,15 +229,16 @@ const archiveTerminalTasks = (root, normalized, loadPersisted, db) => {
  * Refuse to save over a checkpoint changed outside the database. This is the cheap part of a full load (digest comparison
  * only); the persisted state itself is loaded lazily, only where an orphan archive record needs it.
  */
-const assertCheckpointUnchanged = (root, db) => {
+const assertCheckpointUnchanged = (/** @type {string} */ root, /** @type {any} */ db) => {
   assertNoSymlinkPath(root, STATE_DB_REL);
   assertNoSymlinkPath(root, STATE_FILE_REL);
   if (!checkpointOverrideLocal() && checkpointChangedExternally(root, db)) throw checkpointMismatchError();
 };
 
 /** A thunk loading the persisted state at most once, and only when `hasState`; otherwise it yields undefined. */
-const lazyPersisted = (hasState, load) => {
+const lazyPersisted = (/** @type {boolean} */ hasState, /** @type {() => State | undefined} */ load) => {
   let loaded = false;
+  /** @type {State | undefined} */
   let value;
   return () => {
     if (!loaded) {
@@ -238,7 +253,7 @@ const lazyPersisted = (hasState, load) => {
  * Validate and persist `state` (archiving terminal tasks); returns the ids archived by this save.
  * `loadPersisted` loads the persisted state for the orphan-record check (injectable for tests).
  */
-export const saveState = (root, state, loadPersisted = loadState) => {
+export const saveState = (/** @type {string} */ root, /** @type {State} */ state, loadPersisted = loadState) => {
   const normalized = validateState(structuredClone(state));
   const db = openStateDb(root);
   const hasState = dbHasState(db);

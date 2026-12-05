@@ -2,6 +2,10 @@
  * Responsibility: derive the single next lifecycle action (`nextAction`) from a task's recorded state.
  * Pure: it reads the task and builds command descriptors plus their formatted strings; nothing else lives in this module.
  */
+/** @typedef {import("./types.mjs").Handoff} Handoff */
+/** @typedef {import("./types.mjs").CommandContext} CommandContext */
+/** @typedef {import("./types.mjs").TaskItem} TaskItem */
+/** @typedef {import("./types.mjs").Task} Task */
 import {
   CLOSED_TASK_STATUSES, DECISION_STATUS, GATE, HANDOFF_KIND, ITEM_STATUS, NEXT_ACTION, OPEN_ITEM_STATUSES, PHASE, SETTLED_ITEM_STATUSES,
   TASK_STATUS
@@ -12,12 +16,17 @@ import { readyTaskItems } from "./items.mjs";
 import { isLegacyG2Wait } from "./migrate.mjs";
 
 /** Build the `{ command, action }` pair of one follow-up: `action` is the descriptor, `command` its formatted string. */
-const followUp = (context, op, taskId, args) => {
+const followUp = (
+  /** @type {CommandContext} */ context,
+  /** @type {string} */ op,
+  /** @type {string} */ taskId,
+  /** @type {Record<string, string>} */ args
+) => {
   const action = commandDescriptor(op, taskId, args);
   return { command: context.format(action, { root: context.root }), action };
 };
 
-const handoffAction = (task, context) => {
+const handoffAction = (/** @type {Task} */ task, /** @type {CommandContext} */ context) => {
   const reopen = task.phase === PHASE.BUILD
     ? [{
       id: "reopen_g1",
@@ -32,7 +41,7 @@ const handoffAction = (task, context) => {
     classification: NEXT_ACTION.BLOCKED,
     phase: task.phase,
     gate: task.gate,
-    reason: task.handoff.reason,
+    reason: /** @type {Handoff} */ (task.handoff).reason,
     actions: [
       ...reopen,
       {
@@ -58,7 +67,7 @@ const handoffAction = (task, context) => {
   };
 };
 
-const pausedAction = (task, context) => ({
+const pausedAction = (/** @type {Task} */ task, /** @type {CommandContext} */ context) => ({
   classification: NEXT_ACTION.BLOCKED,
   phase: task.phase,
   gate: task.gate,
@@ -77,7 +86,7 @@ const pausedAction = (task, context) => ({
 });
 
 /** The blocked action when a repair bound is exhausted, otherwise undefined. */
-const repairExhaustedAction = (task, context) => {
+const repairExhaustedAction = (/** @type {Task} */ task, /** @type {CommandContext} */ context) => {
   const bounds = repairBounds(task);
   if (!bounds.verifyExhausted && !bounds.reviewExhausted) return undefined;
   const kind = bounds.reviewExhausted ? HANDOFF_KIND.REVIEW_EXHAUSTED : HANDOFF_KIND.REPAIR_EXHAUSTED;
@@ -101,7 +110,7 @@ const repairExhaustedAction = (task, context) => {
 };
 
 /** Open build items and the one to work on next: an in-progress ready item first, else the first ready item. */
-export const nextBuildItem = (task) => {
+export const nextBuildItem = (/** @type {Task} */ task) => {
   const open = task.tasks.filter((item) => OPEN_ITEM_STATUSES.includes(item.status));
   const ready = new Set(readyTaskItems(task).ready);
   const item = open.find((entry) => entry.status === ITEM_STATUS.IN_PROGRESS && ready.has(entry.id))
@@ -111,7 +120,11 @@ export const nextBuildItem = (task) => {
 
 /** Build-phase progress action: continue an item, report a dependency block, or continue verification/review.
  * `reasons.item(item, open)` and `reasons.finished` supply the human text of the two run_phase variants. */
-const buildProgressAction = (task, context, reasons) => {
+const buildProgressAction = (
+  /** @type {Task} */ task,
+  /** @type {CommandContext} */ context,
+  /** @type {{ item: (item: TaskItem, open: TaskItem[]) => string, finished: string }} */ reasons
+) => {
   const { open, item } = nextBuildItem(task);
   if (item) {
     return {
@@ -139,18 +152,21 @@ const buildProgressAction = (task, context, reasons) => {
 };
 
 const PREMATURE_G2_REASONS = Object.freeze({
-  item: (item) => `Invalid premature G2 wait; continue build item ${item.id}`,
+  item: (/** @type {TaskItem} */ item) => `Invalid premature G2 wait; continue build item ${item.id}`,
   finished: "Invalid premature G2 wait; continue verification and adversarial review before presenting G2"
 });
 
 const BUILD_REASONS = Object.freeze({
-  item: (item, open) => `Continue build item ${item.id}; ${open.length} actionable item(s) remain before verification, review, and G2`,
+  item: (
+    /** @type {TaskItem} */ item,
+    /** @type {TaskItem[]} */ open
+  ) => `Continue build item ${item.id}; ${open.length} actionable item(s) remain before verification, review, and G2`,
   finished: "All build items are terminal; continue verification, adversarial review, and G2 preparation"
 });
 
-const hasUnresolvedDecision = (task) => task.decisions.some((decision) => decision.status === DECISION_STATUS.UNRESOLVED);
+const hasUnresolvedDecision = (/** @type {Task} */ task) => task.decisions.some((decision) => decision.status === DECISION_STATUS.UNRESOLVED);
 
-const g2WaitIsPremature = (task) => {
+const g2WaitIsPremature = (/** @type {Task} */ task) => {
   return task.tasks.some((item) => !SETTLED_ITEM_STATUSES.includes(item.status)) || !hasVerification(task) || !hasReview(task);
 };
 
@@ -158,6 +174,9 @@ const g2WaitIsPremature = (task) => {
  * The next lifecycle action of `task`; `root` qualifies the commands with the project root.
  * Every follow-up carries `action` (a command descriptor) and `command` (that descriptor formatted by `options.format`,
  * default the local CLI formatter; pass `formatRemoteCommand` for the fleet CLI).
+ * @param {Task} task
+ * @param {string} [root]
+ * @param {{ format?: CommandContext["format"] }} [options]
  */
 export const nextAction = (task, root, { format = formatCommand } = {}) => {
   const context = { root, format };

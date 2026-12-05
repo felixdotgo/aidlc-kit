@@ -2,6 +2,9 @@
  * Responsibility: human-gate checks and lifecycle transitions: gate diagnostics, phase transitions, approval, handoff,
  * close, supersede and reopen.
  */
+/** @typedef {import("./types.mjs").Diagnostic} Diagnostic */
+/** @typedef {import("./types.mjs").Task} Task */
+/** @typedef {import("./types.mjs").State} State */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -28,11 +31,15 @@ const DESIGN_HEADINGS = Object.freeze([
 ]);
 /** Artifacts the Approve plan check adds to Confirm requirements for a small-track task (intent is checked by G0 already). */
 const PLAN_ARTIFACTS = Object.freeze(ARTIFACTS.filter((name) => name !== ARTIFACT.INTENT));
-const errorDiagnostic = (code, message) => ({ level: DIAGNOSTIC_LEVEL.ERROR, code, message });
-const isError = (item) => item.level === DIAGNOSTIC_LEVEL.ERROR;
+/** @returns {Diagnostic} */
+const errorDiagnostic = (
+  /** @type {string} */ code,
+  /** @type {string} */ message
+) => ({ level: DIAGNOSTIC_LEVEL.ERROR, code, message });
+const isError = (/** @type {Diagnostic} */ item) => item.level === DIAGNOSTIC_LEVEL.ERROR;
 
 /** Diagnostics for moving `task` to phase `target`; errors mean the transition is not allowed. */
-export const transitionDiagnostics = (task, target) => {
+export const transitionDiagnostics = (/** @type {Task} */ task, /** @type {string} */ target) => {
   const diagnostics = [];
   const expected = PHASES.indexOf(task.phase) + 1;
   if (target === task.phase || PHASES.indexOf(target) !== expected) {
@@ -75,7 +82,7 @@ export const transitionDiagnostics = (task, target) => {
 };
 
 /** Move an active task to phase `target` when its diagnostics allow it; mutates and returns the task. */
-export const transitionTask = (state, id, target) => {
+export const transitionTask = (/** @type {State} */ state, /** @type {string} */ id, /** @type {string} */ target) => {
   const task = ownEntry(state.tasks, id);
   if (!task) throw new Error(`Unknown active task: ${id}`);
   if (terminal(task)) throw new Error(`Terminal task cannot transition: ${id}`);
@@ -90,7 +97,14 @@ export const transitionTask = (state, id, target) => {
 };
 
 /** Pause a task with a durable handoff record; an identical repeat is a no-op. */
-export const handoffTask = (state, id, kind, reason, source, recordedAt = new Date().toISOString()) => {
+export const handoffTask = (
+  /** @type {State} */ state,
+  /** @type {string} */ id,
+  /** @type {string} */ kind,
+  /** @type {string} */ reason,
+  /** @type {string} */ source,
+  recordedAt = new Date().toISOString()
+) => {
   const task = ownEntry(state.tasks, id);
   if (!task || terminal(task) || !HANDOFF_KINDS.includes(kind)) throw new Error(`Task cannot enter handoff: ${id}`);
   audited(reason, source);
@@ -106,7 +120,13 @@ export const handoffTask = (state, id, kind, reason, source, recordedAt = new Da
 };
 
 /** Close a task without completing it; an identical repeat is a no-op. */
-export const closeTask = (state, id, reason, source, recordedAt = new Date().toISOString()) => {
+export const closeTask = (
+  /** @type {State} */ state,
+  /** @type {string} */ id,
+  /** @type {string} */ reason,
+  /** @type {string} */ source,
+  recordedAt = new Date().toISOString()
+) => {
   const task = ownEntry(state.tasks, id);
   if (!task || task.status === TASK_STATUS.DONE || task.status === TASK_STATUS.SUPERSEDED) throw new Error(`Task cannot be closed: ${id}`);
   audited(reason, source);
@@ -124,7 +144,7 @@ export const closeTask = (state, id, reason, source, recordedAt = new Date().toI
 };
 
 /** True for a task that may replace another: a fresh, unapproved pre-G0 task not already linked elsewhere. */
-const isFreshSuccessor = (successor, id) => {
+const isFreshSuccessor = (/** @type {Task} */ successor, /** @type {string} */ id) => {
   return successor.phase === PHASE.CLARIFY
     && successor.gate === GATE.G0_CONFIRM
     && !terminal(successor)
@@ -133,7 +153,14 @@ const isFreshSuccessor = (successor, id) => {
 };
 
 /** Supersede a task by a fresh successor task; an identical repeat is a no-op. */
-export const supersedeTask = (state, id, successorId, reason, source, recordedAt = new Date().toISOString()) => {
+export const supersedeTask = (
+  /** @type {State} */ state,
+  /** @type {string} */ id,
+  /** @type {string} */ successorId,
+  /** @type {string} */ reason,
+  /** @type {string} */ source,
+  recordedAt = new Date().toISOString()
+) => {
   const task = ownEntry(state.tasks, id);
   const successor = ownEntry(state.tasks, successorId);
   audited(reason, source);
@@ -161,7 +188,14 @@ export const supersedeTask = (state, id, successorId, reason, source, recordedAt
 };
 
 /** Reopen a handed-off build task at G1 (plan phase), recording a failing G1 approval. */
-export const reopenTask = (state, id, target, reason, source, recordedAt = new Date().toISOString()) => {
+export const reopenTask = (
+  /** @type {State} */ state,
+  /** @type {string} */ id,
+  /** @type {string} */ target,
+  /** @type {string} */ reason,
+  /** @type {string} */ source,
+  recordedAt = new Date().toISOString()
+) => {
   const task = ownEntry(state.tasks, id);
   audited(reason, source);
   const cannotReopen = !task
@@ -190,12 +224,12 @@ export const reopenTask = (state, id, target, reason, source, recordedAt = new D
   return task;
 };
 
-const safeArtifactTarget = (root, path) => {
+const safeArtifactTarget = (/** @type {string} */ root, /** @type {string} */ path) => {
   assertNoSymlinkPath(root, path);
   return join(resolve(root), path);
 };
 
-const artifactContent = (root, path) => {
+const artifactContent = (/** @type {string} */ root, /** @type {string | undefined} */ path) => {
   if (!path) return undefined;
   try {
     const target = safeArtifactTarget(root, path);
@@ -206,7 +240,7 @@ const artifactContent = (root, path) => {
 };
 
 /** The blocking instruction for an artifact written to the plain task folder while state records a stamped one; first for that artifact. */
-const misplacedDiagnostics = (root, task, path, name) => {
+const misplacedDiagnostics = (/** @type {string} */ root, /** @type {Task} */ task, /** @type {string} */ path, /** @type {string} */ name) => {
   const twin = misplacedArtifactTwin(root, task.id, path);
   if (!twin) return [];
   // The workplan is generated, so only the stray copy has to go; for the others the agent decides which text stays.
@@ -217,16 +251,20 @@ const misplacedDiagnostics = (root, task, path, name) => {
 };
 
 /** A second stamped folder of the task would win lookups by id over the recorded one: blocking, with the way out. */
-const strayFolderDiagnostics = (root, task, state) => {
+const strayFolderDiagnostics = (/** @type {string} */ root, /** @type {Task} */ task, /** @type {State} */ state) => {
   const recordedDir = recordedDirNamesOf(task)[0];
   if (!recordedDir) return [];
-  return strayTaskDirs(root, task.id, recordedDir, recordedTaskDirNames(state ?? { tasks: {} })).map((name) => errorDiagnostic(
+  return strayTaskDirs(root, task.id, recordedDir, recordedTaskDirNames(state ?? { tasks: {} })).map((/** @type {string} */ name) => errorDiagnostic(
     DIAGNOSTIC_CODE.ARTIFACT_MISPLACED,
     `${TASK_DATA_REL}/${name} is a second folder for this task; move what you need into ${TASK_DATA_REL}/${recordedDir}, then delete it`
   ));
 };
 
-const artifactDiagnostics = (root, task, names) => names.flatMap((name) => {
+const artifactDiagnostics = (
+  /** @type {string} */ root,
+  /** @type {Task} */ task,
+  /** @type {readonly string[]} */ names
+) => names.flatMap((/** @type {string} */ name) => {
   const path = task.artifacts[name];
   if (!path) return [errorDiagnostic(DIAGNOSTIC_CODE.ARTIFACT_REFERENCE, `${name} artifact is not referenced`)];
   const misplaced = misplacedDiagnostics(root, task, path, name);
@@ -240,14 +278,19 @@ const artifactDiagnostics = (root, task, names) => names.flatMap((name) => {
 });
 
 /** One error per heading that `content` lacks; `label` names the document in the message. A missing document yields none. */
-export const missingHeadingDiagnostics = (content, headings, code, label) => {
+export const missingHeadingDiagnostics = (
+  /** @type {string | undefined} */ content,
+  /** @type {readonly string[]} */ headings,
+  /** @type {string} */ code,
+  /** @type {string} */ label
+) => {
   if (content === undefined) return [];
   return headings
     .filter((heading) => !content.includes(heading))
     .map((heading) => errorDiagnostic(code, `${label} is missing ${heading}`));
 };
 
-const taskFieldDiagnostics = (task, taskId, gate) => {
+const taskFieldDiagnostics = (/** @type {Task} */ task, /** @type {string} */ taskId, /** @type {string} */ gate) => {
   const diagnostics = [];
   if (task.gate !== gate) diagnostics.push(errorDiagnostic(DIAGNOSTIC_CODE.GATE_STATE, `Task is at ${task.gate}, not ${gate}`));
   if (CLOSED_TASK_STATUSES.includes(task.status)) {
@@ -264,7 +307,7 @@ const taskFieldDiagnostics = (task, taskId, gate) => {
 };
 
 /** Approve plan checks past the artifact references: decisions, design headings, partition and cross-task overlap. */
-const planDiagnostics = (root, task, state) => [
+const planDiagnostics = (/** @type {string} */ root, /** @type {Task} */ task, /** @type {State} */ state) => [
   ...transitionDiagnostics(task, PHASE.BUILD).filter((item) => item.code === DIAGNOSTIC_CODE.UNRESOLVED_DECISION),
   ...missingHeadingDiagnostics(artifactContent(root, task.artifacts.design), DESIGN_HEADINGS, DIAGNOSTIC_CODE.DESIGN_HEADING, "Design"),
   ...partitionDiagnostics(task, { strict: loopPartitionStrict(root) }),
@@ -272,7 +315,7 @@ const planDiagnostics = (root, task, state) => [
 ];
 
 /** A small-track confirmation also approves the plan, so it runs the plan checks too (unless the loop owns the task). */
-const smallTrackG0Diagnostics = (root, task, state) => {
+const smallTrackG0Diagnostics = (/** @type {string} */ root, /** @type {Task} */ task, /** @type {State} */ state) => {
   if (!combinedConfirmationApplies(root, task)) return smallTrackConfirmDiagnostics(root, task);
   return [
     ...artifactDiagnostics(root, task, PLAN_ARTIFACTS),
@@ -281,18 +324,18 @@ const smallTrackG0Diagnostics = (root, task, state) => {
   ];
 };
 
-const g0Diagnostics = (root, task, state) => [
+const g0Diagnostics = (/** @type {string} */ root, /** @type {Task} */ task, /** @type {State} */ state) => [
   ...artifactDiagnostics(root, task, [ARTIFACT.INTENT]),
   ...missingHeadingDiagnostics(artifactContent(root, task.artifacts.intent), INTENT_HEADINGS, DIAGNOSTIC_CODE.INTENT_HEADING, "Intent"),
   ...(isSmallTrack(task) ? smallTrackG0Diagnostics(root, task, state) : [])
 ];
 
-const g1Diagnostics = (root, task, state) => [
+const g1Diagnostics = (/** @type {string} */ root, /** @type {Task} */ task, /** @type {State} */ state) => [
   ...artifactDiagnostics(root, task, ARTIFACTS),
   ...planDiagnostics(root, task, state)
 ];
 
-const g2Diagnostics = (root, task) => {
+const g2Diagnostics = (/** @type {string} */ root, /** @type {Task} */ task) => {
   const diagnostics = [...artifactDiagnostics(root, task, ARTIFACTS)];
   if (isSmallTrack(task)) diagnostics.push(...smallChangeExceededDiagnostics(root, task));
   if (task.tasks.some((item) => !SETTLED_ITEM_STATUSES.includes(item.status))) {
@@ -327,7 +370,7 @@ const GATE_CHECKS = Object.freeze({
 });
 
 /** All diagnostics for presenting or approving `gate` on a task; a passing check ends with a GATE_OK info entry. */
-export const checkGate = (root, state, taskId, gate) => {
+export const checkGate = (/** @type {string} */ root, /** @type {State} */ state, /** @type {string} */ taskId, /** @type {string} */ gate) => {
   const task = ownEntry(state.tasks, taskId);
   if (!task) return [errorDiagnostic(DIAGNOSTIC_CODE.TASK_UNKNOWN, `Unknown active task: ${taskId}`)];
   const diagnostics = taskFieldDiagnostics(task, taskId, gate);
@@ -339,25 +382,29 @@ export const checkGate = (root, state, taskId, gate) => {
   return diagnostics;
 };
 
-const assertGateWait = (task, gate) => {
+const assertGateWait = (/** @type {Task} */ task, /** @type {string} */ gate) => {
   if (task.gate !== gate || task.status !== TASK_STATUS.BLOCKED_ON_USER) throw new Error(`Task must be blocked_on_user at ${gate}`);
 };
 
-const assertGatePasses = (root, state, taskId, gate) => {
+const assertGatePasses = (/** @type {string} */ root, /** @type {State} */ state, /** @type {string} */ taskId, /** @type {string} */ gate) => {
   const errors = checkGate(root, state, taskId, gate).filter(isError);
   if (errors.length) throw new Error(errors.map((item) => item.message).join("; "));
 };
 
-const approval = (gate, source, recordedAt) => ({ kind: EVIDENCE_KIND.APPROVAL, gate, result: EVIDENCE_RESULT.PASS, source, recordedAt });
+const approval = (
+  /** @type {string} */ gate,
+  /** @type {string} */ source,
+  /** @type {string} */ recordedAt
+) => ({ kind: EVIDENCE_KIND.APPROVAL, gate, result: EVIDENCE_RESULT.PASS, source, recordedAt });
 
 /** A combined small-track confirmation already took effect: the task is in build with passing G0 and G1 approvals. */
-const combinedConfirmationDone = (task) => {
+const combinedConfirmationDone = (/** @type {Task} */ task) => {
   return task.phase === PHASE.BUILD && hasApproval(task, GATE.G0_CONFIRM) && hasApproval(task, GATE.G1_REVIEW);
 };
 
 /** Restore `task` in place to `snapshot` (a deep copy taken before the combined confirmation), dropping any added key. */
-const restoreTask = (task, snapshot) => {
-  for (const key of Object.keys(task)) delete task[key];
+const restoreTask = (/** @type {Task} */ task, /** @type {Task} */ snapshot) => {
+  for (const key of Object.keys(task)) delete /** @type {Record<string, unknown>} */ (task)[key];
   Object.assign(task, snapshot);
 };
 
@@ -365,7 +412,13 @@ const restoreTask = (task, snapshot) => {
  * One human confirmation of a small-track task records two approvals in one step: G0 (→ plan), then G1 with a source
  * marking the combined confirmation (→ build). Both records keep `buildBoundary` and every G2 check unchanged.
  */
-const approveCombinedConfirmation = (root, state, task, source, recordedAt) => {
+const approveCombinedConfirmation = (
+  /** @type {string} */ root,
+  /** @type {State} */ state,
+  /** @type {Task} */ task,
+  /** @type {string} */ source,
+  /** @type {string} */ recordedAt
+) => {
   if (combinedConfirmationDone(task)) return { task, nextAction: nextAction(task, root), idempotent: true };
   assertGateWait(task, GATE.G0_CONFIRM);
   assertGatePasses(root, state, task.id, GATE.G0_CONFIRM);
@@ -383,7 +436,14 @@ const approveCombinedConfirmation = (root, state, task, source, recordedAt) => {
 };
 
 /** Record the human approval of `gate` and advance the task; returns { task, nextAction, idempotent }. */
-export const approveAndAdvance = (root, state, taskId, gate, source, recordedAt = new Date().toISOString()) => {
+export const approveAndAdvance = (
+  /** @type {string} */ root,
+  /** @type {State} */ state,
+  /** @type {string} */ taskId,
+  /** @type {string} */ gate,
+  /** @type {string} */ source,
+  recordedAt = new Date().toISOString()
+) => {
   const task = ownEntry(state.tasks, taskId);
   if (!task) throw new Error(`Unknown active task: ${taskId}`);
   if (CLOSED_TASK_STATUSES.includes(task.status) || task.handoff) throw new Error(`Terminal or handed-off task cannot approve ${gate}`);

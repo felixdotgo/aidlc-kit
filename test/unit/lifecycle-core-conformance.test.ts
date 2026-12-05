@@ -18,7 +18,7 @@ test("MCP lifecycle core and local lifecycle state reject and accept the same tr
   const local: WorkflowState = { schemaVersion: 3, tasks: { "core-fixture": task() }, archive: {} };
   const remote = structuredClone(local);
   assert.doesNotThrow(() => validateState(local)); assert.doesNotThrow(() => core.validateState(remote));
-  assert.deepEqual(core.transitionDiagnostics(remote.tasks["core-fixture"], "plan"), transitionDiagnostics(local.tasks["core-fixture"]!, "plan"));
+  assert.deepEqual(core.transitionDiagnostics(remote.tasks["core-fixture"]!, "plan"), transitionDiagnostics(local.tasks["core-fixture"]!, "plan"));
   assert.throws(() => transitionTask(local, "core-fixture", "plan"), /G0 approval/);
   assert.throws(() => core.transitionTask(remote, "core-fixture", "plan"), /G0 approval/);
   const approval = { kind: "approval" as const, gate: "G0_confirm" as const, source: "fixture", result: "pass" as const, recordedAt: "2026-01-01T00:00:01.000Z" };

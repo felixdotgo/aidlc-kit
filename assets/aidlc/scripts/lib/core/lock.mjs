@@ -1,6 +1,7 @@
 /**
  * Responsibility: the cross-process state lock (guarded lock file with stale-owner takeover).
  */
+/** @typedef {import("./types.mjs").LockRecord} LockRecord */
 import { randomUUID } from "node:crypto";
 import {
   closeSync, constants, copyFileSync, existsSync, linkSync, mkdirSync, openSync,
@@ -37,13 +38,13 @@ export const pidScope = () => {
   }
 };
 
-const stringOrAbsent = (value) => typeof value === "string" ? value : NO_LOCK_HOST;
+const stringOrAbsent = (/** @type {unknown} */ value) => typeof value === "string" ? value : NO_LOCK_HOST;
 
-const sleep = (milliseconds) => {
+const sleep = (/** @type {number} */ milliseconds) => {
   if (milliseconds > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 };
 
-const lockRecord = (path) => {
+const lockRecord = (/** @type {string} */ path) => {
   try {
     const value = JSON.parse(readFileSync(path, "utf8"));
     const readable = typeof value.token === "string" && Number.isInteger(value.pid) && value.pid > 0 && Number.isFinite(value.createdAt);
@@ -55,16 +56,16 @@ const lockRecord = (path) => {
   }
 };
 
-const processAlive = (pid) => {
+const processAlive = (/** @type {number} */ pid) => {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return error?.code === "EPERM";
+    return /** @type {NodeJS.ErrnoException} */ (error)?.code === "EPERM";
   }
 };
 
-const tryCreateLock = (path, record) => {
+const tryCreateLock = (/** @type {string} */ path, /** @type {LockRecord} */ record) => {
   try {
     mkdirSync(dirname(path), { recursive: true });
     const descriptor = openSync(path, "wx", 0o600);
@@ -75,12 +76,14 @@ const tryCreateLock = (path, record) => {
     }
     return true;
   } catch (error) {
-    if (error?.code === "EEXIST") return false;
+    if (/** @type {NodeJS.ErrnoException} */ (error)?.code === "EEXIST") return false;
     throw error;
   }
 };
 
-const movedAsideName = (path) => `${path}${MOVED_ASIDE_INFIX}${process.pid}.${Math.random().toString(RANDOM_SUFFIX_RADIX).slice(RANDOM_SUFFIX_FROM)}`;
+const movedAsideName = (
+  /** @type {string} */ path
+) => `${path}${MOVED_ASIDE_INFIX}${process.pid}.${Math.random().toString(RANDOM_SUFFIX_RADIX).slice(RANDOM_SUFFIX_FROM)}`;
 
 /**
  * Take over a lock judged stale (`stale` is the record that was read). Returns true when this caller removed that exact lock.
@@ -98,12 +101,12 @@ const movedAsideName = (path) => `${path}${MOVED_ASIDE_INFIX}${process.pid}.${Ma
  *  4. The process dies between rename and unlink: the moved file is named `<lock>.stale.<pid>.<random>`, never equals the
  *     lock path (so it blocks nobody) and `sweepMovedAside` removes it once it is older than the stale age.
  */
-export const takeOverStaleLock = (path, stale) => {
+export const takeOverStaleLock = (/** @type {string} */ path, /** @type {{ token?: string }} */ stale) => {
   const aside = movedAsideName(path);
   try {
     renameSync(path, aside);
   } catch (error) {
-    if (error?.code === "ENOENT") return false;
+    if (/** @type {NodeJS.ErrnoException} */ (error)?.code === "ENOENT") return false;
     throw error;
   }
   const won = lockRecord(aside)?.token === stale.token;
@@ -113,7 +116,7 @@ export const takeOverStaleLock = (path, stale) => {
     } catch (error) {
       // EEXIST: a newer lock already exists and must not be clobbered. Anything else means this filesystem has no
       // hard links: put the lock back with an exclusive copy, which also refuses to overwrite.
-      if (error?.code !== "EEXIST") {
+      if (/** @type {NodeJS.ErrnoException} */ (error)?.code !== "EEXIST") {
         try {
           copyFileSync(aside, path, constants.COPYFILE_EXCL);
         } catch {
@@ -131,7 +134,7 @@ export const takeOverStaleLock = (path, stale) => {
 };
 
 /** Remove moved-aside leftovers of dead takeovers once they are older than the stale age. */
-const sweepMovedAside = (path, now, staleMs) => {
+const sweepMovedAside = (/** @type {string} */ path, /** @type {number} */ now, /** @type {number} */ staleMs) => {
   try {
     const prefix = `${basename(path)}${MOVED_ASIDE_INFIX}`;
     for (const name of readdirSync(dirname(path))) {
@@ -148,7 +151,7 @@ const sweepMovedAside = (path, now, staleMs) => {
   }
 };
 
-const removeOwnedLock = (path, token) => {
+const removeOwnedLock = (/** @type {string} */ path, /** @type {string} */ token) => {
   if (lockRecord(path)?.token === token) unlinkSync(path);
 };
 
@@ -156,14 +159,14 @@ const removeOwnedLock = (path, token) => {
  * Stale when the holder pid is dead and either it was recorded in this pid scope (so "dead" is certain now) or the age
  * limit passed (another machine or namespace, or a record without a scope).
  */
-const lockExpired = (record, now, staleMs) => {
-  if (!record || processAlive(record.pid)) return false;
+const lockExpired = (/** @type {LockRecord} */ record, /** @type {number} */ now, /** @type {number} */ staleMs) => {
+  if (!record || processAlive(/** @type {number} */ (record.pid))) return false;
   const scope = pidScope();
-  return (scope !== undefined && record.scope === scope) || now - record.createdAt >= staleMs;
+  return (scope !== undefined && record.scope === scope) || now - /** @type {number} */ (record.createdAt) >= staleMs;
 };
 
 /** Build the release function of an acquired lock: it only removes the lock when this owner still holds it. */
-const releaseLock = (lockPath, token) => () => {
+const releaseLock = (/** @type {string} */ lockPath, /** @type {string} */ token) => () => {
   const existing = lockRecord(lockPath);
   if (!existing) {
     if (existsSync(lockPath)) throw new Error("Cannot release AI-DLC state lock because its owner record is unreadable");
@@ -178,7 +181,7 @@ const releaseLock = (lockPath, token) => () => {
 };
 
 /** Acquire the project state lock (returns a release function); throws after `timeoutMs`. */
-export const acquireStateLock = (root, options = {}) => {
+export const acquireStateLock = (/** @type {string} */ root, options = /** @type {{ timeoutMs?: number, retryMs?: number, staleMs?: number }} */ ({})) => {
   const timeoutMs = options.timeoutMs ?? LOCK_TIMEOUT_MS;
   const retryMs = options.retryMs ?? LOCK_RETRY_MS;
   const staleMs = options.staleMs ?? LOCK_STALE_MS;
