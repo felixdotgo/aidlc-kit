@@ -2,7 +2,7 @@
  * PostgreSQL transaction runner: one pooled client per transaction, rolled back on failure.
  */
 import { ServiceBusyError } from "../errors.mjs";
-import { postgresRollback } from "./db-helpers.mjs";
+import { postgresRollback, trackClientErrors } from "./db-helpers.mjs";
 
 const BEGIN_WRITE = "BEGIN";
 const BEGIN_READ = "BEGIN READ ONLY";
@@ -32,18 +32,22 @@ export const createPostgresTransactionRunner = (pool, createTx) => {
     const client = await pool.connect().catch((error) => {
       throw translate(error);
     });
+    // An error event of the connection (its backend was terminated) fails this transaction instead of ending the process.
+    const watch = trackClientErrors(client);
     let healthy = true;
     try {
       await client.query(begin);
       const result = await work(createTx(client));
+      if (watch.failure()) throw watch.failure();
       await client.query("COMMIT");
       return result;
     } catch (error) {
       // The rollback ends whatever the failed transaction held; a connection that cannot even roll back is discarded, not reused.
-      healthy = await postgresRollback(client);
+      healthy = !watch.failure() && (await postgresRollback(client));
       throw translate(error);
     } finally {
-      client.release(healthy ? undefined : true);
+      watch.stop();
+      client.release(healthy && !watch.failure() ? undefined : (watch.failure() ?? true));
     }
   };
   const withTransaction = runner(BEGIN_WRITE);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import test from "node:test";
 import pg from "pg";
 import { callTool } from "../src/mcp-client.mjs";
@@ -11,6 +12,7 @@ import { createRepository } from "../src/repository.mjs";
 import { createApp } from "../src/server.mjs";
 import { createSharedPostgresPool } from "../src/store/backends.mjs";
 import { createPostgresPool } from "../src/store/postgres-pool.mjs";
+import { applyPostgresMigrations, postgresPendingVersions } from "../src/store/migration-runner.mjs";
 import { createPostgresTransactionRunner, isPostgresBusy } from "../src/store/postgres-transaction.mjs";
 import { PROJECT_ROOT, SINGLE_TOKEN, pre, upsert } from "./app-harness.mjs";
 
@@ -23,6 +25,9 @@ const WITHIN_MS = 3000;
 const BUSY_CODES = ["57014", "40001", "40P01", "55P03"];
 const ACQUIRE_TIMEOUT_TEXT = "timeout exceeded when trying to connect";
 const HOST = "127.0.0.1";
+const LOCK_WAIT_ATTEMPTS = 100;
+const LOCK_WAIT_STEP_MS = 50;
+const MIGRATION_LOCK_KEY = "7261038512";
 
 const withDatabase = async (run) => {
   const admin = new pg.Pool({ connectionString: POSTGRES_URL });
@@ -55,7 +60,7 @@ const withService = async (url, settings, run) => {
   const notifier = createChangeNotifier();
   await repository.migrate();
   const app = createApp(
-    { host: HOST, fleetEnabled: false, token: SINGLE_TOKEN, version: "9.9.9", log: () => {}, rateLimitPerMinute: 0, readyTimeoutMs: READY_TIMEOUT_MS },
+    { host: HOST, fleetEnabled: false, token: SINGLE_TOKEN, version: "9.9.9", log: settings.log ?? (() => {}), rateLimitPerMinute: 0, readyTimeoutMs: READY_TIMEOUT_MS },
     { repository, coordination, fleet, notifier },
   );
   const listener = app.listen(0, HOST);
@@ -88,16 +93,16 @@ const stateApplyArgs = (key, expectedRevision) => ({ ...pre("w", expectedRevisio
 /** A transaction runner over a fake pool whose client fails with `failure` on the first statement after BEGIN. */
 const fakeRunner = ({ connectFailure, failure, rollbackFails = false }) => {
   const calls = [];
-  const client = {
+  const client = Object.assign(new EventEmitter(), {
     query: async (sql) => {
       calls.push(sql);
       if (sql === "ROLLBACK" && rollbackFails) throw new Error("connection lost");
       if (failure && sql === "COMMIT") throw failure;
     },
-    release: (destroy) => calls.push(`release:${destroy === true}`),
-  };
+    release: (destroy) => calls.push(`release:${Boolean(destroy)}`),
+  });
   const pool = { connect: async () => (connectFailure ? Promise.reject(connectFailure) : client) };
-  return { run: createPostgresTransactionRunner(pool, () => ({})), calls };
+  return { run: createPostgresTransactionRunner(pool, () => ({})), calls, client };
 };
 
 test("only an acquire timeout and the four retryable SQLSTATE codes are a busy database", () => {
@@ -215,4 +220,102 @@ test("an exhausted pool answers UNAVAILABLE within the acquire timeout and /read
       assert.equal((await fetch(`${base}/readyz`)).status, 200, "ready again once a connection is free");
     }),
   );
+});
+
+test("an error event of a checked-out client fails that transaction, destroys the client and leaves no listener behind", async () => {
+  const { run, calls, client } = fakeRunner({});
+  const lost = Object.assign(new Error("terminating connection due to administrator command"), { code: "57P01" });
+  const error = await run(async () => {
+    client.emit("error", lost);
+    return 1;
+  }).then(() => assert.fail("expected a rejection"), (caught) => caught);
+  assert.equal(error, lost, "the transaction fails with the connection's own error, which is not a busy condition");
+  assert.deepEqual(calls, ["BEGIN", "release:true"], "no commit or rollback is attempted on the lost connection");
+  assert.equal(client.listenerCount("error"), 0);
+  assert.equal((await fakeRunner({}).run(async () => 1)), 1);
+});
+
+const waitForLockedBackend = async (admin) => {
+  for (let attempt = 0; attempt < LOCK_WAIT_ATTEMPTS; attempt += 1) {
+    await admin.query("SELECT pg_stat_clear_snapshot()"); // inside a transaction the activity view is otherwise cached from its first read
+    const { rows } = await admin.query("SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()");
+    if (rows.length > 0) return rows[0].pid;
+    await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_STEP_MS));
+  }
+  throw new Error("no backend is waiting for the lock");
+};
+
+test("a terminated backend of an in-flight tool transaction answers INTERNAL, the service keeps serving and a retry applies once", { skip: !POSTGRES_URL }, async () => {
+  const crashes = [];
+  const onCrash = (error) => crashes.push(error);
+  process.on("uncaughtException", onCrash);
+  process.on("unhandledRejection", onCrash);
+  const logs = [];
+  try {
+    await withDatabase((url) =>
+      withService(url, { postgresPoolMax: 4, postgresStatementTimeoutMs: 0, log: (entry) => logs.push(entry) }, async ({ url: mcpUrl, pool, repository }) => {
+        await repository.apply("w", 0, "seed", upsert("T1"), PROJECT_ROOT);
+        const blocker = new pg.Client({ connectionString: url });
+        await blocker.connect();
+        await blocker.query("BEGIN");
+        await blocker.query("SELECT 1 FROM state_workspaces WHERE workspace = 'w' FOR UPDATE");
+        try {
+          const pending = rawCall(mcpUrl, "state_apply", stateApplyArgs("lost-key", 1));
+          const pid = await waitForLockedBackend(blocker);
+          await blocker.query("SELECT pg_terminate_backend($1)", [pid]);
+          const refused = await pending;
+          assert.equal(refused.code, "INTERNAL");
+          assert.doesNotMatch(refused.message, /terminat/);
+          const logged = logs.find((entry) => entry.event === "tool_failed" && entry.code === "INTERNAL");
+          assert.match(logged?.message ?? "", /terminating connection due to administrator command/);
+          await blocker.query("ROLLBACK");
+          assert.equal((await rawCall(mcpUrl, "state_get", { workspace: "w" })).revision, 1, "the service keeps serving and nothing was applied");
+          const retried = await rawCall(mcpUrl, "state_apply", stateApplyArgs("lost-key", 1));
+          assert.equal(retried.revision, 2);
+          const replay = await rawCall(mcpUrl, "state_apply", stateApplyArgs("lost-key", 1));
+          assert.equal(replay.revision, 2, "the same key replays the one committed result");
+          assert.equal((await pool.query("SELECT count(*)::int AS n FROM state_events WHERE workspace = 'w'")).rows[0].n, 2, "the seed and one applied write");
+        } finally {
+          await blocker.query("ROLLBACK").catch(() => {});
+          await blocker.end();
+        }
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_STEP_MS));
+  } finally {
+    process.off("uncaughtException", onCrash);
+    process.off("unhandledRejection", onCrash);
+  }
+  assert.deepEqual(crashes, []);
+});
+
+test("a migration whose connection is terminated fails with that error and the process keeps running", { skip: !POSTGRES_URL }, async () => {
+  const crashes = [];
+  const onCrash = (error) => crashes.push(error);
+  process.on("uncaughtException", onCrash);
+  try {
+    await withDatabase(async (url) => {
+      const pool = new pg.Pool({ connectionString: url, max: 3 });
+      pool.on("error", () => {});
+      const blocker = await pool.connect();
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT pg_advisory_xact_lock($1::bigint)", [MIGRATION_LOCK_KEY]);
+      try {
+        const pending = applyPostgresMigrations(pool);
+        const pid = await waitForLockedBackend(blocker);
+        await blocker.query("SELECT pg_terminate_backend($1)", [pid]);
+        await assert.rejects(pending, /terminating connection due to administrator command/);
+      } finally {
+        await blocker.query("ROLLBACK");
+        blocker.release();
+      }
+      assert.ok((await applyPostgresMigrations(pool)).length > 0, "nothing was left half applied: the next run applies everything");
+      assert.deepEqual(await postgresPendingVersions(pool), []);
+      await pool.end();
+    });
+    await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_STEP_MS));
+  } finally {
+    process.off("uncaughtException", onCrash);
+  }
+  assert.deepEqual(crashes, []);
 });

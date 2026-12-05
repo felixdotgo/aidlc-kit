@@ -62,6 +62,21 @@ export const postgresRollback = async (client) => {
   }
 };
 
+/**
+ * Watch a checked-out pooled client for `error` events. node-postgres emits one when the backend of a client is terminated or the
+ * network drops, and an `error` event nobody listens to ends the process. `failure()` is the first error seen (undefined when none);
+ * `stop()` removes the listener and must run before the client is released (the pool adds its own idle listener then).
+ * A client with a failure is never reused: release it with `failure()` as the release argument.
+ */
+export const trackClientErrors = (client) => {
+  let failure;
+  const onError = (error) => {
+    failure ??= error;
+  };
+  client.on("error", onError);
+  return { failure: () => failure, stop: () => client.removeListener("error", onError) };
+};
+
 /** Database clock in epoch milliseconds, used to fence leases against a single time source. */
 export const postgresNowMs = async (client) => Number((await client.query("SELECT extract(epoch from clock_timestamp()) * 1000 AS ms")).rows[0].ms);
 

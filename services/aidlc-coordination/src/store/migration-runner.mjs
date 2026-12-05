@@ -3,7 +3,7 @@
  * Applying is idempotent and safe to run concurrently: SQLite holds BEGIN IMMEDIATE, PostgreSQL holds an advisory lock.
  */
 import { CREATE_SCHEMA_MIGRATIONS_DDL, MIGRATIONS, SCHEMA_MIGRATIONS_TABLE } from "./migrations.mjs";
-import { applyPostgresSchema, applySqliteSchema, ensureSqliteColumns, postgresRollback, sqliteRollback } from "./db-helpers.mjs";
+import { applyPostgresSchema, applySqliteSchema, ensureSqliteColumns, postgresRollback, sqliteRollback, trackClientErrors } from "./db-helpers.mjs";
 
 /** Advisory lock key serialising concurrent PostgreSQL migration runs. */
 const MIGRATION_LOCK_KEY = "7261038512";
@@ -51,10 +51,14 @@ export const sqlitePendingVersions = (db) => pendingMigrations(sqliteApplied(db)
 /** Versions of the migrations a PostgreSQL database has not applied yet. */
 export const postgresPendingVersions = async (pool) => {
   const client = await pool.connect();
+  const watch = trackClientErrors(client);
   try {
-    return pendingMigrations(await postgresApplied(client)).map((migration) => migration.version);
+    const applied = await postgresApplied(client);
+    if (watch.failure()) throw watch.failure();
+    return pendingMigrations(applied).map((migration) => migration.version);
   } finally {
-    client.release();
+    watch.stop();
+    client.release(watch.failure());
   }
 };
 
@@ -82,6 +86,7 @@ export const applySqliteMigrations = (db, migrations = MIGRATIONS) => {
 /** Apply every pending migration to a PostgreSQL database under an advisory lock in one transaction; returns the versions applied. */
 export const applyPostgresMigrations = async (pool, migrations = MIGRATIONS, { lockTimeoutMs = MIGRATION_LOCK_TIMEOUT_MS } = {}) => {
   const client = await pool.connect();
+  const watch = trackClientErrors(client);
   try {
     await client.query("BEGIN");
     // A migration (an index over a large table, a backfill) may legitimately outlast the statement timeout of the service pool.
@@ -96,12 +101,14 @@ export const applyPostgresMigrations = async (pool, migrations = MIGRATIONS, { l
       await client.query(insertPostgres, [migration.version, migration.name, new Date().toISOString()]);
       applied.push(migration.version);
     }
+    if (watch.failure()) throw watch.failure();
     await client.query("COMMIT");
     return applied;
   } catch (error) {
-    await postgresRollback(client);
+    if (!watch.failure()) await postgresRollback(client);
     throw error?.code === LOCK_NOT_AVAILABLE ? lockTimeoutError(error, lockTimeoutMs) : error;
   } finally {
-    client.release();
+    watch.stop();
+    client.release(watch.failure());
   }
 };
